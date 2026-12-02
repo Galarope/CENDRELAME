@@ -1,0 +1,166 @@
+import type { Element, Slot } from './boons';
+import type { Enemy } from './enemies';
+
+export type Reward =
+  | { kind: 'boon'; god: Element }
+  | { kind: 'maxhp' }
+  | { kind: 'gold' }
+  | { kind: 'ash' }
+  | { kind: 'forge' }
+  | { kind: 'fruit' }
+  | { kind: 'shop' }
+  | { kind: 'rest' }
+  | { kind: 'boss' }
+  | { kind: 'nextBiome' };
+
+export interface Hitbox {
+  shape: 'arc' | 'circle' | 'rect';
+  x: number;
+  y: number;
+  r: number; // radius (arc/circle) or length (rect)
+  ang: number;
+  half: number; // half angle (arc) or half width (rect)
+  dmg: number;
+  slot: Slot | null;
+  knock: number;
+  life: number;
+  hit: Set<Enemy>;
+  follow?: boolean;
+  ox?: number; // offset from player when following
+  oy?: number;
+  heavy?: boolean;
+  /** hits without applying the slot's boon element (multi-hit specials proc once) */
+  noProc?: boolean;
+}
+
+export type ProjKind = 'arrow' | 'cast' | 'wave';
+
+export interface PlayerProj {
+  kind: ProjKind;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  r: number;
+  dmg: number;
+  slot: Slot | null;
+  pierce: number;
+  life: number;
+  knock: number;
+  hit: Set<Enemy>;
+  returning: boolean;
+  travelled: number;
+  maxDist: number;
+  dead: boolean;
+  color: string;
+  perfect?: boolean;
+}
+
+export interface Bullet {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  r: number;
+  dmg: number;
+  life: number;
+  color: string;
+  dead: boolean;
+  accel?: number;
+  /** homing turn rate (rad/s) */
+  turn?: number;
+  /** hovers in place for this long, aiming at the player, then launches */
+  delay?: number;
+  launch?: number;
+  ang?: number;
+  shape?: 'orb' | 'blade' | 'skull' | 'fire' | 'bubble' | 'shard';
+  /** time since launch (deflection grace period) */
+  age?: number;
+  /** reinforced: cannot be destroyed by melee swings (red-ringed) */
+  hard?: boolean;
+  /** splits into a ring (or a fan) of smaller bullets when it expires or hits a wall */
+  burst?: BulletBurst;
+}
+
+export interface BulletBurst {
+  n: number;
+  speed: number;
+  dmg: number;
+  color: string;
+  r: number;
+  /** total fan angle around the travel direction; omitted = full ring */
+  fan?: number;
+}
+
+export interface BulletOpts {
+  life?: number;
+  turn?: number;
+  delay?: number;
+  launch?: number;
+  shape?: Bullet['shape'];
+  burst?: BulletBurst;
+  /** force the reinforced flag (otherwise every other bullet is reinforced) */
+  hard?: boolean;
+}
+
+/** Lingering ground hazard (lava, holy fire…). */
+export interface Pool {
+  x: number;
+  y: number;
+  r: number;
+  life: number;
+  max: number;
+  dmg: number;
+  color: string;
+  /** shown on the death screen */
+  name?: string;
+}
+
+/** Purely visual arcing projectile (lobbed fireball, meteor). */
+export interface Lob {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  t: number;
+  dur: number;
+  h: number;
+  color: string;
+  size: number;
+}
+
+export interface Telegraph {
+  kind: 'circle' | 'line' | 'ring' | 'cone';
+  x: number;
+  y: number;
+  r: number; // radius, or length for line
+  ang: number;
+  w: number; // line half width, or cone half angle
+  t: number;
+  max: number;
+  color: string;
+  onDone?: () => void;
+  follow?: { x: number; y: number; alive: boolean; face?: number };
+}
+
+export type PickupKind = 'gold' | 'heal' | 'crystal' | 'reward';
+
+export interface Pickup {
+  kind: PickupKind;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  value: number;
+  t: number;
+  reward?: Reward;
+  dead: boolean;
+}
+
+export interface Interactable {
+  kind: 'fountain' | 'merchant';
+  x: number;
+  y: number;
+  r: number;
+  used: boolean;
+}

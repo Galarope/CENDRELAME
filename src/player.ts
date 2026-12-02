@@ -1,0 +1,544 @@
+import { audio } from './audio';
+import { effectiveValue, type Element, type OwnedBoon, type Slot } from './boons';
+import { metaLvl, type MetaSave, type WeaponId } from './data';
+import { clamp, lerp, TAU } from './math';
+import type { Game } from './game';
+import type { Hitbox } from './types';
+
+interface Attack {
+  kind: 'swing' | 'thrust' | 'spin' | 'dashStrike' | 'flurry' | 'volley' | 'shoot' | 'cast';
+  t: number;
+  dur: number;
+  hitAt: number;
+  fired: boolean;
+  combo: number;
+  ang: number;
+  /** flurry: thrusts already fired */
+  n?: number;
+}
+
+/** Sword special: how long the blade orbits, and its angular speed (rad/s). */
+const WHIRL_DUR = 1.25;
+const WHIRL_SPIN = TAU * 2.4;
+/** Spear special: delay between two thrusts of the flurry. */
+export const FLURRY_GAP = 0.075;
+
+/** How many boons can stack in the Attack/Special/Cast/Dash slots. */
+export { SLOT_MAX as SLOT_CAP } from './boons';
+
+export interface Stats {
+  dmg: number;
+  atkMult: number;
+  spcMult: number;
+  castMult: number;
+  crit: number;
+  speed: number;
+  dmgTaken: number;
+  dashMax: number;
+  castMax: number;
+  healOnKill: number;
+  burnMult: number;
+  shatterBonus: number;
+  doomMult: number;
+  ferveur: number;
+  storm: number;
+  atkSpeed: number;
+}
+
+export class Player {
+  x = 0;
+  y = 0;
+  r = 17;
+  vx = 0;
+  vy = 0;
+  hp = 60;
+  maxHp = 60;
+  baseMaxHp = 60;
+  gold = 0;
+  aim = 0;
+  facing = 0;
+  invuln = 0;
+  hurtFlash = 0;
+  dashCharges = 1;
+  dashRegen = 0;
+  dashing = 0;
+  dashDir = { x: 1, y: 0 };
+  dashEnd = 0;
+  dashHit = new Set<unknown>();
+  lunge = 0;
+  lungeDir = { x: 0, y: 0 };
+  atk: Attack | null = null;
+  queued: 'attack' | 'special' | null = null;
+  combo = 0;
+  comboWindow = 0;
+  specialCd = 0;
+  /** last cooldown applied, for the HUD gauge */
+  specialMax = 0;
+  castAmmo = 1;
+  charging = false;
+  chargeT = 0;
+  /** Sword special: time left, blade angle, sweep since last revolution, enemies hit this revolution. */
+  whirlT = 0;
+  whirlAng = 0;
+  whirlSweep = 0;
+  whirlRev = 0;
+  whirlHit: Hitbox['hit'] = new Set();
+  deathDefiance = 0;
+  trail: { x: number; y: number; a: number; life: number }[] = [];
+  walkT = 0;
+  stormT = 2.5;
+  boons: OwnedBoon[] = [];
+  forge = new Set<string>();
+  stats: Stats = this.emptyStats();
+  alive = true;
+
+  constructor(public weapon: WeaponId, private meta: MetaSave) {
+    this.recompute();
+    this.hp = this.maxHp;
+    this.dashCharges = this.stats.dashMax;
+    this.castAmmo = this.stats.castMax;
+    this.deathDefiance = metaLvl(meta, 'defy');
+    this.gold = metaLvl(meta, 'greed') * 40;
+  }
+
+  private emptyStats(): Stats {
+    return { dmg: 1, atkMult: 1, spcMult: 1, castMult: 1, crit: 0.03, speed: 1, dmgTaken: 1, dashMax: 1, castMax: 1, healOnKill: 0, burnMult: 1, shatterBonus: 0, doomMult: 1, ferveur: 0, storm: 0, atkSpeed: 1 };
+  }
+
+  recompute() {
+    const s = this.emptyStats();
+    const m = this.meta;
+    s.dmg = 1 + metaLvl(m, 'might') * 0.06;
+    s.dashMax = 1 + metaLvl(m, 'swift');
+    s.castMax = 1 + metaLvl(m, 'crystal');
+    const f = this.forge;
+    if (f.has('sword_edge') || f.has('spear_edge')) s.atkMult *= 1.35;
+    if (f.has('sword_fast') || f.has('spear_fast')) s.atkSpeed = 1.3;
+    for (const b of this.boons) {
+      const v = effectiveValue(b, this.boons);
+      switch (b.def.id) {
+        case 'ice_atk': case 'wind_atk': s.atkMult *= 1 + v / 100; break;
+        case 'ice_spc': case 'wind_spc': s.spcMult *= 1 + v / 100; break;
+        case 'ice_cast': case 'wind_cast': s.castMult *= 1 + v / 100; break;
+        case 'fire_p1': s.ferveur += v / 100; break;
+        case 'fire_p2': s.burnMult += v / 100; break;
+        case 'ice_p1': s.dmgTaken *= 1 - v / 100; break;
+        case 'ice_p2': s.shatterBonus += v; break;
+        case 'light_p1': s.crit += v / 100; break;
+        case 'light_p2': s.storm = v; break;
+        case 'wind_p1': s.speed += v / 100; break;
+        case 'wind_p2': s.dashMax += 1; break;
+        case 'shadow_p1': s.healOnKill += v; break;
+        case 'shadow_p2': s.doomMult += v / 100; break;
+      }
+    }
+    s.dmgTaken = Math.max(0.4, s.dmgTaken);
+    this.stats = s;
+    const newMax = this.baseMaxHp + metaLvl(m, 'vigor') * 10;
+    if (newMax > this.maxHp) this.hp += newMax - this.maxHp;
+    this.maxHp = newMax;
+    this.hp = Math.min(this.hp, this.maxHp);
+    this.dashCharges = Math.min(this.dashCharges, this.stats.dashMax);
+  }
+
+  /** Adds (or levels up) a boon. `replaceId` removes that boon first when its slot is full. */
+  addBoon(b: OwnedBoon, replaceId?: string) {
+    if (replaceId) this.boons = this.boons.filter((o) => o.def.id !== replaceId);
+    const existing = this.boons.find((o) => o.def.id === b.def.id);
+    if (existing) { existing.level = b.level; existing.rarity = b.rarity; }
+    else this.boons.push(b);
+    const hadDash = this.stats.dashMax;
+    this.recompute();
+    if (this.stats.dashMax > hadDash) this.dashCharges = this.stats.dashMax;
+  }
+
+  inSlot(slot: Slot): OwnedBoon[] {
+    return this.boons.filter((b) => b.def.slot === slot);
+  }
+
+  /** All elements granted to a slot (up to SLOT_CAP boons stack). */
+  slotElements(slot: Slot): { el: Element; value: number }[] {
+    return this.inSlot(slot).map((b) => ({ el: b.def.god, value: effectiveValue(b, this.boons) }));
+  }
+
+  heal(n: number, g: Game) {
+    const before = this.hp;
+    this.hp = Math.min(this.maxHp, this.hp + n);
+    const d = Math.round(this.hp - before);
+    if (d > 0) g.fx.text(this.x, this.y - 40, `+${d}`, '#7dff8a', 20);
+  }
+
+  get busy() {
+    return this.atk !== null && this.atk.kind !== 'cast';
+  }
+
+  // ------------------------------------------------------------------
+  update(dt: number, g: Game) {
+    const inp = g.input;
+    this.invuln = Math.max(0, this.invuln - dt);
+    this.hurtFlash = Math.max(0, this.hurtFlash - dt);
+    this.comboWindow = Math.max(0, this.comboWindow - dt);
+    this.specialCd = Math.max(0, this.specialCd - dt);
+    this.dashEnd = Math.max(0, this.dashEnd - dt);
+    for (const t of this.trail) t.life -= dt;
+    this.trail = this.trail.filter((t) => t.life > 0);
+
+    if (this.dashCharges < this.stats.dashMax && this.dashing <= 0) {
+      this.dashRegen -= dt;
+      if (this.dashRegen <= 0) { this.dashCharges++; this.dashRegen = 0.42; }
+    }
+
+    // storm passive
+    if (this.stats.storm > 0) {
+      this.stormT -= dt;
+      if (this.stormT <= 0) {
+        this.stormT = 2.5;
+        const t = g.nearestEnemy(this.x, this.y, 520);
+        if (t) {
+          g.fx.bolt(t.x, t.y - 400, t.x, t.y, '#ffe14a', 4, 0.25);
+          g.fx.flash(t.x, t.y, 70, 'rgba(255,240,120,0.8)');
+          audio.play('zap');
+          g.damageEnemy(t, this.stats.storm, { slot: null, raw: true, color: '#ffe14a' });
+        }
+      }
+    }
+
+    const mv = inp.moveVector();
+    this.aim = g.aimAngle;
+
+    // the sword keeps orbiting through dashes
+    if (this.whirlT > 0) this.updateWhirl(dt, g);
+
+    // ---------------- dash ----------------
+    if (this.dashing > 0) {
+      this.dashing -= dt;
+      const sp = 1150;
+      this.vx = this.dashDir.x * sp;
+      this.vy = this.dashDir.y * sp;
+      if (Math.random() < 0.9) this.trail.push({ x: this.x, y: this.y, a: this.facing, life: 0.22 });
+      if (this.dashing <= 0) {
+        this.dashEnd = 0.16;
+        this.vx *= 0.15;
+        this.vy *= 0.15;
+      }
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+      return;
+    }
+
+    if (inp.pressed('dash') && this.dashCharges > 0) {
+      this.startDash(mv, g);
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+      return;
+    }
+
+    // ---------------- attacks ----------------
+    this.handleCombat(dt, g);
+
+    // ---------------- movement ----------------
+    let spd = 300 * this.stats.speed;
+    if (this.atk) spd *= this.atk.kind === 'cast' ? 0.8 : this.atk.kind === 'spin' ? 0.15 : this.atk.kind === 'flurry' ? 0.2 : 0.3;
+    else if (this.whirlT > 0) spd *= 0.8;
+    if (this.charging) spd *= 0.55;
+    const tx = mv.x * spd;
+    const ty = mv.y * spd;
+    const acc = 1 - Math.exp(-18 * dt);
+    this.vx = lerp(this.vx, tx, acc);
+    this.vy = lerp(this.vy, ty, acc);
+    let mx = this.vx;
+    let my = this.vy;
+    if (this.lunge > 0) {
+      this.lunge -= dt;
+      mx += this.lungeDir.x * 420;
+      my += this.lungeDir.y * 420;
+    }
+    this.x += mx * dt;
+    this.y += my * dt;
+    if (Math.hypot(mv.x, mv.y) > 0.1) this.walkT += dt * 10;
+    const wantFace = this.atk || this.charging || !g.input.usingPad || Math.hypot(mv.x, mv.y) < 0.1 ? this.aim : Math.atan2(mv.y, mv.x);
+    this.facing = wantFace;
+  }
+
+  private startDash(mv: { x: number; y: number }, g: Game) {
+    let dx = mv.x;
+    let dy = mv.y;
+    if (Math.hypot(dx, dy) < 0.1) { dx = Math.cos(this.aim); dy = Math.sin(this.aim); }
+    const l = Math.hypot(dx, dy);
+    this.dashDir = { x: dx / l, y: dy / l };
+    this.dashing = 0.16;
+    this.dashCharges--;
+    this.dashRegen = 0.42;
+    this.invuln = Math.max(this.invuln, 0.2);
+    this.atk = null;
+    this.queued = null;
+    this.charging = false;
+    this.lunge = 0;
+    this.vx = this.dashDir.x * 1150;
+    this.vy = this.dashDir.y * 1150;
+    audio.play('dash');
+    g.fx.burst(this.x, this.y + 10, 8, 'rgba(200,200,255,0.6)', 120, 6, 0.4, 'smoke', false);
+    // dash boon
+    for (const de of this.slotElements('dash')) g.dashBlast(this.x, this.y, de.el, de.value);
+  }
+
+  private handleCombat(dt: number, g: Game) {
+    const inp = g.input;
+    const wantAtk = inp.pressed('attack');
+    const holdAtk = inp.isDown('attack');
+    const wantSpc = inp.pressed('special') || inp.isDown('special');
+    const atkSpeed = this.stats.atkSpeed;
+
+    // cast (can be thrown during most things)
+    if (inp.pressed('cast')) {
+      if (this.castAmmo > 0 && (!this.atk || this.atk.t > this.atk.hitAt)) {
+        this.castAmmo--;
+        g.throwCast(this.x, this.y, this.aim);
+        this.atk = { kind: 'cast', t: 0, dur: 0.18, hitAt: 0, fired: true, combo: 0, ang: this.aim };
+        this.charging = false;
+      } else if (this.castAmmo <= 0) {
+        audio.play('deny');
+      }
+    }
+
+    // advance current attack
+    if (this.atk) {
+      const a = this.atk;
+      a.t += dt * (a.kind === 'swing' || a.kind === 'thrust' || a.kind === 'spin' ? atkSpeed : 1);
+      if (a.kind === 'flurry') {
+        const total = this.flurryCount;
+        while ((a.n ?? 0) < total && a.t >= a.hitAt + (a.n ?? 0) * FLURRY_GAP) this.flurryThrust(a, g, total);
+      } else if (!a.fired && a.t >= a.hitAt) {
+        a.fired = true;
+        this.fireAttack(a, g);
+      }
+      if (a.t >= a.dur) {
+        const wasCombo = a.kind === 'swing' || a.kind === 'thrust' || a.kind === 'spin';
+        this.atk = null;
+        if (wasCombo) this.comboWindow = 0.32;
+        if (this.queued === 'attack') { this.queued = null; this.startAttack(g); }
+        else if (this.queued === 'special') { this.queued = null; this.startSpecial(g); }
+      } else {
+        // allow queueing after the hit frame
+        if (a.t > a.hitAt * 0.5) {
+          if (wantAtk || (holdAtk && this.weapon !== 'bow')) this.queued = this.queued ?? 'attack';
+          if (inp.pressed('special')) this.queued = 'special';
+        }
+      }
+      return;
+    }
+
+    // bow charging
+    if (this.weapon === 'bow') {
+      if (this.charging) {
+        const speed = this.forge.has('bow_quick') ? 1.8 : 1;
+        this.chargeT += dt * speed;
+        if (this.chargeT >= 0.5 && this.chargeT - dt * speed < 0.5) {
+          audio.play('perfect', 0.5);
+          g.fx.ring(this.x, this.y, 30, 10, '#e4c3ff', 0.2, 3);
+        }
+        if (!holdAtk) this.releaseBow(g);
+        return;
+      }
+      if (wantAtk || holdAtk) {
+        this.charging = true;
+        this.chargeT = 0;
+        audio.play('charge', 0.6);
+        return;
+      }
+    } else if (this.whirlT > 0) {
+      // the blade is busy orbiting: no attack, no special
+      return;
+    } else if (wantAtk || holdAtk) {
+      this.startAttack(g);
+      return;
+    }
+    if (wantSpc && this.specialCd <= 0) this.startSpecial(g);
+  }
+
+  private startAttack(g: Game) {
+    const dashStrike = this.dashEnd > 0 && this.weapon !== 'bow';
+    if (this.weapon === 'bow') { this.charging = true; this.chargeT = 0; return; }
+    if (dashStrike) {
+      this.atk = { kind: 'dashStrike', t: 0, dur: 0.3, hitAt: 0.04, fired: false, combo: 0, ang: this.aim };
+      this.dashEnd = 0;
+      return;
+    }
+    const combo = this.comboWindow > 0 ? (this.combo + 1) % 3 : 0;
+    this.combo = combo;
+    this.comboWindow = 0;
+    if (this.weapon === 'sword') {
+      const dur = [0.27, 0.27, 0.42][combo];
+      const hit = [0.07, 0.07, 0.15][combo];
+      this.atk = { kind: 'swing', t: 0, dur, hitAt: hit, fired: false, combo, ang: this.aim };
+    } else {
+      if (combo < 2) this.atk = { kind: 'thrust', t: 0, dur: 0.21, hitAt: 0.06, fired: false, combo, ang: this.aim };
+      else this.atk = { kind: 'spin', t: 0, dur: 0.46, hitAt: 0.2, fired: false, combo, ang: this.aim };
+    }
+  }
+
+  private startSpecial(g: Game) {
+    if (this.specialCd > 0) return;
+    if (this.weapon === 'sword') {
+      if (this.whirlT > 0) return;
+      this.whirlT = WHIRL_DUR;
+      this.whirlAng = this.aim - Math.PI / 2;
+      this.whirlSweep = 0;
+      this.whirlRev = 0;
+      this.whirlHit = new Set();
+      this.specialCd = 2;
+      this.specialMax = 2;
+      audio.play('swingHeavy');
+      g.fx.ring(this.x, this.y, 20, this.whirlReach, '#ffcc88', 0.3, 4);
+    } else if (this.weapon === 'spear') {
+      const total = this.flurryCount;
+      this.atk = { kind: 'flurry', t: 0, dur: 0.05 + (total - 1) * FLURRY_GAP + 0.14, hitAt: 0.05, fired: true, combo: 0, ang: this.aim, n: 0 };
+      this.specialCd = 0.85;
+      this.specialMax = 0.85;
+    } else {
+      this.atk = { kind: 'volley', t: 0, dur: 0.36, hitAt: 0.1, fired: false, combo: 0, ang: this.aim };
+      this.specialCd = 0.55;
+      this.charging = false;
+    }
+    void g;
+  }
+
+  private releaseBow(g: Game) {
+    this.charging = false;
+    const ct = this.chargeT;
+    const frac = clamp(ct / 0.5, 0, 1);
+    const perfect = ct >= 0.5 && ct <= 0.66;
+    let dmg = 10 + 30 * frac;
+    if (perfect) dmg *= 1.6;
+    const n = this.forge.has('bow_triple') && frac >= 1 ? 3 : 1;
+    for (let i = 0; i < n; i++) {
+      const a = this.aim + (i - (n - 1) / 2) * 0.13;
+      g.shootArrow(this.x, this.y, a, dmg, 'attack', frac >= 1 ? 1 : 0, perfect, 1300 + 500 * frac);
+    }
+    if (perfect) {
+      g.fx.text(this.x, this.y - 44, 'Tir parfait !', '#e4c3ff', 16, 0.6);
+      audio.play('perfect');
+    }
+    audio.play('arrow');
+    this.atk = { kind: 'shoot', t: 0, dur: 0.16, hitAt: 0, fired: true, combo: 0, ang: this.aim };
+    this.lungeDir = { x: -Math.cos(this.aim), y: -Math.sin(this.aim) };
+    this.lunge = 0.03;
+  }
+
+  private fireAttack(a: Attack, g: Game) {
+    const ca = Math.cos(a.ang);
+    const sa = Math.sin(a.ang);
+    const mk = (h: Partial<Hitbox> & Pick<Hitbox, 'shape' | 'r' | 'dmg' | 'knock'>): Hitbox => ({
+      x: this.x, y: this.y, ang: a.ang, half: 0, slot: 'attack', life: 0.07, hit: new Set(), ...h,
+    });
+    const lunge = (d: number) => { this.lungeDir = { x: ca, y: sa }; this.lunge = d; };
+    switch (a.kind) {
+      case 'swing': {
+        const c = a.combo;
+        const r = [120, 120, 140][c];
+        const half = [1.2, 1.2, 1.7][c];
+        g.addHitbox(mk({ shape: 'arc', r, half, dmg: [24, 27, 46][c], knock: [160, 160, 480][c], heavy: c === 2 }));
+        const col = c === 2 ? 'rgba(255,190,110,0.55)' : 'rgba(255,170,90,0.4)';
+        g.fx.slash(this.x, this.y, a.ang + (c === 1 ? 0.15 : -0.15), r, half, col, c === 2 ? 0.22 : 0.15);
+        audio.play(c === 2 ? 'swingHeavy' : 'swing');
+        lunge(c === 2 ? 0.09 : 0.06);
+        if (c === 2 && this.forge.has('sword_wave')) g.shootWave(this.x, this.y, a.ang);
+        break;
+      }
+      case 'thrust': {
+        g.addHitbox(mk({ shape: 'rect', r: 200, half: 24, dmg: 23, knock: 120 }));
+        g.fx.cone(this.x + ca * 60, this.y + sa * 60, a.ang, 0.12, 6, '#bfe3ff', 600, 2, 0.2);
+        audio.play('swing', 0.8);
+        lunge(0.04);
+        break;
+      }
+      case 'spin': {
+        const big = this.forge.has('spear_spin');
+        const r = big ? 210 : 150;
+        g.addHitbox(mk({ shape: 'circle', r, dmg: big ? 84 : 42, knock: 380, heavy: true }));
+        g.fx.slash(this.x, this.y, a.ang, r, Math.PI, 'rgba(150,210,255,0.35)', 0.3, 0.6);
+        g.fx.ring(this.x, this.y, 30, r, '#bfe3ff', 0.3, 5);
+        audio.play('swingHeavy');
+        break;
+      }
+      case 'dashStrike': {
+        g.addHitbox(mk({ shape: 'rect', r: 160, half: 30, dmg: 40, knock: 260, heavy: true }));
+        g.fx.cone(this.x + ca * 40, this.y + sa * 40, a.ang, 0.15, 10, '#ffe0b0', 800, 2.5, 0.25);
+        audio.play('swingHeavy');
+        lunge(0.1);
+        break;
+      }
+      case 'volley': {
+        const big = this.forge.has('bow_volley');
+        const n = big ? 9 : 5;
+        const spread = big ? 0.55 : 0.38;
+        for (let i = 0; i < n; i++) {
+          const ang = a.ang + (i / (n - 1) - 0.5) * 2 * spread;
+          g.shootArrow(this.x, this.y, ang, big ? 13 : 10, 'special', 0, false, 1250);
+        }
+        audio.play('arrow');
+        audio.play('shoot');
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  /** Reach of the orbiting sword (distance from the player to the blade tip). */
+  get whirlReach() {
+    return this.forge.has('sword_nova') ? 175 : 125;
+  }
+
+  get flurryCount() {
+    return this.forge.has('spear_multi') ? 8 : 5;
+  }
+
+  /** Sword special: the blade orbits the player, hitting each enemy once per revolution. */
+  private updateWhirl(dt: number, g: Game) {
+    const big = this.forge.has('sword_nova');
+    const r = this.whirlReach;
+    const step = Math.min(WHIRL_SPIN * dt, 1.2);
+    const from = this.whirlAng;
+    this.whirlAng += step;
+    this.whirlSweep += step;
+    this.whirlT -= dt;
+    if (this.whirlSweep >= TAU) {
+      this.whirlSweep -= TAU;
+      this.whirlRev++;
+      this.whirlHit = new Set();
+      audio.play('swing', 0.6);
+    }
+    // the boon element only procs on the first revolution, like a single strike
+    g.addHitbox({
+      shape: 'arc', x: this.x, y: this.y, ang: from + step / 2, half: step / 2 + 0.12, r,
+      dmg: big ? 24 : 16, knock: 150, slot: 'special', life: 0.001, hit: this.whirlHit, noProc: this.whirlRev > 0,
+    });
+    const tip = this.whirlAng;
+    if (Math.random() < 0.7) {
+      g.fx.particle({ x: this.x + Math.cos(tip) * r * 0.9, y: this.y - 10 + Math.sin(tip) * r * 0.9, vx: -Math.sin(tip) * 120, vy: Math.cos(tip) * 120, color: '#ffb066', size: 2.5, life: 0.3, kind: 'ember' });
+    }
+    if (this.whirlT <= 0) { this.whirlT = 0; g.fx.burst(this.x + Math.cos(tip) * r * 0.6, this.y - 10 + Math.sin(tip) * r * 0.6, 10, '#ffb066', 220, 2.5, 0.3); }
+  }
+
+  /** Spear special: one thrust of the flurry, following the current aim. The last one is heavy. */
+  private flurryThrust(a: Attack, g: Game, total: number) {
+    const i = a.n ?? 0;
+    a.n = i + 1;
+    a.ang = this.aim;
+    const last = i === total - 1;
+    const ca = Math.cos(a.ang);
+    const sa = Math.sin(a.ang);
+    g.addHitbox({
+      shape: 'rect', x: this.x, y: this.y, ang: a.ang, half: last ? 32 : 26, r: last ? 215 : 195,
+      dmg: last ? 26 : 12, knock: last ? 300 : 40, heavy: last, slot: 'special', life: 0.06, hit: new Set(), noProc: !last,
+    });
+    const jit = (Math.random() - 0.5) * 0.12;
+    g.fx.cone(this.x + ca * 70, this.y + sa * 70, a.ang + jit, 0.1, last ? 10 : 5, last ? '#ffffff' : '#bfe3ff', last ? 800 : 650, 2, 0.18);
+    audio.play(last ? 'swingHeavy' : 'swing', last ? 1 : 0.7);
+    this.lungeDir = { x: ca, y: sa };
+    this.lunge = last ? 0.06 : 0.02;
+  }
+
+
+}

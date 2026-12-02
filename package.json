@@ -1,0 +1,17 @@
+{
+  "name": "cendrelame",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Cendrelame : un roguelike d'action en vue du dessus",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  }
+}
