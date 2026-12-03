@@ -6,6 +6,9 @@ import type { EnemyKind } from './data';
 import { TAU, angleDiff, angleTo, clamp, dist, rand } from './math';
 import type { Game } from './game';
 
+/** Fatalité: delay before the mark explodes. */
+export const DOOM_TIME = 1.0;
+
 export abstract class Enemy {
   abstract kind: EnemyKind | 'boss';
   abstract name: string;
@@ -42,8 +45,13 @@ export abstract class Enemy {
   chillT = 0;
   doomT = 0;
   doomDmg = 0;
+  /** ceiling the mark can grow to while hits pile onto it */
+  doomCap = 0;
+  /** Rafale: window during which hitting a wall or another enemy deals windSlamDmg */
   windSlam = 0;
   windSlamDmg = 0;
+  /** Rafale on a heavy target: takes extra damage while > 0 */
+  offBalance = 0;
   isBoss = false;
   ash = 1;
   gold = 0;
@@ -92,6 +100,10 @@ export abstract class Enemy {
     this.anim += dt;
     this.flash = Math.max(0, this.flash - dt);
     this.windSlam = Math.max(0, this.windSlam - dt);
+    if (this.offBalance > 0) {
+      this.offBalance -= dt;
+      if (Math.random() < dt * 8) g.fx.particle({ x: this.x + rand(-this.r, this.r), y: this.y - rand(0, this.r * 1.6), vx: rand(-60, 60), vy: -40, color: '#8dffb0', size: 2, life: 0.4, kind: 'ember' });
+    }
     if (this.burnT > 0) {
       this.burnT -= dt;
       this.burnTick -= dt;
@@ -209,15 +221,18 @@ export abstract class Enemy {
     sprites.drawEnemyBody(ctx, this, g);
     ctx.restore();
     if (this.doomT > 0) {
-      const p = 1 - this.doomT / 1.1;
+      const p = 1 - this.doomT / DOOM_TIME;
+      // the mark swells as hits pile onto it
+      const grow = this.doomCap > 0 ? clamp(this.doomDmg / this.doomCap, 0, 1) : 0;
+      const rad = 9 + grow * 6;
       ctx.save();
       ctx.strokeStyle = '#c07bff';
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3 + grow * 2;
       ctx.beginPath();
-      ctx.arc(this.x, this.y - this.r * 2.4, 9, -Math.PI / 2, -Math.PI / 2 + TAU * p);
+      ctx.arc(this.x, this.y - this.r * 2.4, rad, -Math.PI / 2, -Math.PI / 2 + TAU * p);
       ctx.stroke();
       ctx.fillStyle = '#c07bff';
-      ctx.font = 'bold 12px Georgia';
+      ctx.font = `bold ${Math.round(12 + grow * 6)}px Georgia`;
       ctx.textAlign = 'center';
       ctx.fillText('☾', this.x, this.y - this.r * 2.4 + 4);
       ctx.restore();

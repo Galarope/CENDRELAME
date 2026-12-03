@@ -1,9 +1,12 @@
 import { audio } from './audio';
 import { checkDerived, record, unlock, type AchievementDef } from './achievements';
-import { BOONS, ELEMENTS, GODS, deName, makeOffer, makeUpgradeOffer, type Element, type Offer, type OwnedBoon, type Slot } from './boons';
+import {
+  BOONS, DOOM_CAP, DOOM_SPLASH, DOOM_SPLASH_R, DOOM_STACK, ELEMENTS, GODS, OFF_BALANCE_DMG, OFF_BALANCE_HEAVY, OFF_BALANCE_TIME,
+  deName, makeOffer, makeUpgradeOffer, windImpact, type Element, type Offer, type OwnedBoon, type Slot,
+} from './boons';
 import { Boss, createBoss } from './boss';
 import { BIOMES, COMBAT_ROOMS_PER_BIOME, FORGE, META_UPGRADES, WEAPONS, loadMeta, metaLvl, saveMeta, type EnemyKind, type MetaSave, type WeaponId } from './data';
-import { Enemy, createEnemy } from './enemies';
+import { DOOM_TIME, Enemy, createEnemy } from './enemies';
 import { Fx } from './fx';
 import { Input } from './input';
 import { TAU, angleDiff, angleTo, chance, clamp, dist, distToSegment, lerp, pick, rand, randInt, resolveCircleRect, segmentHitsRect, shuffle, weightedPick } from './math';
@@ -63,7 +66,6 @@ interface ShopItem { opt: ChoiceOption; buy: () => void; sold: boolean }
 
 const VIEW_H = 800;
 const rgbHex = (c: string) => '#' + c.split(',').slice(0, 3).map((v) => Math.max(0, Math.min(255, parseInt(v, 10) || 0)).toString(16).padStart(2, '0')).join('');
-const DAMAGE_DOOM_TIME = 1.1;
 
 export class Game {
   ctx: CanvasRenderingContext2D;
@@ -934,7 +936,7 @@ export class Game {
       if (!e.alive) continue;
       if (el === 'fire') this.applyElement(e, 'fire', value * 0.5, Math.cos(a), Math.sin(a));
       else if (el === 'ice') this.applyElement(e, 'ice', 0, 0, 0);
-      else if (el === 'wind') { e.windSlam = 0.5; }
+      else if (el === 'wind') this.windHit(e, value);
       else if (el === 'shadow') this.applyElement(e, 'shadow', value, 0, 0);
     }
   }
@@ -995,6 +997,7 @@ export class Game {
     let blocked = false;
     // elemental damage (boon procs) is reduced by the target's resistance
     if (o.elem) dmg *= 1 - e.resistTo(o.elem);
+    if (e.offBalance > 0) dmg *= 1 + OFF_BALANCE_DMG;
     if (!o.raw) {
       const bf = e.blockFactor(o.fromX ?? this.player.x, o.fromY ?? this.player.y);
       if (bf < 1) { dmg *= bf; blocked = true; }
@@ -1068,11 +1071,57 @@ export class Game {
         break;
       case 'wind':
         if (kx || ky) { e.kvx += kx * 380 * (1 - e.heavy); e.kvy += ky * 380 * (1 - e.heavy); }
-        e.windSlam = 0.5;
+        this.windHit(e, power);
         break;
       case 'shadow':
-        if (e.doomT <= 0) { e.doomT = DAMAGE_DOOM_TIME; e.doomDmg = power; }
+        if (e.doomT <= 0) {
+          e.doomT = DOOM_TIME;
+          e.doomDmg = power;
+          e.doomCap = power * DOOM_CAP;
+        } else {
+          // hits on a marked enemy feed the explosion (the timer is not reset)
+          e.doomCap = Math.max(e.doomCap, power * DOOM_CAP);
+          e.doomDmg = Math.min(e.doomCap, e.doomDmg + power * DOOM_STACK);
+        }
         break;
+    }
+  }
+
+  /** Rafale: opens the impact window; heavy enemies are knocked off balance instead. */
+  private windHit(e: Enemy, power: number) {
+    const prev = e.windSlam > 0 ? e.windSlamDmg : 0;
+    e.windSlam = 0.5;
+    e.windSlamDmg = Math.max(prev, windImpact(power));
+    if (e.heavy >= OFF_BALANCE_HEAVY) {
+      if (e.offBalance <= 0) {
+        this.fx.text(e.x, e.y - e.r * 2 - 26, 'Déséquilibre !', '#8dffb0', 16, 0.9);
+        this.fx.ring(e.x, e.y, 6, e.r * 2, '#8dffb0', 0.3, 4);
+      }
+      e.offBalance = OFF_BALANCE_TIME;
+    }
+  }
+
+  /** A flung enemy (Rafale) slams into a wall or another enemy. */
+  private windSlamHit(e: Enemy, x: number, y: number, other?: Enemy) {
+    const dmg = e.windSlamDmg;
+    e.windSlam = 0;
+    this.fx.burst(x, y, 16, '#8dffb0', 300, 3, 0.4);
+    this.fx.text(e.x, e.y - e.r * 2 - 20, 'Impact !', '#8dffb0', 16, 0.8);
+    audio.play('slam', 0.5);
+    this.damageEnemy(e, dmg, { slot: null, raw: true, elem: 'wind', color: '#8dffb0' });
+    if (other) {
+      this.damageEnemy(other, dmg, { slot: null, raw: true, elem: 'wind', color: '#8dffb0' });
+      // pass part of the momentum on: bowling
+      const sp = Math.hypot(e.kvx, e.kvy);
+      if (sp > 1) {
+        const k = 0.6 * (1 - other.heavy);
+        other.kvx += e.kvx * k;
+        other.kvy += e.kvy * k;
+        e.kvx *= 0.4;
+        e.kvy *= 0.4;
+        // the struck enemy can carry on into a third one, for less
+        if (other.alive && other.windSlam <= 0) { other.windSlam = 0.35; other.windSlamDmg = dmg * 0.6; }
+      }
     }
   }
 
@@ -1106,18 +1155,27 @@ export class Game {
     }
   }
 
+  /** Fatalité explodes: full damage on the marked enemy (if still alive), a splash around it. */
   detonateDoom(e: Enemy) {
     const dmg = e.doomDmg * this.player.stats.doomMult;
     e.doomDmg = 0;
+    e.doomT = 0;
+    e.doomCap = 0;
     this.fx.flash(e.x, e.y - e.r, 90, 'rgba(180,100,255,0.9)', 0.3);
-    this.fx.ring(e.x, e.y - e.r, 5, 80, '#c07bff', 0.35, 6);
+    this.fx.ring(e.x, e.y - e.r, 5, DOOM_SPLASH_R, '#c07bff', 0.35, 6);
     this.fx.burst(e.x, e.y - e.r, 20, '#b56cff', 300, 3, 0.5);
     audio.play('doom', 0.8);
-    this.damageEnemy(e, dmg, { slot: null, raw: true, elem: 'shadow', color: '#d0a0ff' });
+    if (e.alive) this.damageEnemy(e, dmg, { slot: null, raw: true, elem: 'shadow', color: '#d0a0ff' });
+    for (const o of this.enemies) {
+      if (o === e || !o.alive || !this.targetable(o) || dist(e.x, e.y, o.x, o.y) > DOOM_SPLASH_R + o.r) continue;
+      this.damageEnemy(o, dmg * DOOM_SPLASH, { slot: null, raw: true, elem: 'shadow', color: '#d0a0ff', small: true });
+    }
   }
 
   private killEnemy(e: Enemy) {
     e.alive = false;
+    // a mark is never wasted: it goes off on the corpse
+    if (e.doomDmg > 0) this.detonateDoom(e);
     this.run.kills++;
     const p = this.player;
     this.fx.burst(e.x, e.y - e.r * 0.5, 22, e.isBoss ? '#ffcf6a' : '#ff8a6a', 320, 3, 0.6);
@@ -1428,13 +1486,7 @@ export class Game {
     if (hit) {
       e.hitWall = true;
       const sp = Math.hypot(e.kvx, e.kvy);
-      if (e.windSlam > 0 && sp > 180) {
-        e.windSlam = 0;
-        this.fx.burst(e.x - nx * e.r, e.y - ny * e.r, 16, '#8dffb0', 300, 3, 0.4);
-        this.fx.text(e.x, e.y - e.r * 2 - 20, 'Impact !', '#8dffb0', 16, 0.8);
-        audio.play('slam', 0.5);
-        this.damageEnemy(e, 40, { slot: null, raw: true, elem: 'wind', color: '#8dffb0' });
-      }
+      if (e.windSlam > 0 && sp > 180) this.windSlamHit(e, e.x - nx * e.r, e.y - ny * e.r);
       // cancel the velocity component going into the wall
       const dot = e.kvx * nx + e.kvy * ny;
       if (dot < 0) { e.kvx -= dot * nx; e.kvy -= dot * ny; }
@@ -1455,6 +1507,13 @@ export class Game {
         const d = Math.hypot(dx, dy);
         const min = a.r + b.r;
         if (d < min && d > 0.01) {
+          // Rafale: a flung enemy bowls into the other one
+          for (const [m, o] of [[a, b], [b, a]] as const) {
+            if (m.windSlam > 0 && m.alive && o.alive && Math.hypot(m.kvx, m.kvy) > 180 && this.targetable(o)) {
+              this.windSlamHit(m, (a.x + b.x) / 2, (a.y + b.y) / 2, o);
+              break;
+            }
+          }
           const push = (min - d) / 2;
           const wa = a.heavy >= 1 ? 0 : b.heavy >= 1 ? 2 : 1;
           const wb = b.heavy >= 1 ? 0 : a.heavy >= 1 ? 2 : 1;

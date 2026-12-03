@@ -34,12 +34,34 @@ export const GODS: Record<Element, God> = {
   shadow: { id: 'shadow', name: 'Umbra', title: 'Voix du Crépuscule', color: '#b56cff', dark: '#2b0d4d', symbol: '☾' },
 };
 
+// ---- Fatalité (Umbra)
+/** Each hit on a marked enemy adds this share of the boon's value to the explosion… */
+export const DOOM_STACK = 0.25;
+/** …up to this multiple of the value. */
+export const DOOM_CAP = 2;
+/** The explosion splashes this share of its damage around the target. */
+export const DOOM_SPLASH = 0.35;
+export const DOOM_SPLASH_R = 110;
+
+// ---- Rafale (Zéphyra)
+/** Wall / enemy impact damage = base + mult × boon value. */
+export const WIND_IMPACT_BASE = 30;
+export const WIND_IMPACT_MULT = 1.5;
+export const windImpact = (v: number) => Math.round(WIND_IMPACT_BASE + WIND_IMPACT_MULT * v);
+/** Enemies at least this heavy are knocked off balance by Rafale… */
+export const OFF_BALANCE_HEAVY = 0.5;
+/** …and take this much extra damage (from everything) for that long. */
+export const OFF_BALANCE_DMG = 0.15;
+export const OFF_BALANCE_TIME = 2;
+
+const pctFr = (x: number) => `${Math.round(x * 100)} %`;
+
 export const ELEMENT_INFO: Record<Element, string> = {
   fire: 'Brûlure : dégâts continus, cumulable 3 fois.',
   ice: 'Gel : ralentit. À 5 cumuls, l’ennemi Éclate et blesse ses voisins.',
   lightning: 'Éclair en chaîne : rebondit sur les ennemis proches.',
-  wind: 'Rafale : projette les ennemis ; un impact contre un mur les blesse.',
-  shadow: 'Fatalité : une marque qui explose après un court délai.',
+  wind: `Rafale : projette les ennemis ; un impact contre un mur ou un autre ennemi blesse les deux. Les ennemis lourds et les gardiens sont Déséquilibrés : +${pctFr(OFF_BALANCE_DMG)} de dégâts subis pendant ${OFF_BALANCE_TIME} s.`,
+  shadow: `Fatalité : une marque qui explose après 1 s. Chaque coup sur la cible marquée la renforce (jusqu’à ×${String(DOOM_CAP).replace('.', ',')}). L’explosion inflige ${pctFr(DOOM_SPLASH)} de ses dégâts autour d’elle, et se déclenche aussitôt si la cible meurt.`,
 };
 
 export interface BoonDef {
@@ -100,16 +122,16 @@ export const BOONS: BoonDef[] = [
   { id: 'light_p2', god: 'lightning', slot: 'passive', name: 'Orage Errant', base: 25, perLevel: 9, desc: (v) => `Toutes les 2,5 s, la foudre frappe un ennemi proche : <b>${v}</b> dégâts.` },
 
   // ---------------- Zéphyra (vent) ----------------
-  { id: 'wind_atk', god: 'wind', slot: 'attack', name: 'Coup de Rafale', base: 25, perLevel: 10, desc: (v) => `Vos Attaques infligent <b>+${v}%</b> de dégâts et projettent les ennemis.` },
-  { id: 'wind_spc', god: 'wind', slot: 'special', name: 'Tempête Repoussante', base: 45, perLevel: 15, desc: (v) => `Votre Attaque puissante inflige <b>+${v}%</b> de dégâts et projette les ennemis.` },
-  { id: 'wind_cast', god: 'wind', slot: 'cast', name: 'Cyclone', base: 50, perLevel: 20, desc: (v) => `Votre Sort explose en bourrasque : <b>+${v}%</b> de dégâts et projection.` },
-  { id: 'wind_dash', god: 'wind', slot: 'dash', name: 'Ruée Tourbillon', base: 14, perLevel: 5, desc: (v) => `Votre Ruée souffle les ennemis proches : <b>${v}</b> dégâts et projection.` },
+  { id: 'wind_atk', god: 'wind', slot: 'attack', name: 'Coup de Rafale', base: 25, perLevel: 10, desc: (v) => `Vos Attaques infligent <b>+${v}%</b> de dégâts et projettent les ennemis (impact : <b>${windImpact(v)}</b>).` },
+  { id: 'wind_spc', god: 'wind', slot: 'special', name: 'Tempête Repoussante', base: 45, perLevel: 15, desc: (v) => `Votre Attaque puissante inflige <b>+${v}%</b> de dégâts et projette les ennemis (impact : <b>${windImpact(v)}</b>).` },
+  { id: 'wind_cast', god: 'wind', slot: 'cast', name: 'Cyclone', base: 50, perLevel: 20, desc: (v) => `Votre Sort explose en bourrasque : <b>+${v}%</b> de dégâts et projection (impact : <b>${windImpact(v)}</b>).` },
+  { id: 'wind_dash', god: 'wind', slot: 'dash', name: 'Ruée Tourbillon', base: 14, perLevel: 5, desc: (v) => `Votre Ruée souffle les ennemis proches : <b>${v}</b> dégâts et projection (impact : <b>${windImpact(v)}</b>).` },
   { id: 'wind_p1', god: 'wind', slot: 'passive', name: 'Pas Léger', base: 12, perLevel: 5, desc: (v) => `<b>+${v}%</b> de vitesse de déplacement.` },
   { id: 'wind_p2', god: 'wind', slot: 'passive', name: 'Second Souffle', base: 1, perLevel: 0, unique: true, desc: () => `<b>+1</b> charge de Ruée.` },
 
   // ---------------- Umbra (ombre) ----------------
-  { id: 'shadow_atk', god: 'shadow', slot: 'attack', name: 'Frappe du Néant', base: 45, perLevel: 15, desc: (v) => `Vos Attaques infligent Fatalité : <b>${v}</b> dégâts après 1 s.` },
-  { id: 'shadow_spc', god: 'shadow', slot: 'special', name: 'Ombre Fatale', base: 70, perLevel: 22, desc: (v) => `Votre Attaque puissante inflige Fatalité : <b>${v}</b> dégâts après 1 s.` },
+  { id: 'shadow_atk', god: 'shadow', slot: 'attack', name: 'Frappe du Néant', base: 45, perLevel: 15, desc: (v) => `Vos Attaques infligent Fatalité : <b>${v}</b> dégâts après 1 s, jusqu’à <b>${Math.round(v * DOOM_CAP)}</b> si vous continuez de frapper.` },
+  { id: 'shadow_spc', god: 'shadow', slot: 'special', name: 'Ombre Fatale', base: 70, perLevel: 22, desc: (v) => `Votre Attaque puissante inflige Fatalité : <b>${v}</b> dégâts après 1 s, jusqu’à <b>${Math.round(v * DOOM_CAP)}</b> si vous continuez de frapper.` },
   { id: 'shadow_cast', god: 'shadow', slot: 'cast', name: 'Puits d’Ombre', base: 80, perLevel: 25, desc: (v) => `Votre Sort explose en ténèbres et inflige Fatalité : <b>${v}</b> dégâts.` },
   { id: 'shadow_dash', god: 'shadow', slot: 'dash', name: 'Ruée Spectrale', base: 40, perLevel: 12, desc: (v) => `Votre Ruée marque les ennemis proches de Fatalité : <b>${v}</b> dégâts.` },
   { id: 'shadow_p1', god: 'shadow', slot: 'passive', name: 'Festin des Ombres', base: 2, perLevel: 1, desc: (v) => `Chaque ennemi vaincu vous rend <b>${v}</b> PV.` },

@@ -34,7 +34,8 @@ Les touches de déplacement utilisent la position physique : ZQSD sur AZERTY et 
 - **3 armes** : Lame de Braise (combo + onde de choc), Lance d'Astre (estocs + lancer boomerang),
   Arc du Crépuscule (tir chargé avec « Tir parfait » + volée).
 - **5 esprits, 30 bienfaits** répartis sur 5 emplacements (Attaque, Attaque puissante, Sort, Ruée, Passif), en 4 raretés.
-  Effets : Brûlure, Gel/Éclat, Éclair en chaîne, Rafale/impact contre les murs, Fatalité.
+  Effets : Brûlure, Gel/Éclat, Éclair en chaîne, Rafale (impact contre les murs et les autres ennemis, Déséquilibre sur
+  les ennemis lourds), Fatalité (marque renforcée par vos coups, explosion de zone, déclenchée aussi à la mort de la cible).
   **Chaque emplacement cumule 2 bienfaits** (ex. Attaque feu + foudre) : le premier agit à 100 %, le second à **50 %**.
   Une fois un emplacement plein, plus aucun bienfait n'y est proposé : seulement des améliorations, ou des bienfaits pour d'autres emplacements.
 - **Arsenal** (Tab ou Échap) : arme, bienfaits par emplacement avec infobulles au survol, forge et statistiques.
