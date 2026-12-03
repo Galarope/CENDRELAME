@@ -2277,7 +2277,7 @@ export class Game {
     // enemies
     for (const e of this.enemies) {
       if (!e.alive) continue;
-      this.dmgMult = (e.isBoss ? BOSS.dmg : room.kind === 'boss' ? 1 : MOB_DMG_MULT) * this.dangerDmg();
+      this.dmgMult = (e.isBoss ? BOSS.dmg * (this.run.surv ? SURVIVOR.bossDmg : 1) : room.kind === 'boss' ? 1 : MOB_DMG_MULT) * this.dangerDmg();
       this.curBy = e.fullName;
       e.update(dt, this);
       if (e.alive && e.spawnT <= 0 && !(e instanceof Boss && e.airborne > 0)) this.collideEnemy(e);

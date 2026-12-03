@@ -1162,36 +1162,37 @@ export const SURVIVOR = {
   arenaW: 2400,
   arenaH: 1800,
   /** seconds between two spawns: from the first value to the second over spawnRamp seconds */
-  spawnEvery: [1.5, 0.35] as Range,
-  spawnRamp: 360,
+  spawnEvery: [1.6, 0.45] as Range,
+  spawnRamp: 540,
   /** enemies spawned at once: from the first value to the second over the same ramp */
-  spawnGroup: [1, 4] as Range,
+  spawnGroup: [1, 3] as Range,
   /** enemies alive at most: from the first value to the second over maxRamp seconds */
-  maxAlive: [10, 45] as Range,
-  maxRamp: 480,
+  maxAlive: [10, 40] as Range,
+  maxRamp: 560,
   /** how far from you they appear (px) */
   spawnDist: [620, 820] as Range,
   /** the enemies come from the circles up to floor(time / tierEvery) (and hit as hard) */
-  tierEvery: 90,
+  tierEvery: 120,
   /** enemies: extra HP per minute survived */
-  hpPerMinute: 0.12,
+  hpPerMinute: 0.086,
   /** enemies (guardians included) hit at dmgStart × their usual damage at first, + dmgPerMinute per minute survived */
   dmgStart: 0.5,
-  dmgPerMinute: 0.06,
+  dmgPerMinute: 0.05,
   /** chance that a spawn is an elite: from the first value to the second over eliteRamp seconds */
-  eliteChance: [0.02, 0.25] as Range,
-  eliteRamp: 600,
-  /** a guardian every bossEvery seconds, with this share of its HP; spawns slow to bossSpawnMult meanwhile */
-  bossEvery: 150,
-  bossHp: 0.45,
-  bossSpawnMult: 0.35,
+  eliteChance: [0.01, 0.2] as Range,
+  eliteRamp: 900,
+  /** a guardian every bossEvery seconds, with this share of its HP and of its damage; spawns slow to bossSpawnMult meanwhile */
+  bossEvery: 180,
+  bossHp: 0.35,
+  bossDmg: 0.75,
+  bossSpawnMult: 0.15,
   /** experience: per ash an enemy carries, elites and guardians × these */
   xpPerAsh: 1,
   xpElite: 3,
   xpBoss: 25,
   /** experience for level n → n + 1: xpBase × xpGrowth^(n − 1) */
   xpBase: 5,
-  xpGrowth: 1.2,
+  xpGrowth: 1.15,
   /** experience gems fly to you from this far (px) */
   magnet: 160,
   /** chance that a kill drops a health potion */
