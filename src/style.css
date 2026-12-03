@@ -575,3 +575,9 @@ table.ctrl td:first-child { color: #f0d9a8; }
 .hbody .chip small { margin-left: 3px; }
 /* switching tabs re-renders the screen: no entrance animation then */
 .overlay.noanim, .overlay.noanim .cpanel { animation: none; }
+/* history: « Ce qui marche » */
+.hrun.trends { border-left-color: #ffb066; margin-bottom: 8px; }
+.hrun.trends summary { display: flex; gap: 14px; }
+.hrun.trends .hres { color: #ffb066; }
+.hrun.trends .ltimes td:not(:first-child) { text-align: right; }
+.hrun.trends .ltimes tr:first-child td { color: #8a7a6a; font-size: 12px; }

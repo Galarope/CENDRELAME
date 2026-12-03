@@ -1,4 +1,6 @@
 // Weapon styles: permanent variants of each weapon, unlocked with ash at the prep screen.
+// Their numbers live in balance.ts (STYLE); the descriptions are written from them.
+import { BOW, STYLE } from './balance';
 import type { WeaponId } from './data';
 
 export interface StyleMods {
@@ -6,6 +8,8 @@ export interface StyleMods {
   atkDmg?: number;
   /** Attack speed multiplier */
   atkSpeed?: number;
+  /** Attaque puissante damage multiplier */
+  spcDmg?: number;
   /** last hit of the combo (sword swing 3, spear spin): damage multiplier */
   finisher?: number;
   /** last hit of the combo: reach multiplier */
@@ -32,16 +36,72 @@ export interface StyleMods {
 
 export interface StyleDef { id: string; weapon: WeaponId; name: string; desc: string; cost: number; mods: StyleMods }
 
+const pct = (x: number) => `${Math.round(Math.abs(x) * 100)} %`;
+const signed = (x: number) => `${x >= 0 ? '+' : '−'}${pct(x)}`;
+const num = (x: number) => String(x).replace('.', ',');
+const finisherName: Record<WeaponId, string> = { sword: 'le 3e coup du combo', spear: 'le coup tournoyant', bow: 'le dernier coup' };
+/** the Attaque puissante of each weapon, by its name */
+const specialName: Record<WeaponId, string> = { sword: 'la Lame tournoyante', spear: 'la Rafale', bow: 'la Volée' };
+
+/** A clause: its subject, kept apart so that two clauses in a row about the same thing share it. */
+interface Clause { subj: string; rest: string }
+
+/** One clause per effect, sorted into bonuses and drawbacks. */
+function clauses(w: WeaponId, m: StyleMods): { good: Clause[]; bad: Clause[] } {
+  const good: Clause[] = [];
+  const bad: Clause[] = [];
+  const put = (isGood: boolean, subj: string, rest: string) => (isGood ? good : bad).push({ subj, rest });
+  const spc = specialName[w];
+  for (const [k, v] of Object.entries(m) as [keyof StyleMods, number][]) {
+    switch (k) {
+      case 'atkSpeed': put(v > 1, 'vos Attaques', `sont <b>${pct(v - 1)}</b> plus ${v > 1 ? 'rapides' : 'lentes'}`); break;
+      case 'atkDmg': put(v > 1, 'vos Attaques', `infligent <b>${signed(v - 1)}</b> de dégâts`); break;
+      case 'spcDmg': put(v > 1, spc, `inflige <b>${signed(v - 1)}</b> de dégâts`); break;
+      case 'finisher': put(v > 1, finisherName[w], `inflige <b>${signed(v - 1)}</b> de dégâts`); break;
+      case 'finisherReach': put(v > 1, finisherName[w], `a <b>${signed(v - 1)}</b> de portée`); break;
+      case 'dashStrike': put(v > 1, 'la Frappe éclair', `inflige <b>${signed(v - 1)}</b> de dégâts`); break;
+      case 'specialCd': put(v < 1, spc, `se recharge <b>${pct(1 - v)}</b> plus ${v < 1 ? 'vite' : 'lentement'}`); break;
+      case 'flurryExtra': put(v > 0, spc, `enchaîne <b>${v}</b> estocs de plus`); break;
+      case 'dmgTaken': put(v < 1, 'vous', `subissez <b>${signed(v - 1)}</b> de dégâts`); break;
+      case 'speed': put(v > 0, 'vous', `vous déplacez <b>${pct(v)}</b> ${v > 0 ? 'plus' : 'moins'} vite`); break;
+      case 'perfectWindow': put(v > 1, 'la fenêtre du Tir parfait', `est <b>${num(v)} fois</b> plus longue`); break;
+      case 'perfectMult': put(v > BOW.perfectMult, 'le Tir parfait', `inflige <b>×${num(v)}</b> (au lieu de ×${num(BOW.perfectMult)})`); break;
+      case 'chargeSpeed': put(v > 1, 'la charge', `est <b>${pct(v - 1)}</b> plus ${v > 1 ? 'rapide' : 'lente'}`); break;
+      case 'volleyExtra': put(v > 0, spc, `décoche <b>${v}</b> flèches de plus`); break;
+    }
+  }
+  return { good, bad };
+}
+
+/** « a, b et c »; a clause about the same subject as the one before drops it (« la Volée décoche… et se recharge… »). */
+const list = (xs: Clause[]) => {
+  const parts = xs.map((c, i) => (i > 0 && xs[i - 1].subj === c.subj ? c.rest : `${c.subj} ${c.rest}`));
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} et ${parts[parts.length - 1]}` : parts[0] ?? '';
+};
+
+/** « Bonus, bonus et bonus, mais malus. » */
+export function describeStyle(w: WeaponId, m: StyleMods): string {
+  const { good, bad } = clauses(w, m);
+  const s = list(good) + (bad.length ? `, mais ${list(bad)}` : '') + '.';
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/** A bought style: its price and effects come from STYLE in balance.ts. */
+const bought = (id: keyof typeof STYLE, weapon: WeaponId, name: string): StyleDef => {
+  const { cost, ...mods } = STYLE[id];
+  return { id, weapon, name, cost, mods, desc: describeStyle(weapon, mods) };
+};
+
 export const STYLES: StyleDef[] = [
   { id: 'sword_base', weapon: 'sword', name: 'Lame de Braise', desc: 'La forme d’origine de l’épée.', cost: 0, mods: {} },
-  { id: 'sword_dancer', weapon: 'sword', name: 'Danse des Cendres', desc: 'Attaques <b>25 %</b> plus rapides et Frappe éclair <b>+100 %</b> de dégâts, mais Attaques <b>−15 %</b> de dégâts.', cost: 120, mods: { atkSpeed: 1.25, dashStrike: 2, atkDmg: 0.85 } },
-  { id: 'sword_cleaver', weapon: 'sword', name: 'Fendeur de Montagnes', desc: 'Le 3e coup du combo inflige <b>+70 %</b> de dégâts avec <b>+20 %</b> de portée, mais vos Attaques sont <b>15 %</b> plus lentes.', cost: 180, mods: { finisher: 1.7, finisherReach: 1.2, atkSpeed: 0.85 } },
+  bought('sword_dancer', 'sword', 'Danse des Cendres'),
+  bought('sword_cleaver', 'sword', 'Fendeur de Montagnes'),
   { id: 'spear_base', weapon: 'spear', name: 'Lance d’Astre', desc: 'La forme d’origine de la lance.', cost: 0, mods: {} },
-  { id: 'spear_zenith', weapon: 'spear', name: 'Lance du Zénith', desc: 'L’Attaque puissante se recharge <b>40 %</b> plus vite et enchaîne <b>2</b> estocs de plus, mais vos Attaques infligent <b>−10 %</b> de dégâts.', cost: 120, mods: { specialCd: 0.6, flurryExtra: 2, atkDmg: 0.9 } },
-  { id: 'spear_guard', weapon: 'spear', name: 'Garde Immobile', desc: 'Vous subissez <b>−20 %</b> de dégâts et le coup tournoyant inflige <b>+50 %</b>, mais vous vous déplacez <b>10 %</b> moins vite.', cost: 180, mods: { dmgTaken: 0.8, finisher: 1.5, speed: -0.1 } },
+  bought('spear_zenith', 'spear', 'Lance du Zénith'),
+  bought('spear_guard', 'spear', 'Garde Immobile'),
   { id: 'bow_base', weapon: 'bow', name: 'Arc du Crépuscule', desc: 'La forme d’origine de l’arc.', cost: 0, mods: {} },
-  { id: 'bow_hawk', weapon: 'bow', name: 'Œil du Faucon', desc: 'La fenêtre du Tir parfait est <b>deux fois</b> plus longue et il inflige <b>×2,2</b> (au lieu de ×1,6), mais la charge est <b>20 %</b> plus lente.', cost: 120, mods: { perfectWindow: 2, perfectMult: 2.2, chargeSpeed: 0.8 } },
-  { id: 'bow_rain', weapon: 'bow', name: 'Pluie d’Automne', desc: 'La Volée décoche <b>4</b> flèches de plus et se recharge <b>35 %</b> plus vite, mais le tir chargé inflige <b>−20 %</b> de dégâts.', cost: 180, mods: { volleyExtra: 4, specialCd: 0.65, atkDmg: 0.8 } },
+  bought('bow_hawk', 'bow', 'Œil du Faucon'),
+  bought('bow_rain', 'bow', 'Pluie d’Automne'),
 ];
 
 export const baseStyle = (w: WeaponId) => STYLES.find((s) => s.weapon === w && s.cost === 0)!;

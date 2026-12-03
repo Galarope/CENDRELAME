@@ -7,7 +7,7 @@ import { CURSES, MAX_HEAT, curseRank, heat, heatAshMult, type CurseRanks } from 
 import { STYLES, styleById } from './styles';
 import { ACTIONS, keyLabel, moveKeysLabel, type Action } from './input';
 import { options } from './options';
-import type { LogSummary } from './runlog';
+import { historyStats, type GroupStat, type LogSummary } from './runlog';
 
 /** Weapon, style and curses chosen before an adventure. */
 export interface PrepConfig { weapon: WeaponId; style: string; curses: CurseRanks }
@@ -60,12 +60,44 @@ function logPanel(s: LogSummary, time: number) {
   </div>`;
 }
 
+/** History tab, « Ce qui marche »: damage sources, boons and styles over the last adventures. */
+function trendsBlock(H: RunRecord[]): string {
+  const S = historyStats(H);
+  if (S.runs < 3) return '';
+  const delta = (d: number) => {
+    const x = Math.round(d - S.depth);
+    return x ? ` <small style="color:${x > 0 ? '#7dff8a' : '#ff8a8a'}">${x > 0 ? '+' : ''}${x}</small>` : '';
+  };
+  const row = (label: string, g: GroupStat) => `<tr><td>${label}</td><td>${g.runs}</td><td>${g.wins}</td><td>${fmtNum(g.depth)}${delta(g.depth)}</td></tr>`;
+  const head = '<tr><td></td><td>aventures</td><td>évasions</td><td>profondeur moy.</td></tr>';
+  const boons = S.boons.slice(0, 10).map((g) => {
+    const def = BOONS.find((b) => b.id === g.key);
+    return def ? row(`<span style="color:${GODS[def.god].color}">${GODS[def.god].symbol} ${def.name}</span>`, g) : '';
+  }).join('');
+  const styles = S.styles.map((g) => {
+    const st = STYLES.find((s) => s.id === g.key);
+    return st ? row(`${WEAPONS[st.weapon].name}${st.cost ? ` · ${st.name}` : ''}`, g) : '';
+  }).join('');
+  return `<details class="hrun trends">
+    <summary><span class="hres">Ce qui marche</span><span class="dim">sur ${S.runs} aventure${S.runs > 1 ? 's' : ''} (abandons exclus) · profondeur moyenne ${fmtNum(S.depth)}${S.runs < 10 ? ' · encore peu d’aventures : à prendre avec prudence' : ''}</span></summary>
+    <div class="hbody">
+      <div class="sect">Sources de dégâts <span class="dim">— part de tous les dégâts infligés</span></div>
+      ${logBars(S.dealt, S.totalDealt, '#ffb066', 8)}
+      <div class="sect">Bienfaits les plus pris</div>
+      <table class="ltimes">${head}${boons}</table>
+      <div class="sect">Styles d’arme</div>
+      <table class="ltimes">${head}${styles}</table>
+    </div>
+  </details>`;
+}
+
 /** History tab: summary of the last adventures, then one folding card per adventure. */
 function historyBody(meta: MetaSave): string {
   const H = meta.history;
   if (!H.length) return '<div class="chint">Aucune aventure terminée pour l’instant. Chaque aventure (évasion, mort ou abandon) sera inscrite ici, avec son build et ses chiffres.</div>';
   const wins = H.filter((r) => r.win);
   const bestWin = wins.length ? Math.min(...wins.map((r) => r.time)) : 0;
+  const avg = (list: RunRecord[]) => (list.length ? Math.round(list.reduce((s, r) => s + r.ash, 0) / list.length) : 0);
   // who killed you the most (whole save, not only these adventures)
   const killers = BIOMES.map((B, i) => ({ name: B.bossName, n: meta.talk.counts[`death:boss${i}`] ?? 0 })).sort((a, b) => b.n - a.n);
   const causes = new Map<string, number>();
@@ -108,6 +140,7 @@ function historyBody(meta: MetaSave): string {
     <div class="endstats hsum">
       <div><b>${meta.runs}</b><span>aventures</span></div>
       <div><b>${meta.wins}</b><span>évasions (${meta.runs ? Math.round((meta.wins / meta.runs) * 100) : 0} %)</span></div>
+      <div><b>✦ ${avg(H)}</b><span>cendres par aventure*${wins.length ? ` (✦ ${avg(wins)} par évasion)` : ''}</span></div>
       ${bestWin ? `<div><b>${fmtTime(bestWin)}</b><span>évasion la plus rapide*</span></div>` : ''}
       ${meta.bestHeat ? `<div><b>⚖ ${meta.bestHeat}</b><span>Fardeau record</span></div>` : ''}
       ${killers[0].n ? `<div><b>${killers[0].name}</b><span>votre pire ennemi (${killers[0].n} mort${killers[0].n > 1 ? 's' : ''})</span></div>` : ''}
@@ -115,6 +148,7 @@ function historyBody(meta: MetaSave): string {
     </div>
     <div class="endstats hsum small">${perWeapon}</div>
     <div class="chint">* sur les ${H.length} dernières aventures. Évasions / aventures par arme, sur les mêmes. Cliquez une ligne pour le détail.</div>
+    ${trendsBlock(H)}
     <div class="hlist">${H.map(card).join('')}</div>`;
 }
 
@@ -798,17 +832,21 @@ export class UI {
   // Adventure preparation: weapon, style, curses
   prep(meta: MetaSave, cfg: PrepConfig, onStart: () => void, onBack: () => void, onBuyStyle: (id: string) => void, onWeapon: (w: WeaponId) => void) {
     const render = (keepFocus: number) => {
+      // a curse that needs an Autel upgrade you do not have is off the table (and dropped if it was kept from last time)
+      const lockedBy = (c: (typeof CURSES)[number]) => (c.needsAltar && !metaLvl(meta, c.needsAltar) ? META_UPGRADES.find((u) => u.id === c.needsAltar)?.name ?? c.needsAltar : null);
+      for (const c of CURSES) if (lockedBy(c)) delete cfg.curses[c.id];
       const h = heat(cfg.curses);
       const styles = STYLES.filter((s) => s.weapon === cfg.weapon);
       const curseRow = (id: string) => {
         const c = CURSES.find((x) => x.id === id)!;
         const r = curseRank(cfg.curses, c.id);
+        const lock = lockedBy(c);
         return `<div class="crow ${r > 0 ? 'on' : ''}">
           <span class="cicon">${c.icon}</span>
-          <div class="ctxt"><b>${c.name}</b> <span class="pips">${'◆'.repeat(r)}${'◇'.repeat(c.max - r)}</span><small>${c.desc(Math.max(1, r))}</small></div>
+          <div class="ctxt"><b>${c.name}</b> <span class="pips">${'◆'.repeat(r)}${'◇'.repeat(c.max - r)}</span><small>${c.desc(Math.max(1, r))}${lock ? ` <span class="dim">Demande au moins un niveau de ${lock} à l’Autel.</span>` : ''}</small></div>
           <span class="cpts">${c.points} pt${c.points > 1 ? 's' : ''} / rang</span>
           <button class="tchip small" data-nav data-curse="${c.id}" data-d="-1" ${r === 0 ? 'disabled' : ''}>−</button>
-          <button class="tchip small" data-nav data-curse="${c.id}" data-d="1" ${r >= c.max ? 'disabled' : ''}>+</button>
+          <button class="tchip small" data-nav data-curse="${c.id}" data-d="1" ${r >= c.max || lock ? 'disabled' : ''}>+</button>
         </div>`;
       };
       this.show(`
@@ -854,6 +892,7 @@ export class UI {
       });
       this.bind('[data-curse]', (el) => {
         const c = CURSES.find((x) => x.id === el.dataset.curse)!;
+        if (lockedBy(c)) { audio.play('deny'); return; }
         const r = Math.max(0, Math.min(c.max, curseRank(cfg.curses, c.id) + Number(el.dataset.d)));
         if (r > 0) cfg.curses[c.id] = r; else delete cfg.curses[c.id];
         again(el);

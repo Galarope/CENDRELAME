@@ -1,7 +1,59 @@
 // What happened during a run: damage dealt per source, damage taken per source, guardian
 // fights. Shown in the pause menu, at the end of a run and (live DPS) in training.
+// Also: what the last adventures say about the build (history screen).
+import type { RunRecord } from './data';
 
 export interface BossTime { name: string; time: number }
+
+/** How the adventures holding one thing (a boon, a style…) went. */
+export interface GroupStat { key: string; runs: number; wins: number; /** average depth reached */ depth: number }
+
+export interface HistoryStats {
+  /** adventures counted: abandons are left out, they say nothing about the build */
+  runs: number;
+  /** average depth of those adventures */
+  depth: number;
+  /** damage per source, summed (each adventure keeps only its top sources) */
+  dealt: [string, number][];
+  totalDealt: number;
+  /** by boon id, then by style id: most played first */
+  boons: GroupStat[];
+  styles: GroupStat[];
+}
+
+export function historyStats(history: RunRecord[]): HistoryStats {
+  const H = history.filter((r) => r.cause !== 'Abandon');
+  const dealt = new Map<string, number>();
+  const boons = new Map<string, GroupStat>();
+  const styles = new Map<string, GroupStat>();
+  const add = (m: Map<string, GroupStat>, key: string, r: RunRecord) => {
+    const g = m.get(key) ?? { key, runs: 0, wins: 0, depth: 0 };
+    g.runs++;
+    if (r.win) g.wins++;
+    g.depth += r.depth; // a sum until the end
+    m.set(key, g);
+  };
+  let totalDealt = 0;
+  let depth = 0;
+  for (const r of H) {
+    totalDealt += r.totalDealt;
+    depth += r.depth;
+    for (const [k, v] of r.dealt) dealt.set(k, (dealt.get(k) ?? 0) + v);
+    for (const id of new Set(r.boons.map((b) => b.id))) add(boons, id, r);
+    add(styles, r.style, r);
+  }
+  const done = (m: Map<string, GroupStat>) => [...m.values()]
+    .map((g) => ({ ...g, depth: g.depth / g.runs }))
+    .sort((a, b) => b.runs - a.runs || b.wins - a.wins || b.depth - a.depth);
+  return {
+    runs: H.length,
+    depth: H.length ? depth / H.length : 0,
+    dealt: [...dealt.entries()].sort((a, b) => b[1] - a[1]),
+    totalDealt,
+    boons: done(boons),
+    styles: done(styles),
+  };
+}
 
 export interface LogSummary {
   dealt: [string, number][];

@@ -9,7 +9,8 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "typecheck": "tsc",
-    "test": "vite build --ssr tests/run.ts --outDir node_modules/.tests --emptyOutDir --logLevel warn && node node_modules/.tests/run.js"
+    "test": "vite build --ssr tests/run.ts --outDir node_modules/.tests --emptyOutDir --logLevel warn && node node_modules/.tests/run.js",
+    "dps": "vite build --ssr tests/dps-report.ts --outDir node_modules/.dps --emptyOutDir --logLevel warn && node node_modules/.dps/dps-report.js"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

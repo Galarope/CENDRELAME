@@ -1,7 +1,7 @@
 import { ellipsePath, mix, shade, softShadow } from './art';
 import { sprites } from './sprites';
 import { audio } from './audio';
-import { AFFIX, BURN, CHAMPION, ELITE, ICE, MOB_ATK, MOBS, mobDmg } from './balance';
+import { AFFIX, BURN, CHAMPION, ELITE, ICE, MOB_AI, MOB_ATK, MOB_STATS, MOBS, mobDmg } from './balance';
 import { DOOM_TIME, type Element } from './boons';
 import { options } from './options';
 export { DOOM_TIME };
@@ -43,8 +43,8 @@ export abstract class Enemy {
   heavy = 0;
   state = 'chase';
   st = 0;
-  spawnT = 0.75;
-  spawnDur = 0.75;
+  spawnT: number = MOBS.spawnTime;
+  spawnDur: number = MOBS.spawnTime;
   spawnColor = '#c83cff';
   face = 0;
   anim = Math.random() * 10;
@@ -79,7 +79,7 @@ export abstract class Enemy {
   gold = 0;
   tier: number;
   protected strafeDir = Math.random() < 0.5 ? 1 : -1;
-  protected strafeT = rand(1, 2);
+  protected strafeT = rand(...MOBS.strafeFirst);
   private px = 0;
   private py = 0;
 
@@ -95,13 +95,22 @@ export abstract class Enemy {
     this.tier = tier;
   }
 
+  /** Weight, loot and armour of an enemy kind (MOB_STATS). */
+  protected applyStats(k: EnemyKind) {
+    const b = MOB_STATS[k];
+    this.heavy = b.heavy ?? 0;
+    this.ash = b.ash ?? 1;
+    this.gold = b.gold ?? 0;
+    if (b.armor) { this.maxArmor = Math.round(this.maxHp * b.armor); this.armor = this.maxArmor; }
+  }
+
   makeElite(affixes: Affix[] = []) {
     this.elite = true;
     this.maxHp = Math.round(this.maxHp * ELITE.hp);
     this.hp = this.maxHp;
     this.maxArmor = Math.round(this.maxHp * ELITE.armor);
     this.armor = this.maxArmor;
-    this.r *= 1.18;
+    this.r *= ELITE.scale;
     this.ash = ELITE.ash;
     this.speed *= ELITE.speed;
     this.affixes = affixes;
@@ -114,9 +123,9 @@ export abstract class Enemy {
     this.champion = true;
     this.maxHp = Math.round(this.maxHp * CHAMPION.hp);
     this.hp = this.maxHp;
-    this.maxArmor = Math.round(this.maxHp * ELITE.armor * 0.5);
+    this.maxArmor = Math.round(this.maxHp * ELITE.armor * CHAMPION.armor);
     this.armor = this.maxArmor;
-    this.r *= CHAMPION.scale / 1.18;
+    this.r *= CHAMPION.scale / ELITE.scale;
     this.heavy = Math.max(this.heavy, CHAMPION.heavy);
     this.ash = CHAMPION.ash;
   }
@@ -173,7 +182,7 @@ export abstract class Enemy {
     if (Math.abs(this.kvx) + Math.abs(this.kvy) > 1) {
       this.x += this.kvx * dt;
       this.y += this.kvy * dt;
-      const d = Math.exp(-9 * dt);
+      const d = Math.exp(-MOBS.knockFriction * dt);
       this.kvx *= d;
       this.kvy *= d;
     }
@@ -210,9 +219,9 @@ export abstract class Enemy {
     const a = angleTo(this.x, this.y, p.x, p.y);
     const d = dist(this.x, this.y, p.x, p.y);
     this.strafeT -= dt;
-    if (this.strafeT <= 0) { this.strafeDir *= -1; this.strafeT = rand(1.2, 2.4); }
-    let mx = Math.cos(a + (Math.PI / 2) * this.strafeDir) * 0.7;
-    let my = Math.sin(a + (Math.PI / 2) * this.strafeDir) * 0.7;
+    if (this.strafeT <= 0) { this.strafeDir *= -1; this.strafeT = rand(...MOBS.strafeSwitch); }
+    let mx = Math.cos(a + (Math.PI / 2) * this.strafeDir) * MOBS.kiteStrafe;
+    let my = Math.sin(a + (Math.PI / 2) * this.strafeDir) * MOBS.kiteStrafe;
     if (d < near) { mx -= Math.cos(a); my -= Math.sin(a); }
     else if (d > far) { mx += Math.cos(a); my += Math.sin(a); }
     const l = Math.hypot(mx, my) || 1;
@@ -355,14 +364,26 @@ export abstract class Enemy {
 }
 
 // ======================================================================
+// Every number below that changes the fight comes from MOB_STATS / MOB_AI (balance.ts);
+// only drawing, particles and sounds keep their own.
+// ======================================================================
+
+/** HP, radius and speed of an enemy kind, for its constructor. */
+function body(k: EnemyKind, s: number, tier: number): [number, number, number] {
+  const b = MOB_STATS[k];
+  return [b.hp * s, b.r, b.speed + (b.speedPerBiome ?? 0) * tier];
+}
+
+// ======================================================================
 // CATACOMBES
 // ======================================================================
+const SHADE = MOB_AI.shade;
 export class Shade extends Enemy {
   kind = 'shade' as const;
   name = 'Spectre';
   private dir = { x: 0, y: 0 };
   private struck = false;
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 55 * s, 16, 150 + tier * 12, tier); }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('shade', s, tier), tier); this.applyStats('shade'); }
   think(dt: number, g: Game) {
     const p = g.player;
     const d = dist(this.x, this.y, p.x, p.y);
@@ -370,23 +391,23 @@ export class Shade extends Enemy {
       case 'chase':
         this.face = angleTo(this.x, this.y, p.x, p.y);
         this.moveToward(p.x, p.y, this.speed, dt);
-        if (d < 105) {
+        if (d < SHADE.reach) {
           this.state = 'windup';
-          this.st = 0.5 - this.tier * 0.04;
+          this.st = SHADE.windup - this.tier * SHADE.windupPerBiome;
           this.dir = { x: Math.cos(this.face), y: Math.sin(this.face) };
           g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: 130, ang: this.face, w: 16, t: 0, max: this.st, color: '255,60,60', follow: this });
         }
         break;
       case 'windup':
         this.st -= dt;
-        if (this.st <= 0) { this.state = 'lunge'; this.st = 0.2; this.struck = false; }
+        if (this.st <= 0) { this.state = 'lunge'; this.st = SHADE.lunge; this.struck = false; }
         break;
       case 'lunge':
         this.st -= dt;
-        this.x += this.dir.x * 560 * dt;
-        this.y += this.dir.y * 560 * dt;
-        if (!this.struck && this.touchPlayer(g, 6)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.shade.lunge, this.tier), this.x, this.y, this.name); }
-        if (this.st <= 0) { this.state = 'recover'; this.st = 0.65; }
+        this.x += this.dir.x * SHADE.lungeSpeed * dt;
+        this.y += this.dir.y * SHADE.lungeSpeed * dt;
+        if (!this.struck && this.touchPlayer(g, SHADE.hitPad)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.shade.lunge, this.tier), this.x, this.y, this.name); }
+        if (this.st <= 0) { this.state = 'recover'; this.st = SHADE.recover; }
         break;
       case 'recover':
         this.st -= dt;
@@ -396,11 +417,12 @@ export class Shade extends Enemy {
   }
 }
 
+const ARCHER = MOB_AI.archer;
 export class Archer extends Enemy {
   kind = 'archer' as const;
   name = 'Archer d’Os';
-  private cd = rand(1, 2.2);
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 42 * s, 15, 115, tier); this.gold = 1; }
+  private cd = rand(...ARCHER.firstCd);
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('archer', s, tier), tier); this.applyStats('archer'); }
   think(dt: number, g: Game) {
     const p = g.player;
     const d = dist(this.x, this.y, p.x, p.y);
@@ -409,21 +431,21 @@ export class Archer extends Enemy {
       case 'chase':
         this.face = a;
         this.cd -= dt;
-        this.kite(g, dt, 280, 470);
-        if (this.cd <= 0 && d < 760 && g.lineOfSight(this.x, this.y, p.x, p.y)) {
+        this.kite(g, dt, ...ARCHER.kite);
+        if (this.cd <= 0 && d < ARCHER.range && g.lineOfSight(this.x, this.y, p.x, p.y)) {
           this.state = 'aim';
-          this.st = 0.8;
-          g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: 700, ang: a, w: 2, t: 0, max: 0.8, color: '255,80,80', follow: this });
+          this.st = ARCHER.aim;
+          g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: 700, ang: a, w: 2, t: 0, max: ARCHER.aim, color: '255,80,80', follow: this });
         }
         break;
       case 'aim':
         this.st -= dt;
-        if (this.st > 0.25) this.face = a;
+        if (this.st > ARCHER.lockAt) this.face = a;
         if (this.st <= 0) {
-          g.addBullet(this.x, this.y - 12, this.face, 520, mobDmg(MOB_ATK.archer.arrow, this.tier), '#ff6060', 7, { shape: 'blade' });
+          g.addBullet(this.x, this.y - 12, this.face, ARCHER.arrowSpeed, mobDmg(MOB_ATK.archer.arrow, this.tier), '#ff6060', ARCHER.arrowR, { shape: 'blade' });
           audio.play('shoot');
           this.state = 'chase';
-          this.cd = rand(1.8, 2.8);
+          this.cd = rand(...ARCHER.cd);
         }
         break;
     }
@@ -431,11 +453,13 @@ export class Archer extends Enemy {
 }
 
 
+const SKELETON = MOB_AI.skeleton;
 export class Skeleton extends Enemy {
   kind = 'skeleton' as const;
   name = 'Squelette';
   constructor(x: number, y: number, s: number, tier: number) {
-    super(x, y, 24 * s, 13, 165 + tier * 10, tier);
+    super(x, y, ...body('skeleton', s, tier), tier);
+    this.applyStats('skeleton');
     this.spawnColor = '#5aff8c';
   }
   think(dt: number, g: Game) {
@@ -445,15 +469,15 @@ export class Skeleton extends Enemy {
       case 'chase':
         this.face = angleTo(this.x, this.y, p.x, p.y);
         this.moveToward(p.x, p.y, this.speed, dt);
-        if (d < 62) {
+        if (d < SKELETON.reach) {
           this.state = 'windup';
-          this.st = 0.4;
-          g.zone('cone', this.x, this.y, 74, { ang: this.face, w: 0.95, delay: 0.4, dmg: mobDmg(MOB_ATK.skeleton.slash, this.tier), follow: this, by: this.name });
+          this.st = SKELETON.windup;
+          g.zone('cone', this.x, this.y, SKELETON.coneR, { ang: this.face, w: SKELETON.coneW, delay: SKELETON.windup, dmg: mobDmg(MOB_ATK.skeleton.slash, this.tier), follow: this, by: this.name });
         }
         break;
       case 'windup':
         this.st -= dt;
-        if (this.st <= 0) { this.state = 'recover'; this.st = 0.55; }
+        if (this.st <= 0) { this.state = 'recover'; this.st = SKELETON.recover; }
         break;
       case 'recover':
         this.st -= dt;
@@ -463,14 +487,15 @@ export class Skeleton extends Enemy {
   }
 }
 
+const NECRO = MOB_AI.necro;
 export class Necro extends Enemy {
   kind = 'necro' as const;
   name = 'Nécromancien';
-  private cd = rand(1.2, 2.2);
-  private boltCd = rand(1.5, 2.5);
+  private cd = rand(...NECRO.firstCd);
+  private boltCd = rand(...NECRO.firstBolt);
   private minions: Enemy[] = [];
   private spots: { x: number; y: number }[] = [];
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 75 * s, 16, 95, tier); this.ash = 2; this.gold = 2; }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('necro', s, tier), tier); this.applyStats('necro'); }
   think(dt: number, g: Game) {
     const p = g.player;
     const a = angleTo(this.x, this.y, p.x, p.y);
@@ -478,26 +503,26 @@ export class Necro extends Enemy {
     switch (this.state) {
       case 'chase':
         this.face = a;
-        this.kite(g, dt, 300, 440);
+        this.kite(g, dt, ...NECRO.kite);
         this.cd -= dt;
         this.boltCd -= dt;
-        if (this.cd <= 0 && this.minions.length < 4) {
+        if (this.cd <= 0 && this.minions.length < NECRO.maxMinions) {
           this.state = 'cast';
-          this.st = 1.0;
+          this.st = NECRO.cast;
           this.spots = [];
-          for (let i = 0; i < 2; i++) {
+          for (let i = 0; i < NECRO.summons; i++) {
             const ang = rand(0, TAU);
-            const sx = this.x + Math.cos(ang) * rand(60, 130);
-            const sy = this.y + Math.sin(ang) * rand(60, 130);
+            const sx = this.x + Math.cos(ang) * rand(...NECRO.summonDist);
+            const sy = this.y + Math.sin(ang) * rand(...NECRO.summonDist);
             if (g.room!.isFree(sx, sy, 16)) {
               this.spots.push({ x: sx, y: sy });
-              g.addTelegraph({ kind: 'circle', x: sx, y: sy, r: 34, ang: 0, w: 0, t: 0, max: 1.0, color: '90,255,150' });
+              g.addTelegraph({ kind: 'circle', x: sx, y: sy, r: 34, ang: 0, w: 0, t: 0, max: NECRO.cast, color: '90,255,150' });
             }
           }
           audio.play('spawn', 0.6);
         } else if (this.boltCd <= 0 && g.lineOfSight(this.x, this.y, p.x, p.y)) {
-          this.boltCd = rand(2.4, 3.4);
-          g.addBullet(this.x, this.y - 34, a, 190, mobDmg(MOB_ATK.necro.skull, this.tier), '#7dff9a', 9, { turn: 0.9, life: 4, shape: 'skull' });
+          this.boltCd = rand(...NECRO.boltCd);
+          g.addBullet(this.x, this.y - 34, a, NECRO.boltSpeed, mobDmg(MOB_ATK.necro.skull, this.tier), '#7dff9a', NECRO.boltR, { turn: NECRO.boltTurn, life: NECRO.boltLife, shape: 'skull' });
           audio.play('shoot');
         }
         break;
@@ -507,23 +532,24 @@ export class Necro extends Enemy {
         if (this.st <= 0) {
           for (const s of this.spots) {
             const m = g.spawnEnemy('skeleton', s.x, s.y, true);
-            m.spawnT = m.spawnDur = 0.3;
+            m.spawnT = m.spawnDur = NECRO.minionSpawn;
             this.minions.push(m);
           }
           this.state = 'chase';
-          this.cd = rand(4.5, 6);
+          this.cd = rand(...NECRO.cd);
         }
         break;
     }
   }
 }
 
+const BRUTE = MOB_AI.brute;
 export class Brute extends Enemy {
   kind = 'brute' as const;
   name = 'Colosse d’Os';
   private tx = 0;
   private ty = 0;
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 175 * s, 28, 80 + tier * 8, tier); this.heavy = 0.7; this.ash = 2; this.gold = 3; }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('brute', s, tier), tier); this.applyStats('brute'); }
   think(dt: number, g: Game) {
     const p = g.player;
     const d = dist(this.x, this.y, p.x, p.y);
@@ -531,17 +557,17 @@ export class Brute extends Enemy {
       case 'chase':
         this.face = angleTo(this.x, this.y, p.x, p.y);
         this.moveToward(p.x, p.y, this.speed, dt);
-        if (d < 140) {
+        if (d < BRUTE.reach) {
           this.state = 'windup';
-          this.st = 0.85;
-          this.tx = this.x + Math.cos(this.face) * 55;
-          this.ty = this.y + Math.sin(this.face) * 55;
-          g.zone('circle', this.tx, this.ty, 120, { delay: 0.85, dmg: mobDmg(MOB_ATK.brute.slam, this.tier), by: this.name, onBoom: () => { g.shake(6, 0.2); audio.play('slam'); } });
+          this.st = BRUTE.windup;
+          this.tx = this.x + Math.cos(this.face) * BRUTE.slamAhead;
+          this.ty = this.y + Math.sin(this.face) * BRUTE.slamAhead;
+          g.zone('circle', this.tx, this.ty, BRUTE.slamR, { delay: BRUTE.windup, dmg: mobDmg(MOB_ATK.brute.slam, this.tier), by: this.name, onBoom: () => { g.shake(6, 0.2); audio.play('slam'); } });
         }
         break;
       case 'windup':
         this.st -= dt;
-        if (this.st <= 0) { this.state = 'recover'; this.st = 1.0; }
+        if (this.st <= 0) { this.state = 'recover'; this.st = BRUTE.recover; }
         break;
       case 'recover':
         this.st -= dt;
@@ -554,13 +580,14 @@ export class Brute extends Enemy {
 // ======================================================================
 // FOURNAISE
 // ======================================================================
+const CHARGER = MOB_AI.charger;
 export class Charger extends Enemy {
   kind = 'charger' as const;
   name = 'Bélier Infernal';
-  private cd = rand(0.8, 1.8);
+  private cd = rand(...CHARGER.firstCd);
   private dir = { x: 0, y: 0 };
   private struck = false;
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 90 * s, 22, 95, tier); this.heavy = 0.4; this.ash = 2; this.gold = 2; }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('charger', s, tier), tier); this.applyStats('charger'); }
   think(dt: number, g: Game) {
     const p = g.player;
     const d = dist(this.x, this.y, p.x, p.y);
@@ -570,63 +597,66 @@ export class Charger extends Enemy {
         this.face = a;
         this.cd -= dt;
         this.moveToward(p.x, p.y, this.speed, dt);
-        if (this.cd <= 0 && d < 560 && g.lineOfSight(this.x, this.y, p.x, p.y)) {
+        if (this.cd <= 0 && d < CHARGER.range && g.lineOfSight(this.x, this.y, p.x, p.y)) {
           this.state = 'aim';
-          this.st = 0.8;
+          this.st = CHARGER.aim;
           g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: 620, ang: a, w: this.r, t: 0, max: this.st, color: '255,80,40', follow: this });
         }
         break;
       case 'aim':
         this.st -= dt;
-        if (this.st > 0.2) this.face = a;
+        if (this.st > CHARGER.lockAt) this.face = a;
         if (Math.random() < 0.4) g.fx.particle({ x: this.x + rand(-10, 10), y: this.y + 6, vx: -Math.cos(this.face) * 80, vy: -Math.sin(this.face) * 80, color: 'rgba(160,120,90,0.6)', size: 5, kind: 'smoke', glow: false, life: 0.5 });
         if (this.st <= 0) {
           this.state = 'charge';
-          this.st = 0.8;
+          this.st = CHARGER.charge;
           this.struck = false;
           this.hitWall = false;
           this.dir = { x: Math.cos(this.face), y: Math.sin(this.face) };
           audio.play('dash', 0.7);
         }
         break;
-      case 'charge':
+      case 'charge': {
         this.st -= dt;
-        this.x += this.dir.x * (760 + this.tier * 40) * dt;
-        this.y += this.dir.y * (760 + this.tier * 40) * dt;
+        const sp = CHARGER.chargeSpeed + this.tier * CHARGER.chargeSpeedPerBiome;
+        this.x += this.dir.x * sp * dt;
+        this.y += this.dir.y * sp * dt;
         if (Math.random() < 0.6) g.fx.particle({ x: this.x, y: this.y + 8, color: 'rgba(160,120,90,0.6)', size: 6, kind: 'smoke', glow: false, life: 0.4 });
-        if (!this.struck && this.touchPlayer(g, 4)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.charger.charge, this.tier), this.x, this.y, this.name); }
+        if (!this.struck && this.touchPlayer(g, CHARGER.hitPad)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.charger.charge, this.tier), this.x, this.y, this.name); }
         if (this.hitWall) {
-          this.stun = 1.1;
+          this.stun = CHARGER.wallStun;
           g.shake(5, 0.15);
           audio.play('slam', 0.6);
           g.fx.burst(this.x + this.dir.x * this.r, this.y + this.dir.y * this.r, 14, '#ffd27a', 300, 3, 0.4);
           this.state = 'recover';
-          this.st = 0.3;
-        } else if (this.st <= 0) { this.state = 'recover'; this.st = 0.6; }
+          this.st = CHARGER.wallRecover;
+        } else if (this.st <= 0) { this.state = 'recover'; this.st = CHARGER.recover; }
         break;
+      }
       case 'recover':
         this.st -= dt;
-        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(1.3, 2.4); }
+        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(...CHARGER.cd); }
         break;
     }
     this.hitWall = false;
   }
 }
 
+const BOMBER = MOB_AI.bomber;
 export class Bomber extends Enemy {
   kind = 'bomber' as const;
   name = 'Braise Vive';
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 28 * s, 13, 215 + tier * 15, tier); this.spawnColor = '#ff8a2a'; }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('bomber', s, tier), tier); this.applyStats('bomber'); this.spawnColor = '#ff8a2a'; }
   think(dt: number, g: Game) {
     const p = g.player;
     const d = dist(this.x, this.y, p.x, p.y);
     switch (this.state) {
       case 'chase':
-        this.moveToward(p.x + Math.sin(this.anim * 3) * 30, p.y + Math.cos(this.anim * 3) * 30, this.speed, dt);
-        if (d < 75) {
+        this.moveToward(p.x + Math.sin(this.anim * 3) * BOMBER.weave, p.y + Math.cos(this.anim * 3) * BOMBER.weave, this.speed, dt);
+        if (d < BOMBER.reach) {
           this.state = 'fuse';
-          this.st = 0.65;
-          g.addTelegraph({ kind: 'circle', x: this.x, y: this.y, r: 100, ang: 0, w: 0, t: 0, max: this.st, color: '255,120,40', follow: this });
+          this.st = BOMBER.fuse;
+          g.addTelegraph({ kind: 'circle', x: this.x, y: this.y, r: MOBS.bomberRadius, ang: 0, w: 0, t: 0, max: this.st, color: '255,120,40', follow: this });
           audio.play('charge', 0.5);
         }
         break;
@@ -638,52 +668,54 @@ export class Bomber extends Enemy {
   }
 }
 
+const SALAMANDER = MOB_AI.salamander;
 export class Salamander extends Enemy {
   kind = 'salamander' as const;
   name = 'Salamandre';
-  private cd = rand(1.2, 2.2);
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 62 * s, 17, 125, tier); this.gold = 1; this.spawnColor = '#ff8a2a'; }
+  private cd = rand(...SALAMANDER.firstCd);
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('salamander', s, tier), tier); this.applyStats('salamander'); this.spawnColor = '#ff8a2a'; }
   think(dt: number, g: Game) {
     const p = g.player;
     const d = dist(this.x, this.y, p.x, p.y);
     const a = angleTo(this.x, this.y, p.x, p.y);
+    const S = SALAMANDER;
     switch (this.state) {
       case 'chase':
         this.face = a;
-        this.kite(g, dt, 240, 400);
+        this.kite(g, dt, ...S.kite);
         this.cd -= dt;
-        if (this.cd <= 0 && d < 640) { this.state = 'aim'; this.st = 0.55; }
+        if (this.cd <= 0 && d < S.range) { this.state = 'aim'; this.st = S.aim; }
         break;
       case 'aim':
         this.st -= dt;
         this.face = a;
         if (this.st <= 0) {
-          const n = 3;
-          for (let i = 0; i < n; i++) {
-            const tx = p.x + (i === 0 ? 0 : rand(-95, 95)) + p.vx * 0.3;
-            const ty = p.y + (i === 0 ? 0 : rand(-95, 95)) + p.vy * 0.3;
-            const dur = 0.85 + i * 0.14;
+          for (let i = 0; i < S.spits; i++) {
+            const tx = p.x + (i === 0 ? 0 : rand(-S.scatter, S.scatter)) + p.vx * S.lead;
+            const ty = p.y + (i === 0 ? 0 : rand(-S.scatter, S.scatter)) + p.vy * S.lead;
+            const dur = S.flight + i * S.flightStep;
             g.lob(this.x, this.y - 16, tx, ty, dur, '#ff7a2a', 120, 9);
-            g.zone('circle', tx, ty, 62, {
+            g.zone('circle', tx, ty, S.spitR, {
               delay: dur, dmg: mobDmg(MOB_ATK.salamander.spit, this.tier), color: '255,120,40', by: this.name,
-              onBoom: () => g.addPool(tx, ty, 52, 2.2, mobDmg(MOB_ATK.salamander.pool, this.tier), '#ff6a1a'),
+              onBoom: () => g.addPool(tx, ty, S.poolR, S.poolLife, mobDmg(MOB_ATK.salamander.pool, this.tier), '#ff6a1a'),
             });
           }
           audio.play('shoot');
           this.state = 'chase';
-          this.cd = rand(2.4, 3.3);
+          this.cd = rand(...S.cd);
         }
         break;
     }
   }
 }
 
+const GOLEM = MOB_AI.golem;
 export class Golem extends Enemy {
   kind = 'golem' as const;
   name = 'Golem de Magma';
   private tx = 0;
   private ty = 0;
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 210 * s, 30, 70, tier); this.heavy = 0.75; this.ash = 3; this.gold = 3; this.spawnColor = '#ff6a1a'; }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('golem', s, tier), tier); this.applyStats('golem'); this.spawnColor = '#ff6a1a'; }
   think(dt: number, g: Game) {
     const p = g.player;
     const d = dist(this.x, this.y, p.x, p.y);
@@ -691,22 +723,22 @@ export class Golem extends Enemy {
       case 'chase':
         this.face = angleTo(this.x, this.y, p.x, p.y);
         this.moveToward(p.x, p.y, this.speed, dt);
-        if (d < 140) {
+        if (d < GOLEM.reach) {
           this.state = 'windup';
-          this.st = 0.9;
-          const tx = this.x + Math.cos(this.face) * 50;
-          const ty = this.y + Math.sin(this.face) * 50;
+          this.st = GOLEM.windup;
+          const tx = this.x + Math.cos(this.face) * GOLEM.slamAhead;
+          const ty = this.y + Math.sin(this.face) * GOLEM.slamAhead;
           this.tx = tx;
           this.ty = ty;
-          g.zone('circle', tx, ty, 115, {
-            delay: 0.9, dmg: mobDmg(MOB_ATK.golem.slam, this.tier), color: '255,90,30', by: this.name,
-            onBoom: () => { g.addPool(tx, ty, 70, 3, mobDmg(MOB_ATK.golem.pool, this.tier), '#ff5a10'); g.shake(7, 0.2); audio.play('slam'); },
+          g.zone('circle', tx, ty, GOLEM.slamR, {
+            delay: GOLEM.windup, dmg: mobDmg(MOB_ATK.golem.slam, this.tier), color: '255,90,30', by: this.name,
+            onBoom: () => { g.addPool(tx, ty, GOLEM.poolR, GOLEM.poolLife, mobDmg(MOB_ATK.golem.pool, this.tier), '#ff5a10'); g.shake(7, 0.2); audio.play('slam'); },
           });
         }
         break;
       case 'windup':
         this.st -= dt;
-        if (this.st <= 0) { this.state = 'recover'; this.st = 1.1; }
+        if (this.st <= 0) { this.state = 'recover'; this.st = GOLEM.recover; }
         break;
       case 'recover':
         this.st -= dt;
@@ -717,18 +749,19 @@ export class Golem extends Enemy {
   onDeath(g: Game) {
     for (const s of [-1, 1]) {
       const m = g.spawnEnemy('magmalet', this.x + s * 22, this.y + 6, true);
-      m.spawnT = m.spawnDur = 0.25;
+      m.spawnT = m.spawnDur = GOLEM.minionSpawn;
     }
-    g.addPool(this.x, this.y, 60, 2.5, mobDmg(MOB_ATK.golem.pool, this.tier), '#ff5a10');
+    g.addPool(this.x, this.y, GOLEM.deathPoolR, GOLEM.deathPoolLife, mobDmg(MOB_ATK.golem.pool, this.tier), '#ff5a10');
   }
 }
 
+const MAGMALET = MOB_AI.magmalet;
 export class Magmalet extends Enemy {
   kind = 'magmalet' as const;
   name = 'Magmalet';
   private dir = { x: 0, y: 0 };
   private struck = false;
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 30 * s, 12, 195 + tier * 10, tier); this.spawnColor = '#ff6a1a'; }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('magmalet', s, tier), tier); this.applyStats('magmalet'); this.spawnColor = '#ff6a1a'; }
   think(dt: number, g: Game) {
     const p = g.player;
     const d = dist(this.x, this.y, p.x, p.y);
@@ -736,23 +769,23 @@ export class Magmalet extends Enemy {
       case 'chase':
         this.face = angleTo(this.x, this.y, p.x, p.y);
         this.moveToward(p.x, p.y, this.speed, dt);
-        if (d < 80) {
+        if (d < MAGMALET.reach) {
           this.state = 'windup';
-          this.st = 0.34;
+          this.st = MAGMALET.windup;
           this.dir = { x: Math.cos(this.face), y: Math.sin(this.face) };
           g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: 100, ang: this.face, w: 12, t: 0, max: this.st, color: '255,100,40', follow: this });
         }
         break;
       case 'windup':
         this.st -= dt;
-        if (this.st <= 0) { this.state = 'lunge'; this.st = 0.16; this.struck = false; }
+        if (this.st <= 0) { this.state = 'lunge'; this.st = MAGMALET.lunge; this.struck = false; }
         break;
       case 'lunge':
         this.st -= dt;
-        this.x += this.dir.x * 540 * dt;
-        this.y += this.dir.y * 540 * dt;
-        if (!this.struck && this.touchPlayer(g, 4)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.magmalet.lunge, this.tier), this.x, this.y, this.name); }
-        if (this.st <= 0) { this.state = 'recover'; this.st = 0.5; }
+        this.x += this.dir.x * MAGMALET.lungeSpeed * dt;
+        this.y += this.dir.y * MAGMALET.lungeSpeed * dt;
+        if (!this.struck && this.touchPlayer(g, MAGMALET.hitPad)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.magmalet.lunge, this.tier), this.x, this.y, this.name); }
+        if (this.st <= 0) { this.state = 'recover'; this.st = MAGMALET.recover; }
         break;
       case 'recover':
         this.st -= dt;
@@ -765,16 +798,17 @@ export class Magmalet extends Enemy {
 // ======================================================================
 // CITADELLE
 // ======================================================================
+const KNIGHT = MOB_AI.knight;
 export class Knight extends Enemy {
   kind = 'knight' as const;
   name = 'Chevalier Céleste';
   private combo = 0;
   private dir = { x: 0, y: 0 };
   private struck = false;
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 150 * s, 20, 100, tier); this.heavy = 0.55; this.ash = 3; this.gold = 2; this.spawnColor = '#ffd36b'; }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('knight', s, tier), tier); this.applyStats('knight'); this.spawnColor = '#ffd36b'; }
   blockFactor(fx: number, fy: number) {
     if (this.state === 'tired' || this.stun > 0) return 1;
-    return Math.abs(angleDiff(this.face, angleTo(this.x, this.y, fx, fy))) < 1.15 ? MOBS.knightBlock : 1;
+    return Math.abs(angleDiff(this.face, angleTo(this.x, this.y, fx, fy))) < KNIGHT.shieldArc ? MOBS.knightBlock : 1;
   }
   private turn(dt: number, a: number, rate: number) {
     const d = angleDiff(this.face, a);
@@ -786,16 +820,16 @@ export class Knight extends Enemy {
     const a = angleTo(this.x, this.y, p.x, p.y);
     switch (this.state) {
       case 'chase':
-        this.turn(dt, a, 2.4);
+        this.turn(dt, a, KNIGHT.turnRate);
         this.moveToward(p.x, p.y, this.speed, dt);
-        if (d < 135) { this.combo = 0; this.startWindup(g, 0.55); }
+        if (d < KNIGHT.reach) { this.combo = 0; this.startWindup(g, KNIGHT.windup); }
         break;
       case 'windup':
-        this.turn(dt, a, 1.0);
+        this.turn(dt, a, KNIGHT.windupTurnRate);
         this.st -= dt;
         if (this.st <= 0) {
           this.state = 'lunge';
-          this.st = 0.17;
+          this.st = KNIGHT.lunge;
           this.struck = false;
           this.dir = { x: Math.cos(this.face), y: Math.sin(this.face) };
           audio.play('swing');
@@ -803,13 +837,13 @@ export class Knight extends Enemy {
         break;
       case 'lunge':
         this.st -= dt;
-        this.x += this.dir.x * 560 * dt;
-        this.y += this.dir.y * 560 * dt;
-        if (!this.struck && this.touchPlayer(g, 12)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.knight.charge, this.tier), this.x, this.y, this.name); }
+        this.x += this.dir.x * KNIGHT.lungeSpeed * dt;
+        this.y += this.dir.y * KNIGHT.lungeSpeed * dt;
+        if (!this.struck && this.touchPlayer(g, KNIGHT.hitPad)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.knight.charge, this.tier), this.x, this.y, this.name); }
         if (this.st <= 0) {
           this.combo++;
-          if (this.combo < 2) this.startWindup(g, 0.35);
-          else { this.state = 'tired'; this.st = 1.3; }
+          if (this.combo < KNIGHT.combo) this.startWindup(g, KNIGHT.comboWindup);
+          else { this.state = 'tired'; this.st = KNIGHT.tired; }
         }
         break;
       case 'tired':
@@ -825,67 +859,73 @@ export class Knight extends Enemy {
   }
 }
 
+const SERAPH = MOB_AI.seraph;
 export class Seraph extends Enemy {
   kind = 'seraph' as const;
   name = 'Séraphin';
-  private cd = rand(1.4, 2.4);
+  private cd = rand(...SERAPH.firstCd);
   private shots = 0;
   private fade = 1;
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 60 * s, 15, 115, tier); this.gold = 1; this.spawnColor = '#ffe08a'; }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('seraph', s, tier), tier); this.applyStats('seraph'); this.spawnColor = '#ffe08a'; }
   get untargetable() { return this.fade < 0.5; }
   get visAlpha() { return this.fade; }
   think(dt: number, g: Game) {
     const p = g.player;
     const a = angleTo(this.x, this.y, p.x, p.y);
+    const S = SERAPH;
     switch (this.state) {
       case 'chase':
         this.face = a;
-        this.kite(g, dt, 260, 430);
+        this.kite(g, dt, ...S.kite);
         this.cd -= dt;
-        if (this.cd <= 0) { this.state = 'channel'; this.st = 0.7; audio.play('charge', 0.4); }
+        if (this.cd <= 0) { this.state = 'channel'; this.st = S.channel; audio.play('charge', 0.4); }
         break;
       case 'channel':
         this.st -= dt;
         if (this.st <= 0) {
-          for (const off of [-0.55, 0, 0.55]) g.addBullet(this.x, this.y - 46, a + off, 215, mobDmg(MOB_ATK.seraph.orbs, this.tier), '#ffd86a', 9, { turn: 1.25, life: 4.5, shape: 'orb' });
+          for (let i = 0; i < S.orbs; i++) {
+            const off = (i - (S.orbs - 1) / 2) * S.orbSpread;
+            g.addBullet(this.x, this.y - 46, a + off, S.orbSpeed, mobDmg(MOB_ATK.seraph.orbs, this.tier), '#ffd86a', S.orbR, { turn: S.orbTurn, life: S.orbLife, shape: 'orb' });
+          }
           audio.play('shoot');
           this.shots++;
-          if (this.shots % 2 === 0) { this.state = 'fadeOut'; this.st = 0.3; }
-          else { this.state = 'chase'; this.cd = rand(2, 2.8); }
+          if (this.shots % S.volleysPerBlink === 0) { this.state = 'fadeOut'; this.st = S.fade; }
+          else { this.state = 'chase'; this.cd = rand(...S.cd); }
         }
         break;
       case 'fadeOut':
         this.st -= dt;
-        this.fade = Math.max(0, this.st / 0.3);
+        this.fade = Math.max(0, this.st / S.fade);
         if (this.st <= 0) {
           const room = g.room!;
           for (let i = 0; i < 20; i++) {
             const ang = rand(0, TAU);
-            const tx = p.x + Math.cos(ang) * rand(260, 400);
-            const ty = p.y + Math.sin(ang) * rand(260, 400);
+            const tx = p.x + Math.cos(ang) * rand(...S.blinkDist);
+            const ty = p.y + Math.sin(ang) * rand(...S.blinkDist);
             if (room.isFree(tx, ty, 20)) { this.x = tx; this.y = ty; break; }
           }
           g.fx.burst(this.x, this.y - 40, 14, '#ffe9a0', 200, 2.5, 0.5);
           this.state = 'fadeIn';
-          this.st = 0.3;
+          this.st = S.fade;
         }
         break;
       case 'fadeIn':
         this.st -= dt;
-        this.fade = 1 - Math.max(0, this.st / 0.3);
-        if (this.st <= 0) { this.fade = 1; this.state = 'chase'; this.cd = rand(1, 1.6); }
+        this.fade = 1 - Math.max(0, this.st / S.fade);
+        if (this.st <= 0) { this.fade = 1; this.state = 'chase'; this.cd = rand(...S.afterBlink); }
         break;
     }
   }
 }
 
+const DIVER = MOB_AI.diver;
 export class Diver extends Enemy {
   kind = 'diver' as const;
   name = 'Éclat Plongeur';
-  private cd = rand(0.6, 1.6);
+  private cd = rand(...DIVER.firstCd);
   private dir = { x: 0, y: 0 };
   private struck = false;
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 36 * s, 13, 150, tier); this.spawnColor = '#8af0ff'; }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('diver', s, tier), tier); this.applyStats('diver'); this.spawnColor = '#8af0ff'; }
   think(dt: number, g: Game) {
     const p = g.player;
     const d = dist(this.x, this.y, p.x, p.y);
@@ -894,20 +934,20 @@ export class Diver extends Enemy {
       case 'chase':
         this.face = a;
         this.cd -= dt;
-        if (d > 300) this.moveToward(p.x, p.y, this.speed, dt);
-        else this.kite(g, dt, 180, 320, this.speed * 0.8);
-        if (this.cd <= 0 && d < 420 && g.lineOfSight(this.x, this.y, p.x, p.y)) {
+        if (d > DIVER.closeIn) this.moveToward(p.x, p.y, this.speed, dt);
+        else this.kite(g, dt, ...DIVER.kite, this.speed * DIVER.kiteSpeed);
+        if (this.cd <= 0 && d < DIVER.range && g.lineOfSight(this.x, this.y, p.x, p.y)) {
           this.state = 'aim';
-          this.st = 0.55;
-          g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: 520, ang: a, w: 12, t: 0, max: 0.55, color: '120,220,255', follow: this });
+          this.st = DIVER.aim;
+          g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: 520, ang: a, w: 12, t: 0, max: DIVER.aim, color: '120,220,255', follow: this });
         }
         break;
       case 'aim':
         this.st -= dt;
-        if (this.st > 0.15) this.face = a;
+        if (this.st > DIVER.lockAt) this.face = a;
         if (this.st <= 0) {
           this.state = 'dive';
-          this.st = 0.4;
+          this.st = DIVER.dive;
           this.struck = false;
           this.hitWall = false;
           this.dir = { x: Math.cos(this.face), y: Math.sin(this.face) };
@@ -916,35 +956,37 @@ export class Diver extends Enemy {
         break;
       case 'dive':
         this.st -= dt;
-        this.x += this.dir.x * 950 * dt;
-        this.y += this.dir.y * 950 * dt;
+        this.x += this.dir.x * DIVER.diveSpeed * dt;
+        this.y += this.dir.y * DIVER.diveSpeed * dt;
         if (Math.random() < 0.8) g.fx.particle({ x: this.x, y: this.y - 24, color: '#bff6ff', size: 2.5, life: 0.3 });
-        if (!this.struck && this.touchPlayer(g, 2)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.diver.dive, this.tier), this.x, this.y, this.name); }
-        if (this.st <= 0 || this.hitWall) { this.state = 'recover'; this.st = 0.6; }
+        if (!this.struck && this.touchPlayer(g, DIVER.hitPad)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.diver.dive, this.tier), this.x, this.y, this.name); }
+        if (this.st <= 0 || this.hitWall) { this.state = 'recover'; this.st = DIVER.recover; }
         break;
       case 'recover':
         this.st -= dt;
-        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(1.2, 2); }
+        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(...DIVER.cd); }
         break;
     }
     this.hitWall = false;
   }
 }
 
+const PRISM = MOB_AI.prism;
 export class Prism extends Enemy {
   kind = 'prism' as const;
   name = 'Prisme Sacré';
-  private cd = rand(1.2, 2.2);
+  private cd = rand(...PRISM.firstCd);
   private mode = 0;
   private rot = 0;
   private timer = 0;
   private spinDir = 1;
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 110 * s, 22, 0, tier); this.heavy = 1; this.ash = 2; this.gold = 2; this.spawnColor = '#ff9ad8'; }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('prism', s, tier), tier); this.applyStats('prism'); this.spawnColor = '#ff9ad8'; }
   think(dt: number, g: Game) {
+    const P = PRISM;
     switch (this.state) {
       case 'chase':
         this.cd -= dt;
-        if (this.cd <= 0) { this.state = 'charge'; this.st = 0.7; audio.play('charge', 0.4); }
+        if (this.cd <= 0) { this.state = 'charge'; this.st = P.charge; audio.play('charge', 0.4); }
         break;
       case 'charge':
         this.st -= dt;
@@ -952,29 +994,28 @@ export class Prism extends Enemy {
           this.mode = (this.mode + 1) % 2;
           if (this.mode === 1) {
             this.state = 'stream';
-            this.st = 2.0;
+            this.st = P.stream;
             this.rot = angleTo(this.x, this.y, g.player.x, g.player.y) + Math.PI / 4;
             this.spinDir = Math.random() < 0.5 ? 1 : -1;
           } else {
-            const n = 14;
-            for (let i = 0; i < n; i++) g.addBullet(this.x, this.y - 40, (i / n) * TAU + this.anim, 200, mobDmg(MOB_ATK.prism.ring, this.tier), '#ff9ad8', 8);
+            for (let i = 0; i < P.ring; i++) g.addBullet(this.x, this.y - 40, (i / P.ring) * TAU + this.anim, P.ringSpeed, mobDmg(MOB_ATK.prism.ring, this.tier), '#ff9ad8', P.ringR);
             g.fx.ring(this.x, this.y - 40, 10, 60, '#ffc0e8', 0.3, 4);
             audio.play('shoot');
             this.state = 'chase';
-            this.cd = rand(2.0, 2.6);
+            this.cd = rand(...P.ringCd);
           }
         }
         break;
       case 'stream':
         this.st -= dt;
-        this.rot += this.spinDir * 1.1 * dt;
+        this.rot += this.spinDir * P.streamTurn * dt;
         this.timer -= dt;
         if (this.timer <= 0) {
-          this.timer = 0.12;
-          for (let i = 0; i < 4; i++) g.addBullet(this.x, this.y - 40, this.rot + (i * Math.PI) / 2, 250, mobDmg(MOB_ATK.prism.spin, this.tier), '#ffb0e0', 7);
+          this.timer = P.streamEvery;
+          for (let i = 0; i < P.streamArms; i++) g.addBullet(this.x, this.y - 40, this.rot + (i * TAU) / P.streamArms, P.streamSpeed, mobDmg(MOB_ATK.prism.spin, this.tier), '#ffb0e0', P.streamR);
           audio.play('shoot', 0.35);
         }
-        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(2.2, 2.8); }
+        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(...P.streamCd); }
         break;
     }
   }
@@ -985,44 +1026,46 @@ export class Prism extends Enemy {
 // ======================================================================
 const POISON = '#8aff4a';
 
+const TOAD = MOB_AI.toad;
 export class Toad extends Enemy {
   kind = 'toad' as const;
   name = 'Crapaud Vénéneux';
-  private cd = rand(1.2, 2.2);
-  private hopT = rand(0.3, 0.8);
+  private cd = rand(...TOAD.firstCd);
+  private hopT = rand(...TOAD.firstHop);
   private from = { x: 0, y: 0 };
   private to = { x: 0, y: 0 };
-  private leapDur = 0.7;
+  private leapDur = TOAD.leap;
   /** jump height for drawing */
   hop = 0;
   get lift() { return -this.hop; }
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 82 * s, 18, 90, tier); this.ash = 2; this.gold = 1; this.spawnColor = '#5aff8a'; }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('toad', s, tier), tier); this.applyStats('toad'); this.spawnColor = '#5aff8a'; }
   think(dt: number, g: Game) {
     const p = g.player;
     const d = dist(this.x, this.y, p.x, p.y);
     const a = angleTo(this.x, this.y, p.x, p.y);
+    const T = TOAD;
     switch (this.state) {
       case 'chase': {
         this.face = a;
         // small hops toward the player
         this.hopT -= dt;
-        const hopping = this.hopT < 0.28;
-        if (hopping) this.moveToward(p.x, p.y, this.speed * 2.4, dt);
-        this.hop = hopping ? Math.sin((this.hopT / 0.28) * Math.PI) * -8 : 0;
-        if (this.hopT <= 0) { this.hopT = rand(0.6, 1); this.hop = 0; }
+        const hopping = this.hopT < T.hop;
+        if (hopping) this.moveToward(p.x, p.y, this.speed * T.hopSpeed, dt);
+        this.hop = hopping ? Math.sin((this.hopT / T.hop) * Math.PI) * -8 : 0;
+        if (this.hopT <= 0) { this.hopT = rand(...T.hopEvery); this.hop = 0; }
         this.cd -= dt;
-        if (this.cd <= 0 && d < 520) {
+        if (this.cd <= 0 && d < T.range) {
           this.state = 'crouch';
-          this.st = 0.5;
+          this.st = T.crouch;
           const room = g.room!;
-          let tx = p.x + p.vx * 0.35;
-          let ty = p.y + p.vy * 0.35;
+          let tx = p.x + p.vx * T.lead;
+          let ty = p.y + p.vy * T.lead;
           if (!room.isFree(tx, ty, 20)) { tx = p.x; ty = p.y; }
           this.from = { x: this.x, y: this.y };
           this.to = { x: tx, y: ty };
-          g.zone('circle', tx, ty, 72, {
+          g.zone('circle', tx, ty, T.leapR, {
             delay: this.st + this.leapDur, dmg: mobDmg(MOB_ATK.toad.leap, this.tier), color: '140,255,80', by: this.name,
-            onBoom: () => { if (this.alive) g.addPool(tx, ty, 62, 2.6, mobDmg(MOB_ATK.toad.pool, this.tier), POISON, 'une flaque de poison'); },
+            onBoom: () => { if (this.alive) g.addPool(tx, ty, T.poolR, T.poolLife, mobDmg(MOB_ATK.toad.pool, this.tier), POISON, 'une flaque de poison'); },
           });
         }
         break;
@@ -1043,59 +1086,60 @@ export class Toad extends Enemy {
           audio.play('splash', 0.7);
           g.shake(3, 0.1);
           this.state = 'recover';
-          this.st = 0.8;
+          this.st = T.recover;
         }
         break;
       }
       case 'recover':
         this.st -= dt;
-        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(2.2, 3.2); }
+        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(...T.cd); }
         break;
     }
   }
 }
 
+const JELLY = MOB_AI.jelly;
 export class Jelly extends Enemy {
   kind = 'jelly' as const;
   name = 'Méduse Abyssale';
-  private cd = rand(1.5, 2.5);
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 58 * s, 16, 70, tier); this.gold = 1; this.spawnColor = '#7affe0'; }
+  private cd = rand(...JELLY.firstCd);
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('jelly', s, tier), tier); this.applyStats('jelly'); this.spawnColor = '#7affe0'; }
   think(dt: number, g: Game) {
+    const J = JELLY;
     switch (this.state) {
       case 'chase':
-        this.kite(g, dt, 150, 300);
+        this.kite(g, dt, ...J.kite);
         this.cd -= dt;
         if (this.cd <= 0) {
           this.state = 'pulse';
-          this.st = 0.85;
-          g.zone('circle', this.x, this.y, 95, { delay: this.st, dmg: mobDmg(MOB_ATK.jelly.pulse, this.tier), color: '90,255,215', by: this.name, follow: this });
+          this.st = J.pulse;
+          g.zone('circle', this.x, this.y, J.pulseR, { delay: this.st, dmg: mobDmg(MOB_ATK.jelly.pulse, this.tier), color: '90,255,215', by: this.name, follow: this });
           audio.play('charge', 0.35);
         }
         break;
       case 'pulse':
         this.st -= dt;
         if (this.st <= 0) {
-          const n = 8;
           const off = rand(0, TAU);
-          for (let i = 0; i < n; i++) g.addBullet(this.x, this.y - 30, off + (i / n) * TAU, 150, mobDmg(MOB_ATK.jelly.bubbles, this.tier), '#7affe0', 8, { life: 4, shape: 'bubble' });
+          for (let i = 0; i < J.bubbles; i++) g.addBullet(this.x, this.y - 30, off + (i / J.bubbles) * TAU, J.bubbleSpeed, mobDmg(MOB_ATK.jelly.bubbles, this.tier), '#7affe0', J.bubbleR, { life: J.bubbleLife, shape: 'bubble' });
           audio.play('pop', 0.6);
           this.state = 'chase';
-          this.cd = rand(2.4, 3.2);
+          this.cd = rand(...J.cd);
         }
         break;
     }
   }
 }
 
+const CRAB = MOB_AI.crab;
 export class Crab extends Enemy {
   kind = 'crab' as const;
   name = 'Crabe Cuirassé';
-  private cd = rand(0.6, 1.2);
+  private cd = rand(...CRAB.firstCd);
   constructor(x: number, y: number, s: number, tier: number) {
-    super(x, y, 120 * s, 21, 115, tier);
-    this.heavy = 0.5; this.ash = 3; this.gold = 2; this.spawnColor = '#ff8a5a';
-    this.maxArmor = Math.round(this.maxHp * 0.45);
-    this.armor = this.maxArmor;
+    super(x, y, ...body('crab', s, tier), tier);
+    this.applyStats('crab');
+    this.spawnColor = '#ff8a5a';
   }
   think(dt: number, g: Game) {
     const p = g.player;
@@ -1106,110 +1150,113 @@ export class Crab extends Enemy {
         this.face = a;
         // sideways scuttle: mostly perpendicular, closing in
         this.strafeT -= dt;
-        if (this.strafeT <= 0) { this.strafeDir *= -1; this.strafeT = rand(0.6, 1.2); }
+        if (this.strafeT <= 0) { this.strafeDir *= -1; this.strafeT = rand(...CRAB.strafeSwitch); }
         const side = a + (Math.PI / 2) * this.strafeDir;
-        const mx = Math.cos(side) * 0.8 + Math.cos(a) * (d > 110 ? 0.7 : -0.2);
-        const my = Math.sin(side) * 0.8 + Math.sin(a) * (d > 110 ? 0.7 : -0.2);
+        const mx = Math.cos(side) * 0.8 + Math.cos(a) * (d > CRAB.closeIn ? 0.7 : -0.2);
+        const my = Math.sin(side) * 0.8 + Math.sin(a) * (d > CRAB.closeIn ? 0.7 : -0.2);
         const l = Math.hypot(mx, my) || 1;
         this.x += (mx / l) * this.speed * dt;
         this.y += (my / l) * this.speed * dt;
         this.cd -= dt;
-        if (this.cd <= 0 && d < 150) {
+        if (this.cd <= 0 && d < CRAB.reach) {
           this.state = 'pinch';
-          this.st = 0.55;
-          g.zone('cone', this.x, this.y, 125, { ang: a, w: 0.75, delay: this.st, dmg: mobDmg(MOB_ATK.crab.pinch, this.tier), color: '255,120,80', by: this.name, follow: this });
+          this.st = CRAB.pinch;
+          g.zone('cone', this.x, this.y, CRAB.coneR, { ang: a, w: CRAB.coneW, delay: this.st, dmg: mobDmg(MOB_ATK.crab.pinch, this.tier), color: '255,120,80', by: this.name, follow: this });
         }
         break;
       }
       case 'pinch':
         this.st -= dt;
-        if (this.st <= 0) { audio.play('swingHeavy', 0.7); this.state = 'recover'; this.st = 0.7; }
+        if (this.st <= 0) { audio.play('swingHeavy', 0.7); this.state = 'recover'; this.st = CRAB.recover; }
         break;
       case 'recover':
         this.st -= dt;
-        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(0.9, 1.6); }
+        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(...CRAB.cd); }
         break;
     }
   }
 }
 
+const SIREN = MOB_AI.siren;
 export class Siren extends Enemy {
   kind = 'siren' as const;
   name = 'Sirène';
-  private cd = rand(1.2, 2);
+  private cd = rand(...SIREN.firstCd);
   private volleys = 0;
   private shot = 0;
   private sub = 0;
   /** 0 = submerged, 1 = surfaced */
   private rise = 1;
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 66 * s, 15, 120, tier); this.gold = 1; this.ash = 2; this.spawnColor = '#5affd8'; }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('siren', s, tier), tier); this.applyStats('siren'); this.spawnColor = '#5affd8'; }
   get untargetable() { return this.rise < 0.4; }
   get visAlpha() { return this.rise; }
   think(dt: number, g: Game) {
     const p = g.player;
     const a = angleTo(this.x, this.y, p.x, p.y);
+    const S = SIREN;
     switch (this.state) {
       case 'chase':
         this.face = a;
-        this.kite(g, dt, 280, 440);
+        this.kite(g, dt, ...S.kite);
         this.cd -= dt;
-        if (this.cd <= 0) { this.state = 'sing'; this.st = 0.55; this.shot = 0; this.sub = 0; audio.play('charge', 0.35); }
+        if (this.cd <= 0) { this.state = 'sing'; this.st = S.sing; this.shot = 0; this.sub = 0; audio.play('charge', 0.35); }
         break;
       case 'sing':
         this.st -= dt;
         this.face = a;
         if (this.st <= 0) {
           this.sub -= dt;
-          if (this.sub <= 0 && this.shot < 7) {
-            this.sub = 0.075;
-            const wave = Math.sin(this.shot * 0.9) * 0.28;
-            g.addBullet(this.x, this.y - 26, a + wave, 270, mobDmg(MOB_ATK.siren.song, this.tier), '#7affe0', 7, { life: 3.5, shape: 'bubble' });
+          if (this.sub <= 0 && this.shot < S.shots) {
+            this.sub = S.shotGap;
+            const wave = Math.sin(this.shot * 0.9) * S.sway;
+            g.addBullet(this.x, this.y - 26, a + wave, S.shotSpeed, mobDmg(MOB_ATK.siren.song, this.tier), '#7affe0', S.shotR, { life: S.shotLife, shape: 'bubble' });
             this.shot++;
             audio.play('shoot', 0.4);
           }
-          if (this.shot >= 7) {
+          if (this.shot >= S.shots) {
             this.volleys++;
-            if (this.volleys % 2 === 0) { this.state = 'dive'; this.st = 0.4; audio.play('splash', 0.6); }
-            else { this.state = 'chase'; this.cd = rand(1.8, 2.6); }
+            if (this.volleys % S.volleysPerDive === 0) { this.state = 'dive'; this.st = S.dive; audio.play('splash', 0.6); }
+            else { this.state = 'chase'; this.cd = rand(...S.cd); }
           }
         }
         break;
       case 'dive':
         this.st -= dt;
-        this.rise = Math.max(0, this.st / 0.4);
-        if (this.st <= 0) { this.state = 'swim'; this.st = 1.1; }
+        this.rise = Math.max(0, this.st / S.dive);
+        if (this.st <= 0) { this.state = 'swim'; this.st = S.swim; }
         break;
       case 'swim': {
         // underwater: a ripple glides to a new spot
         this.st -= dt;
         const room = g.room!;
-        const tx = p.x + Math.cos(a + Math.PI * 0.6 * this.strafeDir) * 340;
-        const ty = p.y + Math.sin(a + Math.PI * 0.6 * this.strafeDir) * 340;
-        if (room.isFree(tx, ty, 20)) this.moveToward(tx, ty, 260, dt);
+        const tx = p.x + Math.cos(a + Math.PI * 0.6 * this.strafeDir) * S.swimDist;
+        const ty = p.y + Math.sin(a + Math.PI * 0.6 * this.strafeDir) * S.swimDist;
+        if (room.isFree(tx, ty, 20)) this.moveToward(tx, ty, S.swimSpeed, dt);
         if (Math.random() < 0.3) g.fx.particle({ x: this.x + rand(-12, 12), y: this.y, vy: -30, color: '#bfffee', size: 2, life: 0.4, kind: 'ember' });
-        if (this.st <= 0) { this.state = 'surface'; this.st = 0.35; audio.play('splash', 0.5); g.fx.ring(this.x, this.y, 6, 50, '#7affe0', 0.4, 3); }
+        if (this.st <= 0) { this.state = 'surface'; this.st = S.surface; audio.play('splash', 0.5); g.fx.ring(this.x, this.y, 6, 50, '#7affe0', 0.4, 3); }
         break;
       }
       case 'surface':
         this.st -= dt;
-        this.rise = 1 - Math.max(0, this.st / 0.35);
-        if (this.st <= 0) { this.rise = 1; this.state = 'chase'; this.cd = rand(0.8, 1.4); }
+        this.rise = 1 - Math.max(0, this.st / S.surface);
+        if (this.st <= 0) { this.rise = 1; this.state = 'chase'; this.cd = rand(...S.afterSurface); }
         break;
     }
   }
 }
 
+const POLYP = MOB_AI.polyp;
 export class Polyp extends Enemy {
   kind = 'polyp' as const;
   name = 'Larve des Abysses';
   private bite = 0;
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 24 * s, 11, 150 + tier * 6, tier); this.spawnColor = '#5affd8'; }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('polyp', s, tier), tier); this.applyStats('polyp'); this.spawnColor = '#5affd8'; }
   think(dt: number, g: Game) {
     const p = g.player;
     this.face = angleTo(this.x, this.y, p.x, p.y);
     this.bite -= dt;
     this.moveToward(p.x, p.y, this.speed * (0.75 + Math.sin(this.anim * 6) * 0.35), dt);
-    if (this.bite <= 0 && this.touchPlayer(g, 2)) { this.bite = 0.9; g.damagePlayer(mobDmg(MOB_ATK.polyp.bite, this.tier), this.x, this.y, this.name); }
+    if (this.bite <= 0 && this.touchPlayer(g, POLYP.hitPad)) { this.bite = POLYP.biteEvery; g.damagePlayer(mobDmg(MOB_ATK.polyp.bite, this.tier), this.x, this.y, this.name); }
   }
 }
 
@@ -1219,38 +1266,44 @@ export class Polyp extends Enemy {
 export class Wolf extends Enemy {
   kind: 'wolf' | 'pup' = 'wolf';
   name = 'Loup de Givre';
-  private cd = rand(1, 2);
   private dir = { x: 0, y: 0 };
   private struck = false;
   private small: boolean;
+  /** wolf and pup share the behaviour, with their own numbers */
+  private W: (typeof MOB_AI)['wolf'] | (typeof MOB_AI)['pup'];
+  private cd: number;
   constructor(x: number, y: number, s: number, tier: number, small = false) {
-    super(x, y, (small ? 28 : 74) * s, small ? 12 : 17, small ? 200 : 180, tier);
+    const k = small ? 'pup' : 'wolf';
+    super(x, y, ...body(k, s, tier), tier);
+    this.applyStats(k);
     this.small = small;
-    this.gold = small ? 0 : 1;
+    this.W = MOB_AI[k];
+    this.cd = rand(...this.W.firstCd);
     this.spawnColor = '#bfe8ff';
   }
   think(dt: number, g: Game) {
     const p = g.player;
     const d = dist(this.x, this.y, p.x, p.y);
     const a = angleTo(this.x, this.y, p.x, p.y);
+    const W = this.W;
     switch (this.state) {
       case 'chase':
         this.face = a;
         // circle the prey
-        this.kite(g, dt, this.small ? 60 : 150, this.small ? 120 : 230);
+        this.kite(g, dt, ...W.kite);
         this.cd -= dt;
-        if (this.cd <= 0 && d < 330 && g.lineOfSight(this.x, this.y, p.x, p.y)) {
+        if (this.cd <= 0 && d < W.range && g.lineOfSight(this.x, this.y, p.x, p.y)) {
           this.state = 'crouch';
-          this.st = this.small ? 0.4 : 0.5;
-          g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: this.small ? 220 : 330, ang: a, w: this.r, t: 0, max: this.st, color: '170,220,255', follow: this });
+          this.st = W.crouch;
+          g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: W.aimLine, ang: a, w: this.r, t: 0, max: this.st, color: '170,220,255', follow: this });
         }
         break;
       case 'crouch':
         this.st -= dt;
-        if (this.st > 0.12) this.face = a;
+        if (this.st > W.lockAt) this.face = a;
         if (this.st <= 0) {
           this.state = 'pounce';
-          this.st = this.small ? 0.24 : 0.32;
+          this.st = W.pounce;
           this.struck = false;
           this.dir = { x: Math.cos(this.face), y: Math.sin(this.face) };
           audio.play('dash', 0.5);
@@ -1258,78 +1311,82 @@ export class Wolf extends Enemy {
         break;
       case 'pounce':
         this.st -= dt;
-        this.x += this.dir.x * 920 * dt;
-        this.y += this.dir.y * 920 * dt;
+        this.x += this.dir.x * W.pounceSpeed * dt;
+        this.y += this.dir.y * W.pounceSpeed * dt;
         if (Math.random() < 0.5) g.fx.particle({ x: this.x, y: this.y + 6, color: '#ffffff', size: 3, kind: 'shard', life: 0.4 });
-        if (!this.struck && this.touchPlayer(g, 6)) { this.struck = true; g.damagePlayer(mobDmg(this.small ? MOB_ATK.wolf.pupPounce : MOB_ATK.wolf.pounce, this.tier), this.x, this.y, this.name); }
-        if (this.st <= 0 || this.hitWall) { this.state = 'recover'; this.st = 0.55; }
+        if (!this.struck && this.touchPlayer(g, W.hitPad)) { this.struck = true; g.damagePlayer(mobDmg(this.small ? MOB_ATK.wolf.pupPounce : MOB_ATK.wolf.pounce, this.tier), this.x, this.y, this.name); }
+        if (this.st <= 0 || this.hitWall) { this.state = 'recover'; this.st = W.recover; }
         break;
       case 'recover':
         this.st -= dt;
-        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(1.4, 2.4); }
+        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(...W.cd); }
         break;
     }
     this.hitWall = false;
   }
 }
 
+const WISP = MOB_AI.wisp;
 export class Wisp extends Enemy {
   kind = 'wisp' as const;
   name = 'Feu Follet Glacé';
-  private cd = rand(1.2, 2.2);
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 52 * s, 13, 115, tier); this.gold = 1; this.spawnColor = '#9fdcff'; }
+  private cd = rand(...WISP.firstCd);
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('wisp', s, tier), tier); this.applyStats('wisp'); this.spawnColor = '#9fdcff'; }
   think(dt: number, g: Game) {
     const p = g.player;
     const a = angleTo(this.x, this.y, p.x, p.y);
     const d = dist(this.x, this.y, p.x, p.y);
+    const W = WISP;
     switch (this.state) {
       case 'chase':
         this.face = a;
-        this.kite(g, dt, 270, 420);
+        this.kite(g, dt, ...W.kite);
         this.cd -= dt;
-        if (this.cd <= 0) { this.state = 'charge'; this.st = 0.6; audio.play('freeze', 0.3); }
+        if (this.cd <= 0) { this.state = 'charge'; this.st = W.charge; audio.play('freeze', 0.3); }
         break;
       case 'charge':
         this.st -= dt;
         if (this.st <= 0) {
           // a big shard that shatters into a fan just before reaching the player
-          const life = clamp((d - 110) / 250, 0.35, 1.6);
-          g.addBullet(this.x, this.y - 34, a, 250, mobDmg(MOB_ATK.wisp.shard, this.tier), '#bfe8ff', 10, {
-            life, shape: 'shard', burst: { n: 5, speed: 300, dmg: mobDmg(MOB_ATK.wisp.splinters, this.tier), color: '#e8f6ff', r: 6, fan: 1.1 },
+          const life = clamp((d - W.burstBefore) / W.shardSpeed, ...W.shardLife);
+          g.addBullet(this.x, this.y - 34, a, W.shardSpeed, mobDmg(MOB_ATK.wisp.shard, this.tier), '#bfe8ff', W.shardR, {
+            life, shape: 'shard', burst: { n: W.splinters, speed: W.splinterSpeed, dmg: mobDmg(MOB_ATK.wisp.splinters, this.tier), color: '#e8f6ff', r: W.splinterR, fan: W.splinterFan },
           });
           audio.play('shoot', 0.6);
           this.state = 'chase';
-          this.cd = rand(2.2, 3);
+          this.cd = rand(...W.cd);
         }
         break;
     }
   }
 }
 
+const SENTINEL = MOB_AI.sentinel;
 export class Sentinel extends Enemy {
   kind = 'sentinel' as const;
   name = 'Sentinelle de Cristal';
-  private cd = rand(1.4, 2.4);
+  private cd = rand(...SENTINEL.firstCd);
   constructor(x: number, y: number, s: number, tier: number) {
-    super(x, y, 105 * s, 19, 45, tier);
-    this.heavy = 0.7; this.ash = 2; this.gold = 2; this.spawnColor = '#bfe8ff';
-    this.maxArmor = Math.round(this.maxHp * 0.3);
-    this.armor = this.maxArmor;
+    super(x, y, ...body('sentinel', s, tier), tier);
+    this.applyStats('sentinel');
+    this.spawnColor = '#bfe8ff';
   }
   think(dt: number, g: Game) {
     const p = g.player;
     const a = angleTo(this.x, this.y, p.x, p.y);
+    const S = SENTINEL;
     switch (this.state) {
       case 'chase':
         this.face = a;
-        this.kite(g, dt, 300, 480);
+        this.kite(g, dt, ...S.kite);
         this.cd -= dt;
         if (this.cd <= 0) {
           this.state = 'channel';
-          this.st = 0.95;
-          for (const off of [-0.32, 0, 0.32]) {
-            g.zone('line', this.x, this.y, 560, {
-              ang: a + off, w: 17, delay: this.st, dmg: mobDmg(MOB_ATK.sentinel.beams, this.tier), color: '150,215,255', by: this.name,
+          this.st = S.channel;
+          for (let i = 0; i < S.beams; i++) {
+            const off = (i - (S.beams - 1) / 2) * S.beamSpread;
+            g.zone('line', this.x, this.y, S.beamLength, {
+              ang: a + off, w: S.beamWidth, delay: this.st, dmg: mobDmg(MOB_ATK.sentinel.beams, this.tier), color: '150,215,255', by: this.name,
               onBoom: () => {
                 // ice spikes along the line
                 for (let k = 1; k < 9; k++) g.fx.particle({ x: this.x + Math.cos(a + off) * k * 62, y: this.y + Math.sin(a + off) * k * 62, vy: -80, color: '#e8f6ff', size: 4, life: 0.4, kind: 'shard' });
@@ -1341,38 +1398,40 @@ export class Sentinel extends Enemy {
         break;
       case 'channel':
         this.st -= dt;
-        if (this.st <= 0) { audio.play('shatter', 0.5); this.state = 'chase'; this.cd = rand(2.6, 3.4); }
+        if (this.st <= 0) { audio.play('shatter', 0.5); this.state = 'chase'; this.cd = rand(...S.cd); }
         break;
     }
   }
 }
 
+const YETI = MOB_AI.yeti;
 export class Yeti extends Enemy {
   kind = 'yeti' as const;
   name = 'Yéti';
-  private cd = rand(1, 1.8);
+  private cd = rand(...YETI.firstCd);
   private slam = false;
-  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 210 * s, 26, 85, tier); this.heavy = 0.65; this.ash = 4; this.gold = 3; this.spawnColor = '#dff2ff'; }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('yeti', s, tier), tier); this.applyStats('yeti'); this.spawnColor = '#dff2ff'; }
   think(dt: number, g: Game) {
     const p = g.player;
     const d = dist(this.x, this.y, p.x, p.y);
     const a = angleTo(this.x, this.y, p.x, p.y);
+    const Y = YETI;
     switch (this.state) {
       case 'chase':
         this.face = a;
         this.moveToward(p.x, p.y, this.speed, dt);
         this.cd -= dt;
         if (this.cd <= 0) {
-          this.slam = d < 180;
+          this.slam = d < Y.slamRange;
           this.state = 'windup';
           if (this.slam) {
-            this.st = 0.8;
-            g.zone('circle', this.x, this.y, 140, {
+            this.st = Y.slamWindup;
+            g.zone('circle', this.x, this.y, Y.slamR, {
               delay: this.st, dmg: mobDmg(MOB_ATK.yeti.slam, this.tier), color: '170,220,255', by: this.name, follow: this,
-              onBoom: () => { if (this.alive) { g.addPool(this.x, this.y, 95, 2.8, mobDmg(MOB_ATK.yeti.frost, this.tier), '#9fdcff', 'une plaque de givre'); g.shake(6, 0.2); audio.play('slam', 0.7); } },
+              onBoom: () => { if (this.alive) { g.addPool(this.x, this.y, Y.frostR, Y.frostLife, mobDmg(MOB_ATK.yeti.frost, this.tier), '#9fdcff', 'une plaque de givre'); g.shake(6, 0.2); audio.play('slam', 0.7); } },
             });
           } else {
-            this.st = 0.55;
+            this.st = Y.throwWindup;
           }
         }
         break;
@@ -1382,20 +1441,19 @@ export class Yeti extends Enemy {
         if (this.st <= 0) {
           if (!this.slam) {
             // hurl a snowball
-            const tx = p.x + p.vx * 0.4;
-            const ty = p.y + p.vy * 0.4;
-            const dur = 0.9;
-            g.lob(this.x, this.y - 60, tx, ty, dur, '#f4faff', 150, 13);
-            g.zone('circle', tx, ty, 72, { delay: dur, dmg: mobDmg(MOB_ATK.yeti.boulder, this.tier), color: '190,230,255', by: this.name });
+            const tx = p.x + p.vx * Y.lead;
+            const ty = p.y + p.vy * Y.lead;
+            g.lob(this.x, this.y - 60, tx, ty, Y.flight, '#f4faff', 150, 13);
+            g.zone('circle', tx, ty, Y.boulderR, { delay: Y.flight, dmg: mobDmg(MOB_ATK.yeti.boulder, this.tier), color: '190,230,255', by: this.name });
             audio.play('swingHeavy', 0.7);
           }
           this.state = 'recover';
-          this.st = 0.7;
+          this.st = Y.recover;
         }
         break;
       case 'recover':
         this.st -= dt;
-        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(1.6, 2.4); }
+        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(...Y.cd); }
         break;
     }
   }

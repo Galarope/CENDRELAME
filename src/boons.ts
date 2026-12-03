@@ -51,6 +51,15 @@ export const DOOM_SPLASH_R = 110;
 export const WIND_IMPACT_BASE = 30;
 export const WIND_IMPACT_MULT = 1.5;
 export const windImpact = (v: number) => Math.round(WIND_IMPACT_BASE + WIND_IMPACT_MULT * v);
+/** Knockback of a Rafale hit, and the time a flung enemy deals its impact if it hits something. */
+export const WIND_KNOCK = 380;
+export const WIND_WINDOW = 0.5;
+/** A flung enemy hitting another passes on this share of its momentum and keeps the rest × WIND_KEEP;
+ *  the struck one can hit a third within WIND_CHAIN_WINDOW, for WIND_CHAIN_DMG of the impact. */
+export const WIND_CARRY = 0.6;
+export const WIND_KEEP = 0.4;
+export const WIND_CHAIN_WINDOW = 0.35;
+export const WIND_CHAIN_DMG = 0.6;
 /** Enemies at least this heavy are knocked off balance by Rafale… */
 export const OFF_BALANCE_HEAVY = 0.5;
 /** …and take this much extra damage (from everything) for that long. */

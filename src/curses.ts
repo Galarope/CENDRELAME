@@ -15,6 +15,8 @@ export interface CurseDef {
   /** effect per rank (meaning depends on the curse, see desc) */
   per: number;
   desc: (rank: number) => string;
+  /** only on offer once this Autel upgrade (META_UPGRADES id) has at least one level */
+  needsAltar?: string;
 }
 
 const pct = (x: number) => `${Math.round(x * 100)} %`;
@@ -39,8 +41,9 @@ export const CURSES: CurseDef[] = [
   curse({ id: 'elite', name: 'Légion d’Élite', icon: '♜', max: 3, points: 1, per: 0.12 }, (r, p) => `<b>+${pct(p * r)}</b> de chances qu’un ennemi soit une élite (à partir du cercle ${ELITE.fromBiome + 1}).`),
   curse({ id: 'heal', name: 'Sang Maudit', icon: '✚', max: 2, points: 1, per: 0.25 }, (r, p) => `Tous les soins reçus : <b>−${pct(p * r)}</b>.`),
   curse({ id: 'boss', name: 'Gardiens Implacables', icon: '☠', max: 2, points: 2, per: 0.25 }, (r, p) => `Gardiens : <b>+${pct(p * r)}</b> PV, et leur phase 2 commence à <b>${pct(CURSE_PHASE2)}</b> de PV.`),
-  curse({ id: 'nodefy', name: 'Sans Retour', icon: '✝', max: 1, points: 2, per: 1 }, () => 'Vos <b>Sursis</b> de l’Autel ne fonctionnent pas.'),
-  curse({ id: 'price', name: 'Usure', icon: '¤', max: 2, points: 1, per: 0.3 }, (r, p) => `Prix du Marchand : <b>+${pct(p * r)}</b>.`),
+  // 3 points: it takes away up to three lives; it needs a Sursis, or it would be free Fardeau
+  curse({ id: 'nodefy', name: 'Sans Retour', icon: '✝', max: 1, points: 3, per: 1, needsAltar: 'defy' }, () => 'Vos <b>Sursis</b> de l’Autel ne fonctionnent pas.'),
+  curse({ id: 'price', name: 'Usure', icon: '¤', max: 2, points: 1, per: 0.3 }, (r, p) => `Tout ce qui se paie en or (Marchand, Autel du Pacte) coûte <b>+${pct(p * r)}</b>.`),
   curse({ id: 'armor', name: 'Carapace', icon: '◈', max: 2, points: 1, per: 0.2 }, (r, p) => `Les ennemis ordinaires portent une armure de <b>${pct(p * r)}</b> de leurs PV.`),
   curse({ id: 'timer', name: 'Sablier', icon: '⧗', max: 2, points: 1, per: 1 }, (r) => r > 0 ? `Chaque salle de combat doit être purifiée en <b>${TIMER_LIMITS[r - 1]} s</b> ; ensuite vous perdez <b>${TIMER_DPS} PV/s</b>.` : `Chaque salle de combat a un temps limite (${TIMER_LIMITS.join(' s puis ')} s) ; ensuite vous perdez ${TIMER_DPS} PV/s.`),
 ];

@@ -214,7 +214,7 @@ class SpriteStyle {
     }
   }
 
-  /** Sword special: the blade orbits the player with a fiery trail. */
+  /** Sword special: an ember double of the blade orbits the player with a fiery trail. */
   private drawWhirl(ctx: CanvasRenderingContext2D, p: Player) {
     const reach = p.whirlReach;
     const hilt = 34;
@@ -237,7 +237,8 @@ class SpriteStyle {
     const f = ATLAS.weapon_lavish_sword;
     const s = (reach - hilt + 10) / f[3];
     ctx.save();
-    ctx.globalAlpha *= fade;
+    ctx.globalAlpha *= fade * 0.85;
+    ctx.globalCompositeOperation = 'lighter';
     ctx.translate(p.x + Math.cos(p.whirlAng) * hilt, cy + Math.sin(p.whirlAng) * hilt);
     ctx.rotate(p.whirlAng + Math.PI / 2);
     ctx.imageSmoothingEnabled = false;
@@ -254,7 +255,7 @@ class SpriteStyle {
         const t = clamp(a.t / Math.max(0.01, a.hitAt * 1.6), 0, 1);
         ang = a.ang + (a.combo === 1 ? -1 : 1) * lerp(-1.4, 1.4, t);
       }
-      if (p.whirlT > 0) { this.drawWhirl(ctx, p); return; }
+      if (p.whirlT > 0) this.drawWhirl(ctx, p);
     } else if (p.weapon === 'spear') {
       if (a && (a.kind === 'thrust' || a.kind === 'dashStrike')) ext = Math.sin(clamp(a.t / a.dur, 0, 1) * Math.PI) * 30;
       if (a && a.kind === 'flurry') {

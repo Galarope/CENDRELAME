@@ -1,6 +1,6 @@
 import { audio } from './audio';
 import { checkDerived, record, unlock, type AchievementDef } from './achievements';
-import { AFFIX, BOSS, BURN, CAST, CHAIN, CHAMPION, COMBUSTION_RADIUS, DAILY, DASH_BLAST, ELITE, ELITE_ROOM, FIRESTORM_RADIUS, ICE, META, MOBS, PACT, PLAYER, REAPER_THRESHOLD, ROOMS, RUN, SHOP, TRIAL } from './balance';
+import { AFFIX, BOSS, BOSS_AI, BOW, BULLETS, BURN, CAST, CHAIN, CHAMPION, COMBUSTION_RADIUS, DAILY, DASH_BLAST, ELITE, ELITE_ROOM, FIRESTORM_BURN, FIRESTORM_RADIUS, FORGE_VALUES, HIT_GRACE, ICE, META, MOBS, PACT, PLAYER, REAPER_THRESHOLD, ROOMS, RUN, SHOP, TRIAL } from './balance';
 import { CURSES, CURSE_PHASE2, TIMER_DPS, TIMER_LIMITS, curseRank, curseValue, heat, heatAshMult, type CurseRanks } from './curses';
 import { RunLog } from './runlog';
 import { options, saveOptions } from './options';
@@ -10,7 +10,7 @@ import { renderWiki } from './wiki';
 import { recall, remember, say, type TalkCtx, type TalkKey } from './dialogue';
 import {
   BOONS, DOOM_CAP, DOOM_SPLASH, DOOM_SPLASH_R, DOOM_STACK, ELEMENTS, GODS, OFF_BALANCE_DMG, OFF_BALANCE_HEAVY, OFF_BALANCE_TIME,
-  RARITY, deName, makeOffer, makeUpgradeOffer, windImpact, type Element, type Offer, type OwnedBoon, type Rarity, type Slot,
+  RARITY, deName, makeOffer, makeUpgradeOffer, windImpact, WIND_CARRY, WIND_CHAIN_DMG, WIND_CHAIN_WINDOW, WIND_KEEP, WIND_KNOCK, WIND_WINDOW, type Element, type Offer, type OwnedBoon, type Rarity, type Slot,
 } from './boons';
 import { Boss, createBoss } from './boss';
 import { BIOMES, COMBAT_ROOMS_PER_BIOME, FORGE, HISTORY_MAX, META_UPGRADES, WEAPONS, loadMeta, metaLvl, saveMeta, type EnemyKind, type MetaSave, type WeaponId } from './data';
@@ -648,7 +648,7 @@ export class Game {
     this.roomReward = null;
     this.waves = [];
     this.waveIdx = 0;
-    this.waveDelay = 1.0;
+    this.waveDelay = ROOMS.firstWaveDelay;
 
     if (kind === 'combat') {
       if (reward?.kind === 'trial' || reward?.kind === 'elite') {
@@ -720,8 +720,8 @@ export class Game {
     const run = this.run;
     const B = BIOMES[run.biome];
     const r = run.roomInBiome;
-    let nWaves = run.biome === 0 && r <= 1 ? 1 : r >= 5 ? 3 : 2;
-    if (this.roomMode === 'trial') nWaves = 2;
+    let nWaves = run.biome === 0 && r <= ROOMS.earlyUpTo ? ROOMS.wavesEarly : r >= ROOMS.lateFrom ? ROOMS.wavesLate : ROOMS.waves;
+    if (this.roomMode === 'trial') nWaves = TRIAL.waves;
     const base = ROOMS.waveBase + r * ROOMS.wavePerRoom + run.biome * ROOMS.wavePerBiome;
     const eliteP = this.eliteChance();
     if (this.roomMode === 'champion') {
@@ -754,10 +754,10 @@ export class Game {
       for (let i = 0; i < 50; i++) {
         const tx = rand(80, room.w - 80);
         const ty = rand(110, room.h - 110);
-        const minD = s.champion ? 360 : ['archer', 'seraph', 'prism', 'siren', 'wisp', 'sentinel'].includes(s.kind) ? 340 : 280;
+        const minD = s.champion ? MOBS.spawnDistChampion : ['archer', 'seraph', 'prism', 'siren', 'wisp', 'sentinel'].includes(s.kind) ? MOBS.spawnDistRanged : MOBS.spawnDist;
         if (dist(tx, ty, p.x, p.y) < minD) continue;
         if (!room.isFree(tx, ty, s.champion ? 50 : 30)) continue;
-        if (this.enemies.some((e) => dist(e.x, e.y, tx, ty) < 60)) continue;
+        if (this.enemies.some((e) => dist(e.x, e.y, tx, ty) < MOBS.spawnSpacing)) continue;
         x = tx;
         y = ty;
         break;
@@ -1025,8 +1025,7 @@ export class Game {
     const p = this.player;
     const gods = shuffle([...ELEMENTS]);
     const items: ShopItem[] = [];
-    // Usure: the merchant raises his prices
-    const price = (n: number) => Math.round(n * (1 + curseValue(this.run.curses, 'price')));
+    const price = (n: number) => this.goldPrice(n); // Usure
     const heal: ShopItem = {
       opt: { name: 'Potion de Sang', desc: `Restaure <b>${Math.round(SHOP.potionHeal * 100)}%</b> de vos PV.`, color: '#ff5a6a', tag: 'Soin', price: price(SHOP.potion) },
       buy: () => { p.heal(p.maxHp * SHOP.potionHeal, this); audio.play('heal'); }, sold: false,
@@ -1057,27 +1056,34 @@ export class Game {
     this.shop = items;
   }
 
+  /** A price in gold, raised by Usure (Marchand and Autel du Pacte). */
+  private goldPrice(n: number) {
+    return Math.round(n * (1 + curseValue(this.run.curses, 'price')));
+  }
+
   /** Autel du Pacte: three trade-offs drawn from the list (PACT in balance.ts). */
   private buildPact() {
     const p = this.player;
+    const tribute = this.goldPrice(PACT.goldForLevel);
+    const rite = this.goldPrice(PACT.healCost);
     const all = [
       { name: 'Pacte de Sang', desc: `Perdez <b>${PACT.bloodMaxHp}</b> PV max. Recevez un bienfait <b>${RARITY[PACT.bloodMinRarity].name}</b> ou mieux d’un dieu au hasard.`,
-        can: () => p.maxHp > PACT.bloodMaxHp + 10,
+        can: () => p.maxHp > PACT.bloodMaxHp + PACT.minMaxHpLeft,
         apply: () => { p.baseMaxHp -= PACT.bloodMaxHp; p.recompute(); this.offerBoon(pick(ELEMENTS), undefined, PACT.bloodMinRarity as Rarity); } },
-      { name: 'Tribut d’Or', desc: `Payez <b>${PACT.goldForLevel}</b> ¤. Renforcez un de vos bienfaits d’un niveau.`,
-        can: () => p.gold >= PACT.goldForLevel && p.boons.some((b) => !b.def.unique),
-        apply: () => { p.gold -= PACT.goldForLevel; this.offerFruit(); } },
+      { name: 'Tribut d’Or', desc: `Payez <b>${tribute}</b> ¤. Renforcez un de vos bienfaits d’un niveau.`,
+        can: () => p.gold >= tribute && p.boons.some((b) => !b.def.unique),
+        apply: () => { p.gold -= tribute; this.offerFruit(); } },
       { name: 'Chair pour l’Or', desc: `Perdez <b>${Math.round(PACT.fleshHpShare * 100)} %</b> de vos PV actuels. Recevez <b>${PACT.fleshGold}</b> ¤.`,
-        can: () => p.hp > 5,
+        can: () => p.hp > PACT.fleshMinHp,
         apply: () => { p.hp = Math.max(1, Math.round(p.hp * (1 - PACT.fleshHpShare))); const v = this.addGold(PACT.fleshGold); this.fx.text(p.x, p.y - 60, `+${v} ¤`, '#ffcf3a', 22, 1.4); this.closeModal(); } },
       { name: 'Offrande de Cendres', desc: `Perdez <b>${PACT.ashMaxHp}</b> PV max. Recevez <b>${PACT.ashGain}</b> cendres.`,
-        can: () => p.maxHp > PACT.ashMaxHp + 10 && !this.training,
+        can: () => p.maxHp > PACT.ashMaxHp + PACT.minMaxHpLeft && !this.training,
         apply: () => { p.baseMaxHp -= PACT.ashMaxHp; p.recompute(); this.addAsh(PACT.ashGain, p.x, p.y - 60); this.closeModal(); } },
-      { name: 'Rite de Guérison', desc: `Payez <b>${PACT.healCost}</b> ¤. Restaurez <b>${Math.round(PACT.healShare * 100)} %</b> de vos PV.`,
-        can: () => p.gold >= PACT.healCost && p.hp < p.maxHp,
-        apply: () => { p.gold -= PACT.healCost; p.heal(p.maxHp * PACT.healShare, this); audio.play('heal'); this.closeModal(); } },
+      { name: 'Rite de Guérison', desc: `Payez <b>${rite}</b> ¤. Restaurez <b>${Math.round(PACT.healShare * 100)} %</b> de vos PV.`,
+        can: () => p.gold >= rite && p.hp < p.maxHp,
+        apply: () => { p.gold -= rite; p.heal(p.maxHp * PACT.healShare, this); audio.play('heal'); this.closeModal(); } },
     ];
-    this.pact = shuffle(all).slice(0, 3);
+    this.pact = shuffle(all).slice(0, PACT.offers);
   }
 
   private showPact(it: Interactable) {
@@ -1127,7 +1133,7 @@ export class Game {
   addBullet(x: number, y: number, ang: number, speed: number, dmg: number, color: string, r = 7, o: BulletOpts = {}) {
     const m = this.dmgMult;
     this.bullets.push({
-      x, y, vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed, r, dmg: dmg * m, life: o.life ?? 6, color, dead: false,
+      x, y, vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed, r, dmg: dmg * m, life: o.life ?? BULLETS.life, color, dead: false,
       turn: o.turn, delay: o.delay, launch: o.launch, lead: o.lead, ang, shape: o.shape, age: 0,
       // half of all enemy bullets are reinforced and shrug off melee swings
       hard: o.hard ?? (this.bulletSerial++ % 2 === 1),
@@ -1171,9 +1177,9 @@ export class Game {
         let hit = false;
         if (p.alive) {
           const d = dist(t.x, t.y, p.x, p.y);
-          if (kind === 'circle' || kind === 'ring') hit = d < t.r + p.r * 0.5;
-          else if (kind === 'line') hit = distToSegment(p.x, p.y, t.x, t.y, t.x + Math.cos(t.ang) * t.r, t.y + Math.sin(t.ang) * t.r) < t.w + p.r * 0.6;
-          else hit = d < t.r + p.r * 0.4 && (d < p.r + 10 || Math.abs(angleDiff(t.ang, angleTo(t.x, t.y, p.x, p.y))) < t.w + Math.asin(Math.min(1, p.r / Math.max(d, 1))) * 0.6);
+          if (kind === 'circle' || kind === 'ring') hit = d < t.r + p.r * HIT_GRACE.circle;
+          else if (kind === 'line') hit = distToSegment(p.x, p.y, t.x, t.y, t.x + Math.cos(t.ang) * t.r, t.y + Math.sin(t.ang) * t.r) < t.w + p.r * HIT_GRACE.line;
+          else hit = d < t.r + p.r * HIT_GRACE.cone && (d < p.r + 10 || Math.abs(angleDiff(t.ang, angleTo(t.x, t.y, p.x, p.y))) < t.w + Math.asin(Math.min(1, p.r / Math.max(d, 1))) * 0.6);
         }
         if (kind === 'circle' || kind === 'ring') {
           this.fx.ring(t.x, t.y, t.r * 0.3, t.r, hex, 0.35, 6);
@@ -1254,7 +1260,7 @@ export class Game {
   throwCast(x: number, y: number, ang: number) {
     const c = Math.cos(ang);
     const s = Math.sin(ang);
-    this.projs.push({ kind: 'cast', x: x + c * 20, y: y - 6 + s * 20, vx: c * CAST.speed, vy: s * CAST.speed, r: 10, dmg: CAST.dmg, slot: 'cast', pierce: 0, life: 0.5, knock: 220, hit: new Set(), returning: false, travelled: 0, maxDist: 0, dead: false, color: this.castColor() });
+    this.projs.push({ kind: 'cast', x: x + c * 20, y: y - 6 + s * 20, vx: c * CAST.speed, vy: s * CAST.speed, r: CAST.r, dmg: CAST.dmg, slot: 'cast', pierce: 0, life: CAST.life, knock: CAST.knock, hit: new Set(), returning: false, travelled: 0, maxDist: 0, dead: false, color: this.castColor() });
     audio.play('shoot');
     audio.play('arrow', 0.6);
   }
@@ -1263,13 +1269,13 @@ export class Game {
     const c = Math.cos(ang);
     const s = Math.sin(ang);
     const pr = this.player.forge.has('bow_pierce') ? Infinity : pierce;
-    this.projs.push({ kind: 'arrow', x: x + c * 16, y: y - 8 + s * 16, vx: c * speed, vy: s * speed, r: 9, dmg, slot, pierce: pr, life: 1.1, knock: 90, hit: new Set(), returning: false, travelled: 0, maxDist: 0, dead: false, color: perfect ? '#ffffff' : '#d6b4ff', perfect });
+    this.projs.push({ kind: 'arrow', x: x + c * 16, y: y - 8 + s * 16, vx: c * speed, vy: s * speed, r: BOW.arrowRadius, dmg, slot, pierce: pr, life: 1.1, knock: 90, hit: new Set(), returning: false, travelled: 0, maxDist: 0, dead: false, color: perfect ? '#ffffff' : '#d6b4ff', perfect });
   }
 
   shootWave(x: number, y: number, ang: number) {
     const c = Math.cos(ang);
     const s = Math.sin(ang);
-    this.projs.push({ kind: 'wave', x: x + c * 40, y: y + s * 40, vx: c * 900, vy: s * 900, r: 34, dmg: 30, slot: 'attack', pierce: Infinity, life: 0.45, knock: 160, hit: new Set(), returning: false, travelled: 0, maxDist: 0, dead: false, color: '#ffb070' });
+    this.projs.push({ kind: 'wave', x: x + c * 40, y: y + s * 40, vx: c * 900, vy: s * 900, r: 34, dmg: FORGE_VALUES.waveDmg, slot: 'attack', pierce: Infinity, life: 0.45, knock: 160, hit: new Set(), returning: false, travelled: 0, maxDist: 0, dead: false, color: '#ffb070' });
   }
 
   dashBlast(x: number, y: number, el: Element, value: number) {
@@ -1283,9 +1289,9 @@ export class Game {
       if (!this.targetable(e) || dist(x, y, e.x, e.y) > R + e.r) continue;
       const a = angleTo(x, y, e.x, e.y);
       if (el === 'lightning') this.fx.bolt(x, y - 10, e.x, e.y - 10, col, 3, 0.2);
-      if (el !== 'shadow') this.damageEnemy(e, value, { slot: null, elem: el, knock: el === 'wind' ? DASH_BLAST.windKnock : 80, kx: Math.cos(a), ky: Math.sin(a), src: 'Ruée' });
+      if (el !== 'shadow') this.damageEnemy(e, value, { slot: null, elem: el, knock: el === 'wind' ? DASH_BLAST.windKnock : DASH_BLAST.knock, kx: Math.cos(a), ky: Math.sin(a), src: 'Ruée' });
       if (!e.alive) continue;
-      if (el === 'fire') this.applyElement(e, 'fire', value * 0.5, Math.cos(a), Math.sin(a));
+      if (el === 'fire') this.applyElement(e, 'fire', value * DASH_BLAST.fireBurn, Math.cos(a), Math.sin(a));
       else if (el === 'ice') this.applyElement(e, 'ice', 0, 0, 0);
       else if (el === 'wind') this.windHit(e, value);
       else if (el === 'shadow') this.applyElement(e, 'shadow', value, 0, 0);
@@ -1400,7 +1406,7 @@ export class Game {
     const col = crit ? '#ffe14a' : o.color ?? (e.armor > 0 ? '#d0d0e0' : '#ffffff');
     this.fx.text(e.x, e.y - e.r * 2 - 4, crit ? `${dmg}!` : `${dmg}`, col, o.small ? 14 : crit ? 26 : 18, o.small ? 0.6 : 0.8);
     if (o.knock && (o.kx || o.ky)) {
-      const k = o.knock * (1 - e.heavy) * (blocked ? 0.3 : 1);
+      const k = o.knock * (1 - e.heavy) * (blocked ? MOBS.knightBlockKnock : 1);
       e.kvx += (o.kx ?? 0) * k;
       e.kvy += (o.ky ?? 0) * k;
     }
@@ -1446,7 +1452,7 @@ export class Game {
         this.chainLightning(e, power);
         break;
       case 'wind':
-        if (kx || ky) { e.kvx += kx * 380 * (1 - e.heavy); e.kvy += ky * 380 * (1 - e.heavy); }
+        if (kx || ky) { e.kvx += kx * WIND_KNOCK * (1 - e.heavy); e.kvy += ky * WIND_KNOCK * (1 - e.heavy); }
         this.windHit(e, power);
         break;
       case 'shadow':
@@ -1466,7 +1472,7 @@ export class Game {
   /** Rafale: opens the impact window; heavy enemies are knocked off balance instead. */
   private windHit(e: Enemy, power: number) {
     const prev = e.windSlam > 0 ? e.windSlamDmg : 0;
-    e.windSlam = 0.5;
+    e.windSlam = WIND_WINDOW;
     e.windSlamDmg = Math.max(prev, windImpact(power));
     if (e.heavy >= OFF_BALANCE_HEAVY) {
       if (e.offBalance <= 0) {
@@ -1491,13 +1497,13 @@ export class Game {
       // pass part of the momentum on: bowling
       const sp = Math.hypot(e.kvx, e.kvy);
       if (sp > 1) {
-        const k = 0.6 * (1 - other.heavy);
+        const k = WIND_CARRY * (1 - other.heavy);
         other.kvx += e.kvx * k;
         other.kvy += e.kvy * k;
-        e.kvx *= 0.4;
-        e.kvy *= 0.4;
+        e.kvx *= WIND_KEEP;
+        e.kvy *= WIND_KEEP;
         // the struck enemy can carry on into a third one, for less
-        if (other.alive && other.windSlam <= 0) { other.windSlam = 0.35; other.windSlamDmg = dmg * 0.6; }
+        if (other.alive && other.windSlam <= 0) { other.windSlam = WIND_CHAIN_WINDOW; other.windSlamDmg = dmg * WIND_CHAIN_DMG; }
       }
     }
     // ---- Alliances triggered by an impact
@@ -1514,7 +1520,7 @@ export class Game {
       for (const o of this.enemies) {
         if (!this.targetable(o) || dist(x, y, o.x, o.y) > FIRESTORM_RADIUS + o.r) continue;
         this.damageEnemy(o, fire, { slot: null, raw: true, elem: 'fire', color: '#ff9a4a', src: 'Alliances' });
-        this.applyElement(o, 'fire', fire * 0.5, 0, 0);
+        this.applyElement(o, 'fire', fire * FIRESTORM_BURN, 0, 0);
       }
     }
   }
@@ -1630,15 +1636,15 @@ export class Game {
         this.grant([unlock(this.meta, 'champion')]);
       }
     } else if (e.ash > 0 && !e.isBoss) {
-      const a = Math.floor(e.ash * 0.5 + Math.random());
+      const a = Math.floor(e.ash * MOBS.ashDrop + Math.random());
       if (a > 0) this.addAsh(a);
     }
     if (p.stats.healOnKill > 0) p.heal(p.stats.healOnKill, this);
     if (this.training) { e.onDeath(this); if (e instanceof Boss) this.bossDefeated(e); return; }
-    const coins = e.gold + (chance(0.4) ? randInt(1, 2) : 0);
+    const coins = e.gold + (chance(MOBS.bonusCoinChance) ? randInt(...MOBS.bonusCoins) : 0);
     for (let i = 0; i < coins; i++) {
       const a = rand(0, TAU);
-      this.pickups.push({ kind: 'gold', x: e.x, y: e.y, vx: Math.cos(a) * rand(80, 220), vy: Math.sin(a) * rand(80, 220), value: randInt(1, 3), t: 0, dead: false });
+      this.pickups.push({ kind: 'gold', x: e.x, y: e.y, vx: Math.cos(a) * rand(80, 220), vy: Math.sin(a) * rand(80, 220), value: randInt(...MOBS.coinValue), t: 0, dead: false });
     }
     if (chance((e.minion ? RUN.healDropMinion : RUN.healDropKill) * HEAL_DROP_MULT)) this.pickups.push({ kind: 'heal', x: e.x, y: e.y, vx: 0, vy: 0, value: RUN.potionHeal, t: 0, dead: false });
     e.onDeath(this);
@@ -1680,7 +1686,7 @@ export class Game {
         for (const e of this.enemies) {
           if (!this.targetable(e)) continue;
           const ea = angleTo(p.x, p.y, e.x, e.y);
-          if (dist(p.x, p.y, e.x, e.y) < 300) { e.kvx += Math.cos(ea) * 600 * (1 - e.heavy); e.kvy += Math.sin(ea) * 600 * (1 - e.heavy); }
+          if (dist(p.x, p.y, e.x, e.y) < PLAYER.reviveRadius) { e.kvx += Math.cos(ea) * PLAYER.reviveKnock * (1 - e.heavy); e.kvy += Math.sin(ea) * PLAYER.reviveKnock * (1 - e.heavy); }
         }
         this.bullets = [];
       } else {
@@ -1765,10 +1771,10 @@ export class Game {
       if (Math.hypot(ax, ay) > 0.3) this.aimAngle = Math.atan2(ay, ax);
       else if (Math.hypot(inp.padMove.x, inp.padMove.y) > 0.3) this.aimAngle = Math.atan2(inp.padMove.y, inp.padMove.x);
       // light aim assist
-      const t = this.nearestEnemy(p.x, p.y, 420);
+      const t = this.nearestEnemy(p.x, p.y, PLAYER.aimAssistRange);
       if (t) {
         const ta = angleTo(p.x, p.y, t.x, t.y);
-        if (Math.abs(angleDiff(this.aimAngle, ta)) < 0.35) this.aimAngle = ta;
+        if (Math.abs(angleDiff(this.aimAngle, ta)) < PLAYER.aimAssistAngle) this.aimAngle = ta;
       }
     } else {
       const w = this.screenToWorld(inp.mouseX, inp.mouseY);
@@ -1837,7 +1843,7 @@ export class Game {
           this.waveDelay -= dt;
           if (this.waveDelay <= 0) {
             this.spawnWave(this.waves[this.waveIdx++]);
-            this.waveDelay = 0.8;
+            this.waveDelay = ROOMS.waveDelay;
           }
         }
       } else if (alive === 0) this.roomClear();
@@ -2107,8 +2113,8 @@ export class Game {
     audio.play('break', 0.7);
     this.fx.burst(u.x, u.y - 8, 14, ({ crypt: '#8a7060', forge: '#8a7060', abyss: '#4a8078', frost: '#b8d0e0', citadel: '#c8a070' } as const)[BIOMES[this.run.biome].theme], 220, 4, 0.5, 'shard', false);
     if (this.training) return;
-    if (chance(0.35)) {
-      const n = randInt(2, 4);
+    if (chance(RUN.urnGoldChance)) {
+      const n = randInt(...RUN.urnCoins);
       for (let i = 0; i < n; i++) {
         const a = rand(0, TAU);
         this.pickups.push({ kind: 'gold', x: u.x, y: u.y, vx: Math.cos(a) * 150, vy: Math.sin(a) * 150, value: 1, t: 0, dead: false });
@@ -2172,7 +2178,7 @@ export class Game {
     const x = target ? target.x : pr.x;
     const y = target ? target.y : pr.y;
     if (se) {
-      const R = 120;
+      const R = CAST.radius;
       const col = GODS[se.el].color;
       this.fx.ring(x, y, 10, R, col, 0.4, 8);
       this.fx.flash(x, y, R * 1.2, col + 'aa', 0.3);
@@ -2210,13 +2216,13 @@ export class Game {
       if (b.delay !== undefined && b.delay > 0) {
         // hovering blade: aim at the player, then launch
         b.delay -= dt;
-        const sp = b.launch ?? 500;
+        const sp = b.launch ?? BULLETS.launch;
         let tx = p.x;
         let ty = p.y - 8;
         if (b.lead && p.dashing <= 0) {
           const t = (dist(b.x, b.y, tx, ty) / sp) * b.lead;
-          tx += clamp(p.vx, -360, 360) * t;
-          ty += clamp(p.vy, -360, 360) * t;
+          tx += clamp(p.vx, -BOSS_AI.common.predictMaxSpeed, BOSS_AI.common.predictMaxSpeed) * t;
+          ty += clamp(p.vy, -BOSS_AI.common.predictMaxSpeed, BOSS_AI.common.predictMaxSpeed) * t;
         }
         b.ang = angleTo(b.x, b.y, tx, ty);
         if (b.delay <= 0) {
@@ -2259,7 +2265,7 @@ export class Game {
         else this.fx.burst(b.x, b.y, 4, b.color, 100, 2, 0.2);
         continue;
       }
-      if (p.alive && dist(b.x, b.y, p.x, p.y - 8) < b.r + p.r * 0.75) {
+      if (p.alive && dist(b.x, b.y, p.x, p.y - 8) < b.r + p.r * HIT_GRACE.bullet) {
         if (p.invuln <= 0 && p.dashing <= 0) {
           b.dead = true;
           this.damagePlayer(b.dmg, b.x, b.y, 'un projectile');
@@ -2339,19 +2345,19 @@ export class Game {
         case 'idle':
           if ((p.alive && on(p.x, p.y) && p.dashing <= 0) || this.enemies.some((e) => e.active && !e.isBoss && e.kind !== 'bomber' && on(e.x, e.y))) {
             t.state = 'warn';
-            t.t = 0.5;
+            t.t = RUN.trapWarn;
             audio.play('trap', 0.6);
           }
           break;
         case 'warn':
           t.t -= dt;
-          if (t.t <= 0) { t.state = 'up'; t.t = 0.45; t.hit.clear(); audio.play('trap'); }
+          if (t.t <= 0) { t.state = 'up'; t.t = RUN.trapUp; t.hit.clear(); audio.play('trap'); }
           break;
         case 'up':
           t.t -= dt;
           if (p.alive && on(p.x, p.y) && !t.hit.has(p)) { t.hit.add(p); this.damagePlayer(RUN.trapDmg + Math.round(this.run.biome * RUN.trapDmgPerBiome), t.x + 32, t.y + 32, 'un piège à pointes'); }
           for (const e of this.enemies) if (this.targetable(e) && !e.isBoss && on(e.x, e.y) && !t.hit.has(e)) { t.hit.add(e); this.damageEnemy(e, RUN.trapDmgToEnemies, { slot: null, raw: true, color: '#ff8080', src: 'Pièges' }); }
-          if (t.t <= 0) { t.state = 'cool'; t.t = 1.0; }
+          if (t.t <= 0) { t.state = 'cool'; t.t = RUN.trapCool; }
           break;
         case 'cool':
           t.t -= dt;

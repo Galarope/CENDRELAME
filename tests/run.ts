@@ -1,10 +1,12 @@
 // Unit tests: `npm test` (built with Vite in SSR mode, then run with Node).
 // The game modules are pure data + logic at import time; only drawing touches the DOM.
 import assert from 'node:assert/strict';
-import { BOSS, ICE, MOB_ATK, ROOMS } from '../src/balance';
+import { BOSS, CYCLONE_WINDOW, ICE, MOB_ATK, PLAYER, ROOMS, STYLE_DPS_RANGE } from '../src/balance';
 import { BOONS, SLOT_MAX, boonValue, makeOffer, rarityChances, type OwnedBoon } from '../src/boons';
 import { CURSES, HEAT_ASH, MAX_HEAT, cleanCurses, heat, heatAshMult } from '../src/curses';
-import { BIOMES, WEAPONS, type WeaponId } from '../src/data';
+import { BIOMES, META_UPGRADES, WEAPONS, type RunRecord, type WeaponId } from '../src/data';
+import { GUARDIAN, NO_BOONS, TYPICAL_BOONS, dpsTable, vsBase } from '../src/dps';
+import { historyStats } from '../src/runlog';
 import { hashString, random, resolveCircleRect, seededRandom, withRandom } from '../src/math';
 import { Room, keepInRoom } from '../src/room';
 import { STYLES, styleById } from '../src/styles';
@@ -168,6 +170,53 @@ test('every character has lines', () => {
     assert.ok(lineCount(k) >= 2, k);
     assert.ok(say(loadMeta(), k, { ...ctx, lastDeath: 'Morthra' }), k);
   }
+});
+
+test('altar: one price per level, each level dearer than the last', () => {
+  for (const u of META_UPGRADES) {
+    const costs = Array.from({ length: u.max }, (_, l) => u.cost(l));
+    for (let l = 1; l < costs.length; l++) assert.ok(costs[l] > costs[l - 1], `${u.id} level ${l + 1}`);
+  }
+});
+
+console.log('Équilibrage');
+test('every style stays near its base weapon, with each forge upgrade, with or without boons (npm run dps)', () => {
+  const [lo, hi] = STYLE_DPS_RANGE;
+  for (const boost of [NO_BOONS, TYPICAL_BOONS]) {
+    const rows = dpsTable(GUARDIAN, boost);
+    for (const r of rows) {
+      const k = vsBase(r, rows);
+      assert.ok(k >= lo && k <= hi, `${r.style.name}${r.forge ? ` + ${r.forge}` : ''} (bienfaits ×${boost.atk}/×${boost.spc}) : ×${k.toFixed(2)} de l’arme de base`);
+    }
+  }
+});
+test('every bought style is a trade-off: its description has a drawback', () => {
+  for (const s of STYLES.filter((x) => x.cost > 0)) assert.match(s.desc, /, mais /, s.name);
+});
+test('Œil du Cyclone cannot be kept up by dashing on cooldown', () => {
+  assert.ok(CYCLONE_WINDOW < PLAYER.dash.duration + PLAYER.dash.regen);
+});
+test('a curse that needs an Autel upgrade names a real one', () => {
+  for (const c of CURSES.filter((x) => x.needsAltar)) assert.ok(META_UPGRADES.some((u) => u.id === c.needsAltar), c.id);
+});
+test('history trends: abandons left out, averages per boon and style', () => {
+  const rec = (o: Partial<RunRecord>): RunRecord => ({
+    date: '2026-01-01T00:00:00Z', win: false, weapon: 'sword', style: 'sword_base', heat: 0, daily: null, depth: 10, biome: 1,
+    kills: 0, time: 100, ash: 0, boons: [], forge: [], bosses: [], dealt: [], totalDealt: 0, totalTaken: 0, ...o,
+  });
+  const b = (id: string) => ({ id, level: 1, rarity: 0 });
+  const S = historyStats([
+    rec({ win: true, depth: 30, boons: [b('fire_atk'), b('ice_p1')], dealt: [['Attaque', 600]], totalDealt: 1000 }),
+    rec({ depth: 10, boons: [b('fire_atk')], style: 'sword_dancer', dealt: [['Attaque', 200], ['Brûlure', 100]], totalDealt: 400 }),
+    rec({ depth: 2, cause: 'Abandon', boons: [b('ice_p1')], totalDealt: 9999 }),
+  ]);
+  assert.equal(S.runs, 2);
+  assert.equal(S.depth, 20);
+  assert.equal(S.totalDealt, 1400);
+  assert.deepEqual(S.dealt, [['Attaque', 800], ['Brûlure', 100]]);
+  assert.deepEqual(S.boons[0], { key: 'fire_atk', runs: 2, wins: 1, depth: 20 });
+  assert.deepEqual(S.boons[1], { key: 'ice_p1', runs: 1, wins: 1, depth: 30 });
+  assert.deepEqual(S.styles.map((g) => g.key).sort(), ['sword_base', 'sword_dancer']);
 });
 
 console.log('Wiki');

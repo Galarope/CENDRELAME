@@ -1,5 +1,5 @@
 import { audio } from './audio';
-import { BOW, CYCLONE_WINDOW, FORGE_VALUES, META, PLAYER, SPEAR, STORM, SWORD } from './balance';
+import { BOW, CAST, CYCLONE_WINDOW, FORGE_VALUES, META, PLAYER, SPEAR, STORM, SWORD, flurryDuration, volleySpread } from './balance';
 import { effectiveValue, type Element, type OwnedBoon, type Slot } from './boons';
 import { curseValue, type CurseRanks } from './curses';
 import { metaLvl, type MetaSave, type WeaponId } from './data';
@@ -104,7 +104,7 @@ export class Player {
   deathDefiance = 0;
   trail: { x: number; y: number; a: number; life: number }[] = [];
   walkT = 0;
-  stormT = 2.5;
+  stormT: number = STORM.interval;
   /** Œil du Cyclone: time left on the after-dash bonus */
   cycloneT = 0;
   style: StyleDef;
@@ -143,6 +143,7 @@ export class Player {
     const sm = this.style.mods;
     s.atkMult *= sm.atkDmg ?? 1;
     s.atkSpeed *= sm.atkSpeed ?? 1;
+    s.spcMult *= sm.spcDmg ?? 1;
     s.dmgTaken *= sm.dmgTaken ?? 1;
     s.speed += sm.speed ?? 0;
     // curses
@@ -264,8 +265,8 @@ export class Player {
       if (Math.random() < 0.9) this.trail.push({ x: this.x, y: this.y, a: this.facing, life: 0.22 });
       if (this.dashing <= 0) {
         this.dashEnd = PLAYER.dash.strikeWindow;
-        this.vx *= 0.15;
-        this.vy *= 0.15;
+        this.vx *= PLAYER.dash.exitSpeed;
+        this.vy *= PLAYER.dash.exitSpeed;
       }
       g.movePlayer(this.vx * dt, this.vy * dt);
       return;
@@ -282,20 +283,21 @@ export class Player {
 
     // ---------------- movement ----------------
     let spd = PLAYER.speed * this.stats.speed;
-    if (this.atk) spd *= this.atk.kind === 'cast' ? 0.8 : this.atk.kind === 'spin' ? 0.15 : this.atk.kind === 'flurry' ? 0.2 : 0.3;
-    else if (this.whirlT > 0) spd *= 0.8;
-    if (this.charging) spd *= 0.55;
+    const mw = PLAYER.moveWhile;
+    if (this.atk) spd *= this.atk.kind === 'cast' ? mw.cast : this.atk.kind === 'spin' ? mw.spin : this.atk.kind === 'flurry' ? mw.flurry : mw.attack;
+    else if (this.whirlT > 0) spd *= mw.whirl;
+    if (this.charging) spd *= mw.charging;
     const tx = mv.x * spd;
     const ty = mv.y * spd;
-    const acc = 1 - Math.exp(-18 * dt);
+    const acc = 1 - Math.exp(-PLAYER.accel * dt);
     this.vx = lerp(this.vx, tx, acc);
     this.vy = lerp(this.vy, ty, acc);
     let mx = this.vx;
     let my = this.vy;
     if (this.lunge > 0) {
       this.lunge -= dt;
-      mx += this.lungeDir.x * 420;
-      my += this.lungeDir.y * 420;
+      mx += this.lungeDir.x * PLAYER.lungeSpeed;
+      my += this.lungeDir.y * PLAYER.lungeSpeed;
     }
     g.movePlayer(mx * dt, my * dt);
     if (Math.hypot(mv.x, mv.y) > 0.1) this.walkT += dt * 10;
@@ -338,12 +340,15 @@ export class Player {
       if (this.castAmmo > 0 && (!this.atk || this.atk.t > this.atk.hitAt)) {
         this.castAmmo--;
         g.throwCast(this.x, this.y, this.aim);
-        this.atk = { kind: 'cast', t: 0, dur: 0.18, hitAt: 0, fired: true, combo: 0, ang: this.aim };
+        this.atk = { kind: 'cast', t: 0, dur: CAST.duration, hitAt: 0, fired: true, combo: 0, ang: this.aim };
         this.charging = false;
       } else if (this.castAmmo <= 0) {
         audio.play('deny');
       }
     }
+
+    // sword: the orbiting blade does not need your hands, it starts even in the middle of a swing
+    if (this.weapon === 'sword' && wantSpc && this.specialCd <= 0 && this.whirlT <= 0) this.startSpecial(g);
 
     // advance current attack
     if (this.atk) {
@@ -359,12 +364,12 @@ export class Player {
       if (a.t >= a.dur) {
         const wasCombo = a.kind === 'swing' || a.kind === 'thrust' || a.kind === 'spin';
         this.atk = null;
-        if (wasCombo) this.comboWindow = 0.32;
+        if (wasCombo) this.comboWindow = PLAYER.comboWindow;
         if (this.queued === 'attack') { this.queued = null; this.startAttack(g); }
         else if (this.queued === 'special') { this.queued = null; this.startSpecial(g); }
       } else {
         // allow queueing after the hit frame
-        if (a.t > a.hitAt * 0.5) {
+        if (a.t > a.hitAt * PLAYER.queueAfter) {
           if (wantAtk || (holdAtk && this.weapon !== 'bow')) this.queued = this.queued ?? 'attack';
           if (inp.pressed('special')) this.queued = 'special';
         }
@@ -390,9 +395,6 @@ export class Player {
         audio.play('charge', 0.6);
         return;
       }
-    } else if (this.whirlT > 0) {
-      // the blade is busy orbiting: no attack, no special
-      return;
     } else if (wantAtk || holdAtk) {
       this.startAttack(g);
       return;
@@ -404,7 +406,7 @@ export class Player {
     const dashStrike = this.dashEnd > 0 && this.weapon !== 'bow';
     if (this.weapon === 'bow') { this.charging = true; this.chargeT = 0; return; }
     if (dashStrike) {
-      this.atk = { kind: 'dashStrike', t: 0, dur: 0.3, hitAt: 0.04, fired: false, combo: 0, ang: this.aim };
+      this.atk = { kind: 'dashStrike', t: 0, dur: PLAYER.dash.strikeDuration, hitAt: PLAYER.dash.strikeHitAt, fired: false, combo: 0, ang: this.aim };
       this.dashEnd = 0;
       return;
     }
@@ -413,11 +415,11 @@ export class Player {
     this.comboWindow = 0;
     if (this.weapon === 'sword') {
       const dur = SWORD.duration[combo];
-      const hit = [0.07, 0.07, 0.15][combo];
+      const hit = SWORD.hitAt[combo];
       this.atk = { kind: 'swing', t: 0, dur, hitAt: hit, fired: false, combo, ang: this.aim };
     } else {
-      if (combo < 2) this.atk = { kind: 'thrust', t: 0, dur: 0.21, hitAt: 0.06, fired: false, combo, ang: this.aim };
-      else this.atk = { kind: 'spin', t: 0, dur: 0.46, hitAt: 0.2, fired: false, combo, ang: this.aim };
+      if (combo < 2) this.atk = { kind: 'thrust', t: 0, dur: SPEAR.thrustDuration, hitAt: SPEAR.thrustHitAt, fired: false, combo, ang: this.aim };
+      else this.atk = { kind: 'spin', t: 0, dur: SPEAR.spinDuration, hitAt: SPEAR.spinHitAt, fired: false, combo, ang: this.aim };
     }
   }
 
@@ -436,11 +438,11 @@ export class Player {
       g.fx.ring(this.x, this.y, 20, this.whirlReach, '#ffcc88', 0.3, 4);
     } else if (this.weapon === 'spear') {
       const total = this.flurryCount;
-      this.atk = { kind: 'flurry', t: 0, dur: 0.05 + (total - 1) * FLURRY_GAP + 0.14, hitAt: 0.05, fired: true, combo: 0, ang: this.aim, n: 0 };
+      this.atk = { kind: 'flurry', t: 0, dur: flurryDuration(total), hitAt: SPEAR.flurryLead, fired: true, combo: 0, ang: this.aim, n: 0 };
       this.specialCd = SPEAR.flurryCooldown * this.cdMult;
       this.specialMax = this.specialCd;
     } else {
-      this.atk = { kind: 'volley', t: 0, dur: 0.36, hitAt: 0.1, fired: false, combo: 0, ang: this.aim };
+      this.atk = { kind: 'volley', t: 0, dur: BOW.volleyDuration, hitAt: BOW.volleyHitAt, fired: false, combo: 0, ang: this.aim };
       this.specialCd = BOW.volleyCooldown * this.cdMult;
       this.charging = false;
     }
@@ -457,25 +459,25 @@ export class Player {
     if (perfect) dmg *= sm.perfectMult ?? BOW.perfectMult;
     const n = this.forge.has('bow_triple') && frac >= 1 ? FORGE_VALUES.bowTripleCount : 1;
     for (let i = 0; i < n; i++) {
-      const a = this.aim + (i - (n - 1) / 2) * 0.13;
+      const a = this.aim + (i - (n - 1) / 2) * FORGE_VALUES.bowTripleSpread;
       // Triple Tir: the side arrows hit for half
-      g.shootArrow(this.x, this.y, a, n > 1 && i !== (n - 1) / 2 ? dmg * FORGE_VALUES.bowTripleSide : dmg, 'attack', frac >= 1 ? 1 : 0, perfect, 1300 + 500 * frac);
+      g.shootArrow(this.x, this.y, a, n > 1 && i !== (n - 1) / 2 ? dmg * FORGE_VALUES.bowTripleSide : dmg, 'attack', frac >= 1 ? 1 : 0, perfect, BOW.arrowSpeed[0] + (BOW.arrowSpeed[1] - BOW.arrowSpeed[0]) * frac);
     }
     if (perfect) {
       g.fx.text(this.x, this.y - 44, 'Tir parfait !', '#e4c3ff', 16, 0.6);
       audio.play('perfect');
     }
     audio.play('arrow');
-    this.atk = { kind: 'shoot', t: 0, dur: 0.16, hitAt: 0, fired: true, combo: 0, ang: this.aim };
+    this.atk = { kind: 'shoot', t: 0, dur: BOW.shootDuration, hitAt: 0, fired: true, combo: 0, ang: this.aim };
     this.lungeDir = { x: -Math.cos(this.aim), y: -Math.sin(this.aim) };
-    this.lunge = 0.03;
+    this.lunge = BOW.recoil;
   }
 
   private fireAttack(a: Attack, g: Game) {
     const ca = Math.cos(a.ang);
     const sa = Math.sin(a.ang);
     const mk = (h: Partial<Hitbox> & Pick<Hitbox, 'shape' | 'r' | 'dmg' | 'knock'>): Hitbox => ({
-      x: this.x, y: this.y, ang: a.ang, half: 0, slot: 'attack', life: 0.07, hit: new Set(), ...h,
+      x: this.x, y: this.y, ang: a.ang, half: 0, slot: 'attack', life: PLAYER.hitboxLife, hit: new Set(), ...h,
     });
     const lunge = (d: number) => { this.lungeDir = { x: ca, y: sa }; this.lunge = d; };
     switch (a.kind) {
@@ -483,45 +485,45 @@ export class Player {
         const c = a.combo;
         const fin = c === 2;
         const r = SWORD.reach[c] * (fin ? this.style.mods.finisherReach ?? 1 : 1);
-        const half = [1.2, 1.2, 1.7][c];
-        g.addHitbox(mk({ shape: 'arc', r, half, dmg: SWORD.combo[c] * (fin ? this.style.mods.finisher ?? 1 : 1), knock: [160, 160, 480][c], heavy: fin }));
+        const half = SWORD.arc[c];
+        g.addHitbox(mk({ shape: 'arc', r, half, dmg: SWORD.combo[c] * (fin ? this.style.mods.finisher ?? 1 : 1), knock: SWORD.knock[c], heavy: fin }));
         const col = c === 2 ? 'rgba(255,190,110,0.55)' : 'rgba(255,170,90,0.4)';
         g.fx.slash(this.x, this.y, a.ang + (c === 1 ? 0.15 : -0.15), r, half, col, c === 2 ? 0.22 : 0.15);
         audio.play(c === 2 ? 'swingHeavy' : 'swing');
-        lunge(c === 2 ? 0.09 : 0.06);
+        lunge(SWORD.lunge[c]);
         if (c === 2 && this.forge.has('sword_wave')) g.shootWave(this.x, this.y, a.ang);
         break;
       }
       case 'thrust': {
-        g.addHitbox(mk({ shape: 'rect', r: SPEAR.thrustReach, half: 24, dmg: SPEAR.thrust, knock: 120 }));
+        g.addHitbox(mk({ shape: 'rect', r: SPEAR.thrustReach, half: SPEAR.thrustWidth, dmg: SPEAR.thrust, knock: SPEAR.thrustKnock }));
         g.fx.cone(this.x + ca * 60, this.y + sa * 60, a.ang, 0.12, 6, '#bfe3ff', 600, 2, 0.2);
         audio.play('swing', 0.8);
-        lunge(0.04);
+        lunge(SPEAR.thrustLunge);
         break;
       }
       case 'spin': {
         const big = this.forge.has('spear_spin');
         const r = (big ? FORGE_VALUES.spearSpinReach : SPEAR.spinReach) * (this.style.mods.finisherReach ?? 1);
-        g.addHitbox(mk({ shape: 'circle', r, dmg: (big ? FORGE_VALUES.spearSpinDmg : SPEAR.spin) * (this.style.mods.finisher ?? 1), knock: 380, heavy: true }));
+        g.addHitbox(mk({ shape: 'circle', r, dmg: (big ? FORGE_VALUES.spearSpinDmg : SPEAR.spin) * (this.style.mods.finisher ?? 1), knock: SPEAR.spinKnock, heavy: true }));
         g.fx.slash(this.x, this.y, a.ang, r, Math.PI, 'rgba(150,210,255,0.35)', 0.3, 0.6);
         g.fx.ring(this.x, this.y, 30, r, '#bfe3ff', 0.3, 5);
         audio.play('swingHeavy');
         break;
       }
       case 'dashStrike': {
-        g.addHitbox(mk({ shape: 'rect', r: 160, half: 30, dmg: (this.weapon === 'spear' ? SPEAR.dashStrike : SWORD.dashStrike) * (this.style.mods.dashStrike ?? 1), knock: 260, heavy: true }));
+        g.addHitbox(mk({ shape: 'rect', r: PLAYER.dash.strikeReach, half: PLAYER.dash.strikeWidth, dmg: (this.weapon === 'spear' ? SPEAR.dashStrike : SWORD.dashStrike) * (this.style.mods.dashStrike ?? 1), knock: PLAYER.dash.strikeKnock, heavy: true }));
         g.fx.cone(this.x + ca * 40, this.y + sa * 40, a.ang, 0.15, 10, '#ffe0b0', 800, 2.5, 0.25);
         audio.play('swingHeavy');
-        lunge(0.1);
+        lunge(PLAYER.dash.strikeLunge);
         break;
       }
       case 'volley': {
         const big = this.forge.has('bow_volley');
         const n = (big ? FORGE_VALUES.bowVolleyCount : BOW.volleyCount) + (this.style.mods.volleyExtra ?? 0);
-        const spread = (big ? 0.55 : 0.38) * (1 + (this.style.mods.volleyExtra ?? 0) * 0.06);
+        const spread = volleySpread(big, this.style.mods.volleyExtra ?? 0);
         for (let i = 0; i < n; i++) {
           const ang = a.ang + (i / (n - 1) - 0.5) * 2 * spread;
-          g.shootArrow(this.x, this.y, ang, big ? FORGE_VALUES.bowVolleyDmg : BOW.volleyDmg, 'special', 0, false, 1250);
+          g.shootArrow(this.x, this.y, ang, big ? FORGE_VALUES.bowVolleyDmg : BOW.volleyDmg, 'special', 0, false, BOW.volleyArrowSpeed);
         }
         audio.play('arrow');
         audio.play('shoot');
@@ -563,8 +565,8 @@ export class Player {
     }
     // the boon element only procs on the first revolution, like a single strike
     g.addHitbox({
-      shape: 'arc', x: this.x, y: this.y, ang: from + step / 2, half: step / 2 + 0.12, r,
-      dmg: big ? FORGE_VALUES.novaDmg : SWORD.whirlDmg, knock: 150, slot: 'special', life: 0.001, hit: this.whirlHit, noProc: this.whirlRev > 0,
+      shape: 'arc', x: this.x, y: this.y, ang: from + step / 2, half: step / 2 + SWORD.whirlWidth, r,
+      dmg: big ? FORGE_VALUES.novaDmg : SWORD.whirlDmg, knock: SWORD.whirlKnock, slot: 'special', life: 0.001, hit: this.whirlHit, noProc: this.whirlRev > 0,
     });
     const tip = this.whirlAng;
     if (Math.random() < 0.7) {
@@ -579,18 +581,19 @@ export class Player {
     a.n = i + 1;
     a.ang = this.aim;
     const last = i === total - 1;
+    const k = last ? 1 : 0;
     const ca = Math.cos(a.ang);
     const sa = Math.sin(a.ang);
     g.addHitbox({
-      shape: 'rect', x: this.x, y: this.y, ang: a.ang, half: last ? 32 : 26, r: last ? 215 : 195,
+      shape: 'rect', x: this.x, y: this.y, ang: a.ang, half: SPEAR.flurryWidth[k], r: SPEAR.flurryReach[k],
       // the element procs once per enemy, on the first thrust that lands (the next ones feed a Fatalité mark)
-      dmg: last ? SPEAR.flurryLast : SPEAR.flurry, knock: last ? 300 : 40, heavy: last, slot: 'special', life: 0.06, hit: new Set(), procOnce: (a.procHit ??= new Set()),
+      dmg: last ? SPEAR.flurryLast : SPEAR.flurry, knock: SPEAR.flurryKnock[k], heavy: last, slot: 'special', life: SPEAR.flurryHitLife, hit: new Set(), procOnce: (a.procHit ??= new Set()),
     });
     const jit = (Math.random() - 0.5) * 0.12;
     g.fx.cone(this.x + ca * 70, this.y + sa * 70, a.ang + jit, 0.1, last ? 10 : 5, last ? '#ffffff' : '#bfe3ff', last ? 800 : 650, 2, 0.18);
     audio.play(last ? 'swingHeavy' : 'swing', last ? 1 : 0.7);
     this.lungeDir = { x: ca, y: sa };
-    this.lunge = last ? 0.06 : 0.02;
+    this.lunge = SPEAR.flurryLunge[k];
   }
 
 

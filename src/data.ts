@@ -1,5 +1,5 @@
 // Static game data: weapons, forge upgrades, biomes, permanent upgrades.
-import { BOW, FORGE_VALUES, META, PLAYER, ROOMS, SPEAR, SWORD } from './balance';
+import { BOW, FORGE_VALUES, META, META_COST, PLAYER, ROOMS, SPEAR, SWORD } from './balance';
 import { cleanCurses, type CurseRanks } from './curses';
 
 export type WeaponId = 'sword' | 'spear' | 'bow';
@@ -19,7 +19,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     name: 'Lame de Braise',
     desc: 'Une épée forgée dans le cœur d’un volcan éteint. Équilibrée et redoutable au corps à corps.',
     attack: 'Combo de 3 coups — le dernier est dévastateur.',
-    special: 'Lame tournoyante : votre épée tourne autour de vous et lacère tout ce qu’elle touche.',
+    special: 'Lame tournoyante : un double de braise de votre épée tourne autour de vous, lacère tout ce qu’il touche et coupe les projectiles, pendant que vous continuez de frapper.',
     color: '#ff9a4a',
   },
   spear: {
@@ -184,14 +184,17 @@ export const COMBAT_ROOMS_PER_BIOME = ROOMS.combatPerBiome;
 
 export interface MetaUpgrade { id: string; name: string; desc: (lvl: number) => string; max: number; cost: (lvl: number) => number; icon: string }
 
+/** Levels and prices of an altar upgrade, from META_COST. */
+const prices = (id: keyof typeof META_COST) => ({ max: META_COST[id].length, cost: (l: number) => META_COST[id][Math.min(l, META_COST[id].length - 1)] });
+
 export const META_UPGRADES: MetaUpgrade[] = [
-  { id: 'vigor', name: 'Vigueur', icon: '♥', max: 5, cost: (l) => 40 + l * 40, desc: (l) => `+${META.vigorHp} PV max par niveau (actuel : +${l * META.vigorHp})` },
-  { id: 'might', name: 'Puissance', icon: '⚔', max: 5, cost: (l) => 50 + l * 50, desc: (l) => `+${Math.round(META.mightDmg * 100)}% de dégâts par niveau (actuel : +${Math.round(l * META.mightDmg * 100)}%)` },
-  { id: 'swift', name: 'Célérité', icon: '»', max: 2, cost: (l) => 150 + l * 150, desc: (l) => `+1 charge de Ruée par niveau (actuel : +${l})` },
-  { id: 'defy', name: 'Sursis', icon: '✚', max: 3, cost: (l) => 150 + l * 120, desc: (l) => `Revenez d’entre les morts avec ${Math.round(PLAYER.reviveHp * 100)}% PV (actuel : ${l}×)` },
-  { id: 'crystal', name: 'Second Orbe', icon: '●', max: 2, cost: (l) => 100 + l * 120, desc: (l) => `+1 munition de Sort par niveau (actuel : +${l})` },
-  { id: 'greed', name: 'Avarice', icon: '¤', max: 3, cost: (l) => 50 + l * 60, desc: (l) => `+${Math.round(META.greedGold * 100)}% d’or gagné et +${META.greedStart} or de départ par niveau (actuel : +${Math.round(l * META.greedGold * 100)}%)` },
-  { id: 'favor', name: 'Faveur Divine', icon: '✦', max: 3, cost: (l) => 80 + l * 90, desc: (l) => `Bienfaits rares plus fréquents (niveau ${l})` },
+  { id: 'vigor', name: 'Vigueur', icon: '♥', ...prices('vigor'), desc: (l) => `+${META.vigorHp} PV max par niveau (actuel : +${l * META.vigorHp})` },
+  { id: 'might', name: 'Puissance', icon: '⚔', ...prices('might'), desc: (l) => `+${Math.round(META.mightDmg * 100)}% de dégâts par niveau (actuel : +${Math.round(l * META.mightDmg * 100)}%)` },
+  { id: 'swift', name: 'Célérité', icon: '»', ...prices('swift'), desc: (l) => `+1 charge de Ruée par niveau (actuel : +${l})` },
+  { id: 'defy', name: 'Sursis', icon: '✚', ...prices('defy'), desc: (l) => `Revenez d’entre les morts avec ${Math.round(PLAYER.reviveHp * 100)}% PV (actuel : ${l}×)` },
+  { id: 'crystal', name: 'Second Orbe', icon: '●', ...prices('crystal'), desc: (l) => `+1 munition de Sort par niveau (actuel : +${l})` },
+  { id: 'greed', name: 'Avarice', icon: '¤', ...prices('greed'), desc: (l) => `+${Math.round(META.greedGold * 100)}% d’or gagné et +${META.greedStart} or de départ par niveau (actuel : +${Math.round(l * META.greedGold * 100)}%)` },
+  { id: 'favor', name: 'Faveur Divine', icon: '✦', ...prices('favor'), desc: (l) => `Bienfaits rares plus fréquents (niveau ${l})` },
 ];
 
 /** One finished Défi du jour. */
