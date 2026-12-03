@@ -140,6 +140,8 @@ export class Player {
     s.dmg = 1 + metaLvl(m, 'might') * META.mightDmg;
     s.dashMax = 1 + metaLvl(m, 'swift');
     s.castMax = 1 + metaLvl(m, 'crystal');
+    s.speed += metaLvl(m, 'stride') * META.strideSpeed;
+    s.crit += metaLvl(m, 'keen') * META.keenCrit;
     const f = this.forge;
     if (f.has('sword_edge') || f.has('spear_edge') || f.has('axe_edge')) s.atkMult *= FORGE_VALUES.edgeMult;
     if (f.has('sword_fast') || f.has('spear_fast') || f.has('axe_fast')) s.atkSpeed = FORGE_VALUES.fastMult;

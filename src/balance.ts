@@ -197,8 +197,10 @@ export const BOW = {
 
 /** Hache du Ressac: thrown, it comes back. Speeds in px/s. */
 export const AXE = {
-  /** Attaque: the axe flies out to range, then back to you, hitting each enemy once on each way */
+  /** Attaque: the axe flies out to range, then back to you, hitting each enemy once on each way:
+   *  throwDmg on the way out, × returnMult on the way back */
   throwDmg: 27,
+  returnMult: 0.5,
   range: 300,
   speed: 1300,
   r: 16,
@@ -216,7 +218,7 @@ export const AXE = {
   slamRecover: 0.18,
   slamKnock: 420,
   slamCooldown: 2.2,
-  /** with the axe in flight, the Attaque puissante recalls it instead: it comes back at recallSpeed, its way back hits × recallMult (same recharge) */
+  /** with the axe in flight, the Attaque puissante recalls it instead: it comes back at recallSpeed, its way back hits for throwDmg × recallMult (same recharge) */
   recallSpeed: 2200,
   recallMult: 1.5,
   dashStrike: 40,
@@ -254,7 +256,7 @@ export const FORGE_VALUES = {
   axeQuakeR: 190,
   axeQuakeDmg: 120,
   /** Haches Jumelles: two axes, each dealing this share */
-  axeTwinMult: 0.65,
+  axeTwinMult: 0.6,
   /** Rafale Furieuse on the Lance de Charge: the Charge's recharge × this */
   spearMultiChargeCd: 0.65,
 } as const;
@@ -278,7 +280,7 @@ export const STYLE = {
   spear_guard: { cost: 180, dmgTaken: 0.8, finisher: 1.35, speed: -0.1 },
   bow_hawk: { cost: 120, perfectWindow: 2, perfectMult: 2.2, chargeSpeed: 0.8 },
   bow_rain: { cost: 180, volleyExtra: 4, specialCd: 0.8, spcDmg: 0.6 },
-  axe_breaker: { cost: 120, spcDmg: 1.4, specialCd: 0.8, atkDmg: 0.85 },
+  axe_breaker: { cost: 120, spcDmg: 1.3, specialCd: 0.8, atkDmg: 0.85 },
   axe_tide: { cost: 180, atkSpeed: 1.25, dmgTaken: 1.15 },
   // third styles: a new mechanic (SWORD.parry*, SPEAR.charge*, BOW.rapid*, AXE.bounce*) and a drawback
   sword_parry: { cost: 220, mechanic: 'parry', dmgTaken: 1.1 },
@@ -454,6 +456,8 @@ export const BOSS = {
 export const RUN = {
   /** every gold / ash gain is scaled by this */
   resourceMult: 0.8,
+  /** ash only, on top of resourceMult */
+  ashMult: 0.9,
   /** health potions dropped by kills and urns, relative to the base rates */
   healDropMult: 0.8,
   healDropKill: 0.045,
@@ -548,7 +552,10 @@ export const META = {
   /** Avarice: gold gained per level, and starting gold per level */
   greedGold: 0.25,
   greedStart: 40,
-  /** Sursis: lives (see PLAYER.reviveHp) */
+  /** Foulée: movement speed per level */
+  strideSpeed: 0.07,
+  /** Œil Aiguisé: critical chance per level (see PLAYER.critBase) */
+  keenCrit: 0.02,
   /** Fil du Destin: rerolls of a boon offer per adventure, per level */
   rerollsPerLevel: 1,
 } as const;
@@ -558,11 +565,14 @@ export const META_COST = {
   vigor: [60, 110, 160, 210, 260],
   might: [80, 150, 220, 290, 360],
   swift: [200, 400],
-  defy: [200, 380, 560],
+  /** Sursis: one life per level (see PLAYER.reviveHp) */
+  defy: [200, 650],
   crystal: [120, 260],
   greed: [50, 110, 170],
   favor: [100, 200, 300],
   reroll: [90, 180, 270],
+  stride: [80, 160, 240],
+  keen: [90, 180],
 } as const;
 
 // ---------------------------------------------------------------- boon rarity

@@ -926,7 +926,7 @@ export class Game {
   addAsh(n: number, x?: number, y?: number) {
     if (this.training) return;
     // Fardeau: every point of curses raises the ash earned
-    const v = this.scaleGain(n * heatAshMult(this.run.curses));
+    const v = this.scaleGain(n * heatAshMult(this.run.curses) * RUN.ashMult);
     if (v <= 0) return;
     this.meta.ash += v;
     this.run.ash += v;
@@ -1307,11 +1307,10 @@ export class Game {
     return this.projs.filter((q) => q.kind === 'axe' && !q.dead).length;
   }
 
-  /** Attaque puissante with an axe in flight: every axe comes straight back, faster and harder. */
+  /** Attaque puissante with an axe in flight: every axe comes straight back, faster and harder (see updateAxe). */
   recallAxes() {
     for (const q of this.projs) {
       if (q.kind !== 'axe' || q.dead) continue;
-      if (!q.recalled) q.dmg *= AXE.recallMult;
       q.recalled = true;
       q.returning = true;
       q.hit = new Set();
@@ -1348,7 +1347,9 @@ export class Game {
       if (dist(pr.x, pr.y, e.x, e.y - e.r * 0.4) > e.r + pr.r) continue;
       pr.hit.add(e);
       const l = Math.hypot(pr.vx, pr.vy) || 1;
-      this.damageEnemy(e, pr.dmg, { slot: 'attack', knock: pr.knock, kx: pr.vx / l, ky: pr.vy / l, fromX: pr.x - pr.vx * 0.05, fromY: pr.y - pr.vy * 0.05 });
+      // the way back hits softer, unless recalled
+      const dmg = !pr.returning ? pr.dmg : pr.dmg * (pr.recalled ? AXE.recallMult : AXE.returnMult);
+      this.damageEnemy(e, dmg, { slot: 'attack', knock: pr.knock, kx: pr.vx / l, ky: pr.vy / l, fromX: pr.x - pr.vx * 0.05, fromY: pr.y - pr.vy * 0.05 });
       // Hache Ricochet: on to the nearest enemy not hit yet on this way
       if (!pr.returning && (pr.bounce ?? 0) > 0) {
         const next = this.nearestEnemy(e.x, e.y, AXE.bounceRange, pr.hit);

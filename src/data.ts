@@ -213,6 +213,8 @@ export const META_UPGRADES: MetaUpgrade[] = [
   { id: 'defy', name: 'Sursis', icon: '✚', ...prices('defy'), desc: (l) => `Revenez d’entre les morts avec ${Math.round(PLAYER.reviveHp * 100)}% PV (actuel : ${l}×)` },
   { id: 'crystal', name: 'Second Orbe', icon: '●', ...prices('crystal'), desc: (l) => `+1 munition de Sort par niveau (actuel : +${l})` },
   { id: 'greed', name: 'Avarice', icon: '¤', ...prices('greed'), desc: (l) => `+${Math.round(META.greedGold * 100)}% d’or gagné et +${META.greedStart} or de départ par niveau (actuel : +${Math.round(l * META.greedGold * 100)}%)` },
+  { id: 'stride', name: 'Foulée', icon: '➶', ...prices('stride'), desc: (l) => `+${Math.round(META.strideSpeed * 100)}% de vitesse de déplacement par niveau (actuel : +${Math.round(l * META.strideSpeed * 100)}%)` },
+  { id: 'keen', name: 'Œil Aiguisé', icon: '◎', ...prices('keen'), desc: (l) => `+${Math.round(META.keenCrit * 100)}% de chances de coup critique par niveau (actuel : +${Math.round(l * META.keenCrit * 100)}%)` },
   { id: 'favor', name: 'Faveur Divine', icon: '✦', ...prices('favor'), desc: (l) => `Bienfaits rares plus fréquents (niveau ${l})` },
   { id: 'reroll', name: 'Fil du Destin', icon: '↻', ...prices('reroll'), desc: (l) => `+${META.rerollsPerLevel} relance par aventure et par niveau : remplace une offre de bienfaits (ou de Fruit d’Éther) par une nouvelle (actuel : ${l * META.rerollsPerLevel})` },
 ];
@@ -276,6 +278,18 @@ export interface MetaSave {
 
 const KEY = 'cendrelame.save.v1';
 
+/** Levels above an upgrade's max (after its number of levels was lowered) are refunded at its last price. */
+function capLevels(m: MetaSave): MetaSave {
+  for (const u of META_UPGRADES) {
+    const l = m.up[u.id] ?? 0;
+    if (l > u.max) {
+      m.ash += (l - u.max) * u.cost(u.max - 1);
+      m.up[u.id] = u.max;
+    }
+  }
+  return m;
+}
+
 export function loadMeta(): MetaSave {
   try {
     const raw = localStorage.getItem(KEY);
@@ -283,12 +297,12 @@ export function loadMeta(): MetaSave {
       const s = JSON.parse(raw) as Partial<MetaSave>;
       const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
       const obj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, never> : {});
-      return {
+      return capLevels({
         ash: s.ash ?? 0, up: s.up ?? {}, runs: s.runs ?? 0, wins: s.wins ?? 0, best: s.best ?? 0, totalKills: s.totalKills ?? 0, ach: list(s.ach), codex: list(s.codex),
         styles: list(s.styles), lastStyle: obj(s.lastStyle), curses: cleanCurses(s.curses), bestHeat: s.bestHeat ?? 0, daily: obj(s.daily),
         history: Array.isArray(s.history) ? s.history.filter((r) => r && typeof r === 'object' && typeof r.date === 'string').slice(0, HISTORY_MAX) : [],
         talk: { counts: obj(s.talk?.counts), seen: list(s.talk?.seen) },
-      };
+      });
     }
   } catch { /* ignore corrupt save */ }
   return { ash: 0, up: {}, runs: 0, wins: 0, best: 0, totalKills: 0, ach: [], codex: [], styles: [], lastStyle: {}, curses: {}, bestHeat: 0, daily: {}, history: [], talk: { counts: {}, seen: [] } };

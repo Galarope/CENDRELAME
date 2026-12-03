@@ -73,7 +73,7 @@ export function weaponDps(weapon: WeaponId, style: StyleDef, forge: string | nul
     // out to its range and back (the throw and the flight both follow attack speed); two axes: the second flies meanwhile
     const cycle = (AXE.throwHitAt + (2 * AXE.range) / AXE.speed) / atkSpeed;
     unit = twin ? Math.max(AXE.throwDuration / atkSpeed, cycle / 2) : Math.max(AXE.throwDuration / atkSpeed, cycle);
-    attack = (2 * dmg * atkMult) / unit;
+    attack = ((1 + AXE.returnMult) * dmg * atkMult) / unit;
     const quake = has('axe_quake');
     spcDmg = (quake ? FORGE_VALUES.axeQuakeDmg : AXE.slamDmg) * spcMult;
     spcDur = AXE.slamTime + AXE.slamRecover;
