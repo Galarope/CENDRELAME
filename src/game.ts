@@ -65,6 +65,8 @@ interface RunState {
 interface ShopItem { opt: ChoiceOption; buy: () => void; sold: boolean }
 
 const VIEW_H = 800;
+/** Duration of the full-screen effect when a Sursis (death defiance) is used. */
+const REVIVE_FX_TIME = 2.4;
 const rgbHex = (c: string) => '#' + c.split(',').slice(0, 3).map((v) => Math.max(0, Math.min(255, parseInt(v, 10) || 0)).toString(16).padStart(2, '0')).join('');
 
 export class Game {
@@ -131,9 +133,19 @@ export class Game {
   private hintT = 0;
   private prompt = '';
   private titleEmbers: { x: number; y: number; v: number; s: number }[] = [];
+  /** text layer (HUD, damage numbers): never downscaled, so text stays sharp */
+  private hud: HTMLCanvasElement;
+  private hctx: CanvasRenderingContext2D;
+  private hdpr = 1;
+  /** Sursis (death defiance) just used: time left on its screen effect */
+  private reviveT = 0;
 
   constructor(public canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
+    this.hud = document.createElement('canvas');
+    this.hud.id = 'hud';
+    canvas.insertAdjacentElement('afterend', this.hud);
+    this.hctx = this.hud.getContext('2d')!;
     this.input = new Input(canvas);
     this.resize();
     window.addEventListener('resize', () => this.resize());
@@ -169,6 +181,10 @@ export class Game {
     this.vh = window.innerHeight;
     this.canvas.width = Math.floor(this.vw * this.dpr);
     this.canvas.height = Math.floor(this.vh * this.dpr);
+    // the text layer ignores the performance downscale and the 1.5 cap
+    this.hdpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.hud.width = Math.floor(this.vw * this.hdpr);
+    this.hud.height = Math.floor(this.vh * this.hdpr);
     this.scale = Math.min(this.vh / VIEW_H, this.vw / 1100);
   }
 
@@ -989,7 +1005,7 @@ export class Game {
   // =====================================================================
   // Damage
   // =====================================================================
-  damageEnemy(e: Enemy, base: number, o: { slot: Slot | null; raw?: boolean; elem?: Element; knock?: number; kx?: number; ky?: number; color?: string; small?: boolean; noFlash?: boolean; heavy?: boolean; noProc?: boolean; fromX?: number; fromY?: number }) {
+  damageEnemy(e: Enemy, base: number, o: { slot: Slot | null; raw?: boolean; elem?: Element; procOnce?: Set<Enemy>; knock?: number; kx?: number; ky?: number; color?: string; small?: boolean; noFlash?: boolean; heavy?: boolean; noProc?: boolean; fromX?: number; fromY?: number }) {
     if (!this.targetable(e)) return;
     const s = this.player.stats;
     let dmg = base;
@@ -1048,8 +1064,15 @@ export class Game {
       if (o.heavy) { this.hitstopT = Math.max(this.hitstopT, 0.055); this.shake(4, 0.1); }
     }
     // element from the slot boon
-    if (o.slot && o.slot !== 'dash' && o.slot !== 'passive' && !o.noProc && e.alive && !blocked) {
-      for (const se of this.player.slotElements(o.slot)) this.applyElement(e, se.el, se.value, o.kx ?? 0, o.ky ?? 0);
+    if (o.slot && o.slot !== 'dash' && o.slot !== 'passive' && e.alive && !blocked) {
+      const proc = !o.noProc && !o.procOnce?.has(e);
+      if (proc) {
+        o.procOnce?.add(e);
+        for (const se of this.player.slotElements(o.slot)) this.applyElement(e, se.el, se.value, o.kx ?? 0, o.ky ?? 0);
+      } else if (e.doomT > 0) {
+        // multi-hit attacks proc once, but every hit still feeds a Fatalité mark
+        for (const se of this.player.slotElements(o.slot)) if (se.el === 'shadow') this.applyElement(e, 'shadow', se.value, 0, 0);
+      }
     }
     if (e.hp <= 0 && e.alive) this.killEnemy(e);
   }
@@ -1219,9 +1242,14 @@ export class Game {
         p.deathDefiance--;
         p.hp = Math.round(p.maxHp * 0.5);
         p.invuln = 2.2;
-        this.fx.text(p.x, p.y - 70, 'Sursis !', '#ffe080', 30, 1.6);
+        const left = p.deathDefiance;
+        this.showBanner('Sursis !', left > 0 ? `Vous vous relevez — encore ${left} sursis` : 'Vous vous relevez — c’était votre dernier sursis', '#ffe080');
+        this.reviveT = REVIVE_FX_TIME;
+        this.hitstopT = Math.max(this.hitstopT, 0.35);
+        this.shake(16, 0.6);
         this.fx.ring(p.x, p.y, 10, 260, '#ffe080', 0.8, 10);
-        this.fx.burst(p.x, p.y, 60, '#ffe080', 500, 3, 1);
+        this.fx.ring(p.x, p.y, 10, 420, '#ffffff', 1.1, 6);
+        this.fx.burst(p.x, p.y, 90, '#ffe080', 600, 3, 1.2);
         audio.play('revive');
         for (const e of this.enemies) {
           if (!this.targetable(e)) continue;
@@ -1333,6 +1361,7 @@ export class Game {
     if (this.shakeT <= 0) this.shakeAmt = 0;
     this.hurtVig = Math.max(0, this.hurtVig - dt * 2);
     this.banner.t = Math.max(0, this.banner.t - dt);
+    this.reviveT = Math.max(0, this.reviveT - dt);
     this.hintT = Math.max(0, this.hintT - dt);
 
     if (this.hitstopT > 0) {
@@ -1572,7 +1601,7 @@ export class Game {
         let ky: number;
         if (hb.shape === 'rect') { kx = Math.cos(hb.ang); ky = Math.sin(hb.ang); }
         else { const a = angleTo(hb.x, hb.y, e.x, e.y); kx = Math.cos(a); ky = Math.sin(a); }
-        this.damageEnemy(e, hb.dmg, { slot: hb.slot, knock: hb.knock, kx, ky, heavy: hb.heavy, noProc: hb.noProc, fromX: this.player.x, fromY: this.player.y });
+        this.damageEnemy(e, hb.dmg, { slot: hb.slot, knock: hb.knock, kx, ky, heavy: hb.heavy, noProc: hb.noProc, procOnce: hb.procOnce, fromX: this.player.x, fromY: this.player.y });
       }
       this.deflect((b) => this.hitTest(hb, b.x, b.y, b.r));
       for (const u of this.room!.urns) if (u.alive && this.hitTest(hb, u.x, u.y, u.r)) this.breakUrn(u);
@@ -1903,9 +1932,12 @@ export class Game {
   // =====================================================================
   private draw() {
     const ctx = this.ctx;
+    const hctx = this.hctx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#07050a';
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    hctx.setTransform(1, 0, 0, 1, 0, 0);
+    hctx.clearRect(0, 0, this.hud.width, this.hud.height);
     if (this.state === 'title' || !this.room) { this.drawTitleBg(); return; }
     const room = this.room;
     const B = room.B;
@@ -1942,7 +1974,11 @@ export class Game {
     this.drawMotes(ctx);
     room.drawOverlay(ctx);
     this.drawLights(ctx);
-    this.fx.drawTexts(ctx);
+
+    // floating texts: same world transform, on the full-resolution text layer
+    const hs = this.scale * this.hdpr;
+    hctx.setTransform(hs, 0, 0, hs, (this.vw / 2 + sx) * this.hdpr - this.cam.x * hs, (this.vh / 2 + sy) * this.hdpr - this.cam.y * hs);
+    this.fx.drawTexts(hctx);
 
     // ---------- screen space ----------
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -1961,24 +1997,74 @@ export class Game {
       ctx.fillStyle = rg;
       ctx.fillRect(0, 0, this.vw, this.vh);
     }
-    this.drawHUD(ctx);
+    // everything below sits on the text layer, above the floating texts
+    hctx.setTransform(this.hdpr, 0, 0, this.hdpr, 0, 0);
+    this.drawReviveFx(hctx);
+    this.drawHUD(hctx);
     if (this.state === 'dead') {
-      ctx.fillStyle = `rgba(20,0,0,${Math.min(0.75, this.deathT * 0.5)})`;
-      ctx.fillRect(0, 0, this.vw, this.vh);
+      hctx.fillStyle = `rgba(20,0,0,${Math.min(0.75, this.deathT * 0.5)})`;
+      hctx.fillRect(0, 0, this.vw, this.vh);
     }
     if (this.fade > 0) {
-      ctx.fillStyle = `rgba(0,0,0,${this.fade})`;
-      ctx.fillRect(0, 0, this.vw, this.vh);
+      hctx.fillStyle = `rgba(0,0,0,${this.fade})`;
+      hctx.fillRect(0, 0, this.vw, this.vh);
     }
-    if (this.state === 'play' && !this.input.usingPad) this.drawCrosshair(ctx);
+    if (this.state === 'play' && !this.input.usingPad) this.drawCrosshair(hctx);
     if (this.showFps) {
-      ctx.font = 'bold 13px monospace';
-      ctx.textAlign = 'left';
-      ctx.fillStyle = 'rgba(0,0,0,0.7)';
-      ctx.fillRect(this.vw / 2 - 90, 4, 180, 20);
-      ctx.fillStyle = this.fps < 45 ? '#ff7a6a' : '#9cff5a';
-      ctx.fillText(`${Math.round(this.fps)} FPS · rendu ${Math.round(this.dpr * 100)} %`, this.vw / 2 - 82, 18);
+      hctx.font = 'bold 13px monospace';
+      hctx.textAlign = 'left';
+      hctx.fillStyle = 'rgba(0,0,0,0.7)';
+      hctx.fillRect(this.vw / 2 - 90, 4, 180, 20);
+      hctx.fillStyle = this.fps < 45 ? '#ff7a6a' : '#9cff5a';
+      hctx.fillText(`${Math.round(this.fps)} FPS · rendu ${Math.round(this.dpr * 100)} %`, this.vw / 2 - 82, 18);
     }
+  }
+
+  /** Sursis used: golden flash, glowing edges and the lost ✚ shattering big in the middle of the screen. */
+  private drawReviveFx(ctx: CanvasRenderingContext2D) {
+    if (this.reviveT <= 0) return;
+    const t = REVIVE_FX_TIME - this.reviveT; // time since the revive
+    const w = this.vw;
+    const h = this.vh;
+    ctx.save();
+    // white-gold flash
+    const flash = Math.max(0, 1 - t / 0.45);
+    if (flash > 0) {
+      ctx.fillStyle = `rgba(255,236,170,${0.7 * flash})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+    // pulsing golden edges for the whole effect
+    const edge = Math.min(1, this.reviveT / 0.6) * (0.55 + Math.sin(t * 9) * 0.15);
+    const rg = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.3, w / 2, h / 2, Math.max(w, h) * 0.72);
+    rg.addColorStop(0, 'rgba(255,200,80,0)');
+    rg.addColorStop(1, `rgba(255,200,80,${edge})`);
+    ctx.fillStyle = rg;
+    ctx.fillRect(0, 0, w, h);
+    // the lost ✚: pops in, then cracks and fades
+    const cx = w / 2;
+    const cy = h * 0.42;
+    const pop = Math.min(1, t / 0.18);
+    const fade = Math.min(1, this.reviveT / 0.5);
+    const size = 120 * (0.6 + 0.4 * pop) * (1 + Math.max(0, t - 1.2) * 0.25);
+    ctx.globalAlpha = fade;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `bold ${Math.round(size)}px Georgia, serif`;
+    ctx.shadowColor = '#ffcf6a';
+    ctx.shadowBlur = 40;
+    const split = Math.max(0, t - 0.7) * 60; // the cross breaks in two
+    ctx.fillStyle = '#ffe080';
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.beginPath();
+      if (side < 0) ctx.rect(0, 0, cx, h); else ctx.rect(cx, 0, w - cx, h);
+      ctx.clip();
+      ctx.translate(cx + side * split, cy + split * 0.4);
+      ctx.rotate(side * split * 0.004);
+      ctx.fillText('✚', 0, 0);
+      ctx.restore();
+    }
+    ctx.restore();
   }
 
   private worldToScreen(x: number, y: number) {
@@ -2591,6 +2677,14 @@ export class Game {
       ctx.fillStyle = '#ffe080';
       ctx.font = `bold 18px ${font}`;
       this.hudText(ctx, '✚', x + w + 12 + i * 20, y + h / 2 + 1);
+    }
+    // the one just used blinks out
+    if (this.reviveT > 0) {
+      ctx.globalAlpha = Math.min(1, this.reviveT) * (0.5 + 0.5 * Math.sin(this.time * 18));
+      ctx.fillStyle = '#ff6a4a';
+      ctx.font = `bold ${Math.round(18 + (REVIVE_FX_TIME - this.reviveT) * 8)}px ${font}`;
+      this.hudText(ctx, '✚', x + w + 12 + p.deathDefiance * 20, y + h / 2 + 1);
+      ctx.globalAlpha = 1;
     }
     // ---- dash pips
     let yy = y + h + 14;

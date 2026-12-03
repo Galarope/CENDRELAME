@@ -2,6 +2,7 @@ import { audio } from './audio';
 import { effectiveValue, type Element, type OwnedBoon, type Slot } from './boons';
 import { metaLvl, type MetaSave, type WeaponId } from './data';
 import { clamp, lerp, TAU } from './math';
+import type { Enemy } from './enemies';
 import type { Game } from './game';
 import type { Hitbox } from './types';
 
@@ -15,6 +16,8 @@ interface Attack {
   ang: number;
   /** flurry: thrusts already fired */
   n?: number;
+  /** flurry: enemies the boon element already procced on */
+  procHit?: Set<Enemy>;
 }
 
 /** Sword special: how long the blade orbits, and its angular speed (rad/s). */
@@ -531,7 +534,8 @@ export class Player {
     const sa = Math.sin(a.ang);
     g.addHitbox({
       shape: 'rect', x: this.x, y: this.y, ang: a.ang, half: last ? 32 : 26, r: last ? 215 : 195,
-      dmg: last ? 26 : 12, knock: last ? 300 : 40, heavy: last, slot: 'special', life: 0.06, hit: new Set(), noProc: !last,
+      // the element procs once per enemy, on the first thrust that lands (the next ones feed a Fatalité mark)
+      dmg: last ? 26 : 12, knock: last ? 300 : 40, heavy: last, slot: 'special', life: 0.06, hit: new Set(), procOnce: (a.procHit ??= new Set()),
     });
     const jit = (Math.random() - 0.5) * 0.12;
     g.fx.cone(this.x + ca * 70, this.y + sa * 70, a.ang + jit, 0.1, last ? 10 : 5, last ? '#ffffff' : '#bfe3ff', last ? 800 : 650, 2, 0.18);

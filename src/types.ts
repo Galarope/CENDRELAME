@@ -31,6 +31,8 @@ export interface Hitbox {
   heavy?: boolean;
   /** hits without applying the slot's boon element (multi-hit specials proc once) */
   noProc?: boolean;
+  /** shared by the hitboxes of one multi-hit attack: the element procs once per enemy, on the first hit that lands */
+  procOnce?: Set<Enemy>;
 }
 
 export type ProjKind = 'arrow' | 'cast' | 'wave';
