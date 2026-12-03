@@ -198,7 +198,7 @@ export class Player {
           g.fx.bolt(t.x, t.y - 400, t.x, t.y, '#ffe14a', 4, 0.25);
           g.fx.flash(t.x, t.y, 70, 'rgba(255,240,120,0.8)');
           audio.play('zap');
-          g.damageEnemy(t, this.stats.storm, { slot: null, raw: true, color: '#ffe14a' });
+          g.damageEnemy(t, this.stats.storm, { slot: null, raw: true, elem: 'lightning', color: '#ffe14a' });
         }
       }
     }

@@ -1,6 +1,7 @@
 import { ellipsePath, mix, shade, softShadow } from './art';
 import { sprites } from './sprites';
 import { audio } from './audio';
+import type { Element } from './boons';
 import type { EnemyKind } from './data';
 import { TAU, angleDiff, angleTo, clamp, dist, rand } from './math';
 import type { Game } from './game';
@@ -79,6 +80,9 @@ export abstract class Enemy {
   get active() { return this.spawnT <= 0 && this.alive; }
   get untargetable() { return false; }
 
+  /** Share of elemental damage (boon procs and bonuses) ignored, 0..1. */
+  resistTo(_el: Element): number { return 0; }
+
   /** Damage multiplier depending on where the hit comes from (shields). */
   blockFactor(_fx: number, _fy: number): number { return 1; }
   onDeath(_g: Game): void { /* hook */ }
@@ -94,7 +98,7 @@ export abstract class Enemy {
       if (Math.random() < dt * 14) g.fx.particle({ x: this.x + rand(-this.r, this.r), y: this.y - rand(0, this.r * 1.5), vy: -60, color: '#ff8a2a', size: 3, life: 0.5, kind: 'ember' });
       if (this.burnTick <= 0) {
         this.burnTick = 0.5;
-        g.damageEnemy(this, this.burnDps * 0.5 * g.player.stats.burnMult, { slot: null, raw: true, color: '#ff9a4a', small: true, noFlash: true });
+        g.damageEnemy(this, this.burnDps * 0.5 * g.player.stats.burnMult, { slot: null, raw: true, elem: 'fire', color: '#ff9a4a', small: true, noFlash: true });
       }
       if (this.burnT <= 0) this.burnDps = 0;
     }

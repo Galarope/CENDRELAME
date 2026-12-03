@@ -1,12 +1,24 @@
 import { audio } from './audio';
 import { BIOMES } from './data';
+import type { Element } from './boons';
 import { Enemy } from './enemies';
 import { TAU, angleDiff, angleTo, clamp, dist, rand, randInt, weightedPick } from './math';
 import type { Game } from './game';
+import type { BulletOpts } from './types';
 
 /** A boss attack is a generator: it yields seconds to wait (0 = resume next frame, receiving dt). */
 type Gen = Generator<number, void, number>;
-interface PatternDef { id: string; w: number; p2?: boolean; run: () => Gen }
+/**
+ * range: 'far' patterns are favoured against a player who keeps away (projectiles, gap closers),
+ * 'near' ones against a player in melee range.
+ */
+interface PatternDef { id: string; w: number; p2?: boolean; range?: 'near' | 'far'; run: () => Gen }
+
+/** Every boss shrugs off this share of elemental damage (boon procs and bonuses). */
+const BOSS_ELEM_RESIST = 0.1;
+/** Beyond this distance the player counts as kiting. */
+const FAR = 360;
+const NEAR = 210;
 
 export abstract class Boss extends Enemy {
   kind = 'boss' as const;
@@ -20,11 +32,17 @@ export abstract class Boss extends Enemy {
   raise = 0; // weapon wind-up pose, 0..1
   /** grammatical gender for the victory banner */
   feminine = false;
+  /** elemental resistances, 0..1 */
+  resist: Record<Element, number> = { fire: BOSS_ELEM_RESIST, ice: BOSS_ELEM_RESIST, lightning: BOSS_ELEM_RESIST, wind: BOSS_ELEM_RESIST, shadow: BOSS_ELEM_RESIST };
+  /** colour of the quick aimed volley fired at a kiting player */
+  protected shotColor = '#ffffff';
+  protected shotShape: BulletOpts['shape'] = 'orb';
   protected g!: Game;
   private co: Gen | null = null;
   private wait = 0;
   private last = '';
   private idleT = 1.4;
+  private snapT = 1.5;
 
   constructor(x: number, y: number, biome: number, hp: number, r: number, speed: number) {
     super(x, y, hp, r, speed, biome);
@@ -44,8 +62,39 @@ export abstract class Boss extends Enemy {
   protected get k() { return (this.phase === 2 ? 0.78 : 1) * 0.84; }
   protected abstract patterns(): PatternDef[];
 
+  resistTo(el: Element) { return this.resist[el]; }
+
   protected angP() { return angleTo(this.x, this.y, this.g.player.x, this.g.player.y); }
   protected distP() { return dist(this.x, this.y, this.g.player.x, this.g.player.y); }
+
+  /** Where the player will be in `t` seconds if they keep their course (dashes ignored). */
+  protected predict(t: number) {
+    const p = this.g.player;
+    const room = this.g.room!;
+    const vx = p.dashing > 0 ? 0 : clamp(p.vx, -360, 360);
+    const vy = p.dashing > 0 ? 0 : clamp(p.vy, -360, 360);
+    return { x: clamp(p.x + vx * t, 40, room.w - 40), y: clamp(p.y + vy * t, 40, room.h - 40) };
+  }
+
+  /** Angle from (ox, oy) to intercept the player with a projectile of this speed; k < 1 leads less. */
+  protected lead(ox: number, oy: number, speed: number, k = 0.85) {
+    const p = this.g.player;
+    const q = this.predict((dist(ox, oy, p.x, p.y) / speed) * k);
+    return angleTo(ox, oy, q.x, q.y);
+  }
+
+  /** Quick aimed volley that punishes a player staying out of reach. */
+  private snapShot() {
+    const g = this.g;
+    const n = this.phase === 2 ? 5 : 3;
+    const sp = 330;
+    const oy = this.y - 40;
+    const base = this.lead(this.x, oy, sp, 0.9);
+    this.face = base;
+    for (let i = 0; i < n; i++) g.addBullet(this.x, oy, base + (i - (n - 1) / 2) * 0.17, sp, 8, this.shotColor, 8, { shape: this.shotShape, life: 3.5 });
+    g.fx.ring(this.x, oy, 6, 50, this.shotColor, 0.25, 4);
+    audio.play('shoot', 0.7);
+  }
   protected stepTo(tx: number, ty: number, speed: number, dt: number) { this.moveToward(tx, ty, speed, dt); }
 
   protected *during(t: number, fn: (dt: number, elapsed: number) => void): Gen {
@@ -104,18 +153,29 @@ export abstract class Boss extends Enemy {
       this.co = this.roar();
       this.wait = 0;
     }
+    this.snapT -= dt;
     if (this.co) { this.runCo(dt); return; }
     // idle: drift to a comfortable distance and face the player
     this.face = this.angP();
     const d = this.distP();
     const p = g.player;
-    if (d > 240) this.stepTo(p.x, p.y, this.speed, dt);
+    if (d > 240) this.stepTo(p.x, p.y, this.speed * (d > FAR ? 1.35 : 1), dt);
     else if (d < 150) this.stepTo(this.x - Math.cos(this.face) * 100, this.y - Math.sin(this.face) * 100, this.speed * 0.6, dt);
-    this.idleT -= dt;
+    // a kiting player gets less breathing room and a quick aimed volley
+    this.idleT -= dt * (d > FAR ? 1.6 : 1);
+    if (d > FAR && this.snapT <= 0 && this.idleT > 0.25 && this.spawnT <= 0) {
+      this.snapShot();
+      this.snapT = this.phase === 2 ? rand(1.3, 1.8) : rand(1.9, 2.5);
+    }
     if (this.idleT <= 0) {
       let opts = this.patterns().filter((p) => (!p.p2 || this.phase === 2) && p.id !== this.last);
       if (g.enemies.length > 5) opts = opts.filter((p) => p.id !== 'summon');
-      const def = weightedPick(opts.map((o) => ({ item: o, w: o.w })));
+      const rw = (o: PatternDef) => {
+        if (d > FAR) return o.range === 'far' ? 2.2 : o.range === 'near' ? 0.4 : 1;
+        if (d < NEAR) return o.range === 'near' ? 1.6 : o.range === 'far' ? 0.8 : 1;
+        return 1;
+      };
+      const def = weightedPick(opts.map((o) => ({ item: o, w: o.w * rw(o) })));
       this.last = def.id;
       this.co = def.run();
       this.wait = 0;
@@ -133,7 +193,7 @@ export abstract class Boss extends Enemy {
         this.airH = 0;
         this.hidden = 0;
         this.raise = 0;
-        this.idleT = (this.phase === 2 ? rand(0.5, 0.85) : rand(0.9, 1.3)) * 0.84;
+        this.idleT = (this.phase === 2 ? rand(0.42, 0.72) : rand(0.75, 1.1)) * 0.84;
         break;
       }
       if (r.value <= 0) { this.wait = 0; break; }
@@ -150,14 +210,16 @@ class Morthra extends Boss {
   name = 'Morthra';
   title = 'Gardienne des Cryptes';
   feminine = true;
+  protected shotColor = '#c58cff';
+  protected shotShape: BulletOpts['shape'] = 'skull';
   constructor(x: number, y: number, s: number) { super(x, y, 0, Math.round(5175 * s), 40, 120); }
 
   protected patterns(): PatternDef[] {
     return [
-      { id: 'reap', w: 3, run: () => this.reap() },
-      { id: 'blink', w: 2, run: () => this.blink() },
-      { id: 'souls', w: 2, run: () => this.souls() },
-      { id: 'graves', w: 2, run: () => this.graves() },
+      { id: 'reap', w: 3, range: 'near', run: () => this.reap() },
+      { id: 'blink', w: 2, range: 'far', run: () => this.blink() },
+      { id: 'souls', w: 2, range: 'far', run: () => this.souls() },
+      { id: 'graves', w: 2, range: 'far', run: () => this.graves() },
       { id: 'summon', w: 1, run: () => this.summonPattern() },
       { id: 'nova', w: 2, p2: true, run: () => this.nova() },
     ];
@@ -209,19 +271,25 @@ class Morthra extends Boss {
     }
   }
 
+  /** A fan of homing skulls, aimed where the player is heading; phase 2 sends a second, tighter fan. */
   private *souls(): Gen {
     const g = this.g;
-    const n = this.phase === 2 ? 8 : 5;
-    const base = this.angP();
+    const n = this.phase === 2 ? 8 : 6;
+    const volleys = this.phase === 2 ? 2 : 1;
     this.raise = 1;
-    for (let i = 0; i < n; i++) {
-      const a = base + (i - (n - 1) / 2) * 0.38;
-      g.addBullet(this.x, this.y - 60, a, 165, 11, '#c58cff', 11, { turn: 1.7, life: 5, shape: 'skull' });
-      audio.play('shoot');
-      yield 0.1;
+    for (let v = 0; v < volleys; v++) {
+      const base = this.lead(this.x, this.y - 60, 190, 0.7);
+      const spread = v === 0 ? 0.36 : 0.22;
+      for (let i = 0; i < n; i++) {
+        const a = base + (i - (n - 1) / 2) * spread;
+        g.addBullet(this.x, this.y - 60, a, 190, 11, '#c58cff', 11, { turn: 2.1, life: 4.5, shape: 'skull' });
+        audio.play('shoot');
+        yield 0.08;
+      }
+      yield 0.35 * this.k;
     }
     this.raise = 0;
-    yield 0.8;
+    yield 0.6;
   }
 
   private *graves(): Gen {
@@ -241,11 +309,10 @@ class Morthra extends Boss {
     this.raise = 1;
     const count = this.phase === 2 ? 8 : 6;
     for (let i = 0; i < count; i++) {
-      const p = g.player;
-      const x = p.x + p.vx * 0.2;
-      const y = p.y + p.vy * 0.2;
-      g.zone('circle', x, y, 68, { delay: 0.75, dmg: 12, color: '215,200,255', by: this.name, onBoom: boom(x, y) });
-      yield 0.3 * this.k;
+      // alternate between the player's spot and where they are running to
+      const { x, y } = this.predict(i % 2 ? 0.55 : 0.15);
+      g.zone('circle', x, y, 70, { delay: 0.7, dmg: 12, color: '215,200,255', by: this.name, onBoom: boom(x, y) });
+      yield 0.26 * this.k;
     }
     this.raise = 0;
     yield 0.8;
@@ -256,9 +323,11 @@ class Morthra extends Boss {
     for (let b = 0; b < 3; b++) {
       const n = 20;
       for (let i = 0; i < n; i++) g.addBullet(this.x, this.y - 40, (i / n) * TAU + b * 0.16, 210, 10, '#c070ff', 9);
+      // a homing skull between rings: standing still in a gap is not enough
+      g.addBullet(this.x, this.y - 60, this.lead(this.x, this.y - 60, 240, 0.8), 240, 11, '#c58cff', 11, { turn: 1.5, life: 3, shape: 'skull' });
       g.fx.ring(this.x, this.y - 40, 20, 90, '#c070ff', 0.3, 6);
       audio.play('shoot');
-      yield 0.5;
+      yield 0.45;
     }
     yield 0.4;
   }
@@ -271,14 +340,16 @@ class Morthra extends Boss {
 class Vulkar extends Boss {
   name = 'Vulkar';
   title = 'Colosse de Braise';
+  protected shotColor = '#ff8030';
+  protected shotShape: BulletOpts['shape'] = 'fire';
   constructor(x: number, y: number, s: number) { super(x, y, 1, Math.round(8280 * s), 48, 95); }
 
   protected patterns(): PatternDef[] {
     return [
-      { id: 'leap', w: 3, run: () => this.leap() },
-      { id: 'meteors', w: 2, run: () => this.meteors() },
+      { id: 'leap', w: 3, range: 'far', run: () => this.leap() },
+      { id: 'meteors', w: 2, range: 'far', run: () => this.meteors() },
       { id: 'wave', w: 2, run: () => this.lavaWave() },
-      { id: 'breath', w: 2, run: () => this.breath() },
+      { id: 'breath', w: 2, range: 'near', run: () => this.breath() },
       { id: 'quake', w: 2, run: () => this.quake() },
       { id: 'summon', w: 1, p2: true, run: () => this.summonPattern() },
     ];
@@ -288,12 +359,11 @@ class Vulkar extends Boss {
     const g = this.g;
     const n = this.phase === 2 ? 2 : 1;
     for (let i = 0; i < n; i++) {
-      const p = g.player;
-      const tx = p.x;
-      const ty = p.y;
+      const T = 0.95 * this.k;
+      // lands ahead of a running player
+      const { x: tx, y: ty } = this.predict(T * 0.45);
       const sx = this.x;
       const sy = this.y;
-      const T = 0.95 * this.k;
       g.zone('circle', tx, ty, 160, { delay: T, dmg: 22, color: '255,60,20', by: this.name });
       audio.play('swingHeavy');
       this.raise = 1;
@@ -322,14 +392,15 @@ class Vulkar extends Boss {
     const room = g.room!;
     audio.play('roar', 0.5);
     this.raise = 1;
-    const n = this.phase === 2 ? 16 : 10;
+    const n = this.phase === 2 ? 16 : 11;
     for (let i = 0; i < n; i++) {
-      const p = g.player;
-      const off = i === 0 ? 0 : rand(50, 290);
+      const d = rand(0.9, 1.2);
+      // every third meteor falls where the player will be when it lands
+      const c = i % 3 === 0 ? this.predict(d * 0.8) : this.g.player;
+      const off = i % 3 === 0 ? 0 : rand(50, 260);
       const a = rand(0, TAU);
-      const tx = clamp(p.x + Math.cos(a) * off, 40, room.w - 40);
-      const ty = clamp(p.y + Math.sin(a) * off, 40, room.h - 40);
-      const d = rand(0.95, 1.3);
+      const tx = clamp(c.x + Math.cos(a) * off, 40, room.w - 40);
+      const ty = clamp(c.y + Math.sin(a) * off, 40, room.h - 40);
       g.lob(tx + 200, ty - 760, tx, ty, d, '#ff7a2a', 0, 15);
       g.zone('circle', tx, ty, 78, { delay: d, dmg: 14, color: '255,110,30', by: this.name, onBoom: () => g.addPool(tx, ty, 50, 2, 5, '#ff6a1a') });
       yield 0.13 * this.k;
@@ -341,17 +412,19 @@ class Vulkar extends Boss {
   private *lavaWave(): Gen {
     const g = this.g;
     const waves = this.phase === 2 ? 3 : 2;
+    // the first gap is never where the player stands, the next ones swing across the ring
+    let gap = this.angP() + Math.PI * 0.5 * (Math.random() < 0.5 ? 1 : -1) + rand(-0.4, 0.4);
     for (let w = 0; w < waves; w++) {
       this.raise = 1;
       yield 0.35;
       this.raise = -1;
-      const gap = rand(0, TAU);
       const n = 46;
       for (let j = 0; j < n; j++) {
         const a = (j / n) * TAU;
-        if (Math.abs(angleDiff(a, gap)) < 0.42) continue;
-        g.addBullet(this.x, this.y, a, 185, 12, '#ff6a1a', 10, { shape: 'fire' });
+        if (Math.abs(angleDiff(a, gap)) < 0.4) continue;
+        g.addBullet(this.x, this.y, a, 205, 12, '#ff6a1a', 10, { shape: 'fire' });
       }
+      gap += Math.PI * rand(0.6, 1.0) * (Math.random() < 0.5 ? 1 : -1);
       g.fx.ring(this.x, this.y, 20, 140, '#ffb070', 0.4, 10);
       g.shake(7, 0.2);
       audio.play('slam');
@@ -368,7 +441,7 @@ class Vulkar extends Boss {
     yield 0.65 * this.k;
     let emit = 0;
     yield* this.during(1.9, (dt) => {
-      this.face += clamp(angleDiff(this.face, this.angP()), -0.9 * dt, 0.9 * dt);
+      this.face += clamp(angleDiff(this.face, this.angP()), -1.3 * dt, 1.3 * dt);
       emit -= dt;
       if (emit <= 0) {
         emit = 0.045;
@@ -383,7 +456,8 @@ class Vulkar extends Boss {
   private *quake(): Gen {
     const g = this.g;
     const sets = this.phase === 2 ? 3 : 2;
-    const base = rand(0, TAU);
+    // the first set of fissures runs right through the player
+    const base = this.angP();
     for (let s = 0; s < sets; s++) {
       this.raise = 1;
       for (let i = 0; i < 6; i++) {
@@ -407,14 +481,16 @@ class Nerea extends Boss {
   name = 'Nérëa';
   title = 'Reine des Abysses';
   feminine = true;
+  protected shotColor = '#5affd8';
+  protected shotShape: BulletOpts['shape'] = 'bubble';
   constructor(x: number, y: number, s: number) { super(x, y, 2, Math.round(9600 * s), 40, 115); }
 
   protected patterns(): PatternDef[] {
     return [
-      { id: 'tide', w: 3, run: () => this.tide() },
-      { id: 'whirl', w: 2, run: () => this.whirlpool() },
-      { id: 'tentacles', w: 2, run: () => this.tentacles() },
-      { id: 'bubbles', w: 2, run: () => this.bubbles() },
+      { id: 'tide', w: 3, range: 'far', run: () => this.tide() },
+      { id: 'whirl', w: 2, range: 'far', run: () => this.whirlpool() },
+      { id: 'tentacles', w: 2, range: 'far', run: () => this.tentacles() },
+      { id: 'bubbles', w: 2, range: 'far', run: () => this.bubbles() },
       { id: 'dive', w: 2, run: () => this.dive() },
       { id: 'summon', w: 1, p2: true, run: () => this.summonPattern() },
     ];
@@ -424,14 +500,17 @@ class Nerea extends Boss {
   private *tide(): Gen {
     const g = this.g;
     const room = g.room!;
-    const waves = this.phase === 2 ? 2 : 1;
+    const waves = this.phase === 2 ? 3 : 2;
     let horiz = Math.random() < 0.5;
     for (let w = 0; w < waves; w++) {
       const fromStart = Math.random() < 0.5;
       const span = horiz ? room.h : room.w;
       const len = horiz ? room.w : room.h;
-      const gapAt = rand(span * 0.2, span * 0.8);
-      const gap = 150;
+      // the gap is never in front of the player: they have to run for it
+      const pc = horiz ? g.player.y : g.player.x;
+      let gapAt = rand(span * 0.15, span * 0.85);
+      for (let k = 0; k < 8 && Math.abs(gapAt - pc) < 220; k++) gapAt = rand(span * 0.15, span * 0.85);
+      const gap = 130;
       // telegraph the edge the tide comes from
       const ex = horiz ? (fromStart ? 30 : room.w - 30) : 0;
       const ey = horiz ? 0 : (fromStart ? 30 : room.h - 30);
@@ -449,7 +528,7 @@ class Nerea extends Boss {
       }
       this.raise = 0;
       horiz = !horiz;
-      yield 1.1 * this.k;
+      yield 0.95 * this.k;
     }
     yield 0.5;
   }
@@ -496,20 +575,21 @@ class Nerea extends Boss {
   private *tentacles(): Gen {
     const g = this.g;
     const room = g.room!;
-    const n = this.phase === 2 ? 7 : 5;
+    const n = this.phase === 2 ? 8 : 6;
     this.raise = 1;
     for (let i = 0; i < n; i++) {
-      const p = g.player;
+      // aim at where the player will be when it lands (every other one), or where they stand
+      const q = this.predict(i % 2 ? 0.6 * this.k : 0.15);
       const a = rand(0, TAU);
-      // start outside the player's spot so the line passes through it
-      const sx = clamp(p.x - Math.cos(a) * 420, 10, room.w - 10);
-      const sy = clamp(p.y - Math.sin(a) * 420, 10, room.h - 10);
-      const ang = angleTo(sx, sy, p.x + p.vx * 0.25, p.y + p.vy * 0.25);
+      // start outside the target spot so the line passes through it
+      const sx = clamp(q.x - Math.cos(a) * 420, 10, room.w - 10);
+      const sy = clamp(q.y - Math.sin(a) * 420, 10, room.h - 10);
+      const ang = angleTo(sx, sy, q.x, q.y);
       g.zone('line', sx, sy, 860, {
         ang, w: 26, delay: 0.85 * this.k, dmg: 14, color: '80,255,200', by: 'un tentacule de Nérëa',
         onBoom: () => { audio.play('splash', 0.5); g.shake(3, 0.1); },
       });
-      yield 0.3 * this.k;
+      yield 0.26 * this.k;
     }
     this.raise = 0;
     yield 0.9;
@@ -521,10 +601,10 @@ class Nerea extends Boss {
     const n = this.phase === 2 ? 5 : 3;
     this.raise = 1;
     yield 0.4;
-    const base = this.angP();
+    const base = this.lead(this.x, this.y - 50, 190, 0.6);
     for (let i = 0; i < n; i++) {
       const a = base + (i - (n - 1) / 2) * 0.42;
-      g.addBullet(this.x, this.y - 50, a, 165, 14, '#5affd8', 18, {
+      g.addBullet(this.x, this.y - 50, a, 190, 14, '#5affd8', 18, {
         life: rand(1.3, 1.9), shape: 'bubble', hard: true,
         burst: { n: 10, speed: 190, dmg: 9, color: '#9affe8', r: 7 },
       });
@@ -548,7 +628,7 @@ class Nerea extends Boss {
       const z = g.zone('circle', p.x, p.y, 120, { delay: T, dmg: 18, color: '80,255,210', by: this.name });
       // the shadow follows the player for a moment, then locks in
       yield* this.during(T, (_dt, e) => {
-        if (e < T * 0.55) { z.x += (p.x - z.x) * 0.08; z.y += (p.y - z.y) * 0.08; }
+        if (e < T * 0.65) { z.x += (p.x - z.x) * 0.11; z.y += (p.y - z.y) * 0.11; }
         this.x = z.x;
         this.y = z.y;
         if (Math.random() < 0.4) g.fx.particle({ x: z.x + rand(-60, 60), y: z.y + rand(-30, 30), vy: -50, color: '#bfffee', size: 2, life: 0.5, kind: 'ember' });
@@ -572,15 +652,17 @@ class Nerea extends Boss {
 class Hrimgar extends Boss {
   name = 'Hrimgar';
   title = 'Roi de l’Hiver Éternel';
+  protected shotColor = '#cfeeff';
+  protected shotShape: BulletOpts['shape'] = 'shard';
   constructor(x: number, y: number, s: number) { super(x, y, 3, Math.round(10900 * s), 46, 100); }
 
   protected patterns(): PatternDef[] {
     return [
-      { id: 'icicles', w: 3, run: () => this.icicles() },
-      { id: 'breath', w: 2, run: () => this.breath() },
-      { id: 'prison', w: 2, run: () => this.prison() },
+      { id: 'icicles', w: 3, range: 'far', run: () => this.icicles() },
+      { id: 'breath', w: 2, range: 'near', run: () => this.breath() },
+      { id: 'prison', w: 2, range: 'far', run: () => this.prison() },
       { id: 'spikes', w: 2, run: () => this.spikes() },
-      { id: 'avalanche', w: 2, p2: true, run: () => this.avalanche() },
+      { id: 'avalanche', w: 2, p2: true, range: 'far', run: () => this.avalanche() },
       { id: 'summon', w: 1, p2: true, run: () => this.summonPattern() },
     ];
   }
@@ -590,14 +672,15 @@ class Hrimgar extends Boss {
     const room = g.room!;
     this.raise = 1;
     audio.play('freeze');
-    const n = this.phase === 2 ? 15 : 10;
+    const n = this.phase === 2 ? 15 : 11;
     for (let i = 0; i < n; i++) {
-      const p = g.player;
-      const off = i === 0 ? 0 : rand(40, 260);
+      const d = rand(0.85, 1.15);
+      // every third stalactite drops where the player will be
+      const c = i % 3 === 0 ? this.predict(d * 0.8) : g.player;
+      const off = i % 3 === 0 ? 0 : rand(40, 240);
       const a = rand(0, TAU);
-      const tx = clamp(p.x + Math.cos(a) * off, 40, room.w - 40);
-      const ty = clamp(p.y + Math.sin(a) * off, 40, room.h - 40);
-      const d = rand(0.9, 1.2);
+      const tx = clamp(c.x + Math.cos(a) * off, 40, room.w - 40);
+      const ty = clamp(c.y + Math.sin(a) * off, 40, room.h - 40);
       g.lob(tx, ty - 700, tx, ty, d, '#dff4ff', 0, 12);
       g.zone('circle', tx, ty, 62, {
         delay: d, dmg: 13, color: '170,220,255', by: 'une stalactite',
@@ -636,13 +719,12 @@ class Hrimgar extends Boss {
   /** Walls of ice close around the player, then the inside shatters. */
   private *prison(): Gen {
     const g = this.g;
-    const p = g.player;
-    const cx = p.x;
-    const cy = p.y;
+    const T = 1.0 * this.k;
+    // closes around where the player is heading, not where they stood
+    const { x: cx, y: cy } = this.predict(0.35);
     const h = 125;
     this.raise = 1;
     audio.play('freeze');
-    const T = 1.0 * this.k;
     const sides: [number, number, number][] = [[cx - h, cy - h, 0], [cx + h, cy - h, Math.PI / 2], [cx + h, cy + h, Math.PI], [cx - h, cy + h, -Math.PI / 2]];
     for (const [sx, sy, a] of sides) g.zone('line', sx, sy, h * 2, { ang: a, w: 18, delay: T, dmg: 14, color: '170,220,255', by: 'un mur de glace' });
     g.zone('circle', cx, cy, h * 0.95, {
@@ -697,7 +779,8 @@ class Hrimgar extends Boss {
     const n = 6;
     const lanes = Array.from({ length: n }, (_, i) => (i + 0.5) / n).sort(() => Math.random() - 0.5);
     for (let i = 0; i < n; i++) {
-      const x = 60 + lanes[i] * (room.w - 120);
+      // every other snowball rolls down the player's lane
+      const x = i % 2 ? clamp(this.predict(0.4).x, 60, room.w - 60) : 60 + lanes[i] * (room.w - 120);
       g.zone('line', x, 20, room.h - 40, { ang: Math.PI / 2, w: 26, delay: 0.55, dmg: 0, color: '200,235,255' });
       yield 0.25;
       const life = (room.h - 40) / 260;
@@ -717,15 +800,17 @@ class Hrimgar extends Boss {
 class Aethon extends Boss {
   name = 'Aethon';
   title = 'le Souverain Déchu';
+  protected shotColor = '#ffe9a0';
+  protected shotShape: BulletOpts['shape'] = 'blade';
   constructor(x: number, y: number, s: number) { super(x, y, 4, Math.round(12650 * s), 42, 125); }
 
   protected patterns(): PatternDef[] {
     return [
-      { id: 'blades', w: 3, run: () => this.blades() },
+      { id: 'blades', w: 3, range: 'far', run: () => this.blades() },
       { id: 'beams', w: 2, run: () => this.beams() },
       { id: 'judgment', w: 2, run: () => this.judgment() },
-      { id: 'dash', w: 2, run: () => this.dashSlash() },
-      { id: 'halo', w: 2, run: () => this.halo() },
+      { id: 'dash', w: 2, range: 'far', run: () => this.dashSlash() },
+      { id: 'halo', w: 2, range: 'near', run: () => this.halo() },
       { id: 'summon', w: 1, p2: true, run: () => this.summonPattern() },
     ];
   }
@@ -743,7 +828,8 @@ class Aethon extends Boss {
       const bx = p.x + Math.cos(a) * R;
       const by = p.y + Math.sin(a) * R;
       if (!g.room!.isFree(bx, by, 6)) continue;
-      g.addBullet(bx, by, 0, 0, 12, '#ffe9a0', 9, { delay: 0.9 * this.k + i * 0.06, launch: 650, shape: 'blade', life: 4 });
+      // half the blades aim ahead of the player: running in a straight line no longer dodges them all
+      g.addBullet(bx, by, 0, 0, 12, '#ffe9a0', 9, { delay: 0.9 * this.k + i * 0.06, launch: 680, lead: i % 2 ? 0.85 : 0, shape: 'blade', life: 4 });
       g.fx.burst(bx, by, 5, '#fff2c0', 120, 2, 0.4);
     }
     yield 0.4;
@@ -800,10 +886,17 @@ class Aethon extends Boss {
     const g = this.g;
     const n = this.phase === 2 ? 4 : 3;
     for (let i = 0; i < n; i++) {
+      // tracks the player during most of the wind-up, then locks onto where they are heading
+      const T = 0.5 * this.k;
       this.face = this.angP();
       this.raise = 1;
-      g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: 640, ang: this.face, w: this.r, t: 0, max: 0.5 * this.k, color: '255,220,120', follow: this });
-      yield 0.5 * this.k;
+      // the telegraph follows this.face
+      g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: 640, ang: this.face, w: this.r, t: 0, max: T, color: '255,220,120', follow: this });
+      yield* this.during(T, (_dt, e) => {
+        if (e > T * 0.7) return;
+        const q = this.predict(0.25);
+        this.face = angleTo(this.x, this.y, q.x, q.y);
+      });
       this.raise = -1;
       const dx = Math.cos(this.face);
       const dy = Math.sin(this.face);

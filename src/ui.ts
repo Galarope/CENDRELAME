@@ -604,7 +604,7 @@ export class UI {
         const rank = i < 0 || b.slot === 'passive' ? 0 : cfg.boons.filter((id) => BOONS.find((x) => x.id === id)?.slot === b.slot).indexOf(b.id) + 1;
         const v = Math.round(boonValue(b, cfg.level, cfg.rarity) * (rank === 2 ? SECOND_EFF : 1));
         return `<button class="tchip boon ${i >= 0 ? 'on' : ''}" data-nav data-boon="${b.id}" style="--c:${g.color};--d:${g.dark}" title="${esc(strip(b.desc(v)))}">
-          ${rank ? `<span class="rank">${rank === 1 ? '1' : '2 · 60 %'}</span>` : ''}${b.name}</button>`;
+          ${rank ? `<span class="rank">${rank === 1 ? '1' : `2 · ${Math.round(SECOND_EFF * 100)} %`}</span>` : ''}${b.name}</button>`;
       };
       const forge = FORGE.filter((f) => f.weapon === cfg.weapon);
       this.show(`

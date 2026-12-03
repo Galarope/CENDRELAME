@@ -70,7 +70,7 @@ export interface Offer {
 /** Max boons per active slot (Attaque / Attaque puissante / Sort / Ruée). */
 export const SLOT_MAX = 2;
 /** The second boon of a slot works at this fraction of its value (the first one stays at 100%). */
-export const SECOND_EFF = 0.6;
+export const SECOND_EFF = 0.5;
 
 const hasElem = (el: Element) => (owned: OwnedBoon[]) => owned.some((o) => o.def.god === el && o.def.slot !== 'passive');
 

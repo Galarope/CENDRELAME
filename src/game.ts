@@ -14,6 +14,17 @@ import { FACE, Room, WALL, drawRewardIcon, rewardColor, rewardName } from './roo
 import type { Bullet, BulletOpts, Hitbox, Interactable, Lob, Pickup, PlayerProj, Pool, Reward, Telegraph } from './types';
 import { UI, type ChoiceOption, type TrainingConfig } from './ui';
 
+// ---- balance knobs
+/** Every gold / ash gain is scaled by this. */
+const RESOURCE_MULT = 0.8;
+/** Chance of a health potion dropping from kills and urns, relative to the base rates. */
+const HEAL_DROP_MULT = 0.8;
+/** Enemies of ordinary rooms (not boss summons): extra HP and damage. */
+const MOB_HP_MULT = 1.1;
+const MOB_DMG_MULT = 1.08;
+/** Fountain of the antechamber, before each boss: share of max HP restored. */
+const FOUNTAIN_HEAL = 0.35;
+
 const TRAIN_KEY = 'cendrelame.training';
 function loadTraining(): TrainingConfig {
   const def: TrainingConfig = { weapon: 'sword', boss: 0, boons: [], rarity: 0, level: 1, forge: [], altar: true, phase2: false };
@@ -512,21 +523,45 @@ export class Game {
   private roomClear() {
     this.cleared = true;
     const room = this.room!;
-    for (const d of room.doors) d.open = true;
     audio.play('clear');
-    audio.play('door', 0.7);
     this.bullets = [];
     this.telegraphs = [];
     for (const pl of this.pools) pl.life = Math.min(pl.life, 0.4);
     if (this.roomReward) {
-      let x = room.w / 2;
-      let y = room.h / 2;
-      if (!room.isFree(x, y, 30)) { x = this.player.x; y = this.player.y - 60; }
+      // the doors stay sealed until the reward is picked up
+      const { x, y } = this.freeSpot(room.w / 2, room.h / 2, 30);
       this.pickups.push({ kind: 'reward', x, y, vx: 0, vy: 0, value: 0, t: 0, reward: this.roomReward, dead: false });
       this.fx.ring(x, y, 10, 90, rewardColor(this.roomReward), 0.6, 6);
-    }
+    } else this.openDoors();
     this.fx.text(this.player.x, this.player.y - 70, 'Salle purifiée', '#e8d8b8', 22, 1.4);
     saveMeta(this.meta);
+  }
+
+  private openDoors() {
+    const room = this.room!;
+    if (room.doors.every((d) => d.open)) return;
+    for (const d of room.doors) d.open = true;
+    audio.play('door', 0.7);
+  }
+
+  /** True while the room is cleared but its reward still lies on the floor. */
+  private rewardPending() {
+    return this.pickups.some((k) => k.kind === 'reward' && !k.dead);
+  }
+
+  /** Nearest walkable spot around (x, y), spiralling outward. */
+  private freeSpot(x: number, y: number, r: number) {
+    const room = this.room!;
+    if (room.isFree(x, y, r)) return { x, y };
+    for (let d = 40; d < 600; d += 40) {
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * TAU;
+        const tx = clamp(x + Math.cos(a) * d, 80, room.w - 80);
+        const ty = clamp(y + Math.sin(a) * d, 110, room.h - 110);
+        if (room.isFree(tx, ty, r)) return { x: tx, y: ty };
+      }
+    }
+    return { x: this.player.x, y: this.player.y };
   }
 
   private bossDefeated(b: Boss) {
@@ -567,18 +602,25 @@ export class Game {
   // =====================================================================
   private greed() { return 1 + metaLvl(this.meta, 'greed') * 0.25; }
 
+  /** Scales a resource gain by RESOURCE_MULT; random rounding keeps a single coin worth 0.8 on average. */
+  private scaleGain(n: number) {
+    return Math.floor(n * RESOURCE_MULT + Math.random());
+  }
+
   addGold(n: number) {
     if (this.training) return 0;
-    const v = Math.round(n * this.greed());
+    const v = this.scaleGain(n * this.greed());
     this.player.gold += v;
     return v;
   }
 
   addAsh(n: number, x?: number, y?: number) {
     if (this.training) return;
-    this.meta.ash += n;
-    this.run.ash += n;
-    if (x !== undefined && y !== undefined) this.fx.text(x, y, `+${n} ✦`, '#ff9a6a', 20, 1.2);
+    const v = this.scaleGain(n);
+    if (v <= 0) return;
+    this.meta.ash += v;
+    this.run.ash += v;
+    if (x !== undefined && y !== undefined) this.fx.text(x, y, `+${v} ✦`, '#ff9a6a', 20, 1.2);
   }
 
   private claimReward(r: Reward) {
@@ -736,7 +778,7 @@ export class Game {
     const m = this.dmgMult;
     this.bullets.push({
       x, y, vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed, r, dmg: dmg * m, life: o.life ?? 6, color, dead: false,
-      turn: o.turn, delay: o.delay, launch: o.launch, ang, shape: o.shape, age: 0,
+      turn: o.turn, delay: o.delay, launch: o.launch, lead: o.lead, ang, shape: o.shape, age: 0,
       // half of all enemy bullets are reinforced and shrug off melee swings
       hard: o.hard ?? (this.bulletSerial++ % 2 === 1),
       burst: o.burst ? { ...o.burst, dmg: o.burst.dmg * m } : undefined,
@@ -828,9 +870,10 @@ export class Game {
     return e;
   }
 
-  /** Room enemies: +10% base HP, then a gentle per-room growth. */
+  /** Room enemies: +10% base HP, then a gentle per-room growth; outside boss fights, MOB_HP_MULT on top. */
   private mobHpScale() {
-    return 1.1 * (1 + Math.max(0, this.run.depth - 1) * 0.04);
+    const roomMul = this.room?.kind === 'boss' ? 1 : MOB_HP_MULT;
+    return 1.1 * roomMul * (1 + Math.max(0, this.run.depth - 1) * 0.04);
   }
 
   /**
@@ -887,7 +930,7 @@ export class Game {
       if (!this.targetable(e) || dist(x, y, e.x, e.y) > R + e.r) continue;
       const a = angleTo(x, y, e.x, e.y);
       if (el === 'lightning') this.fx.bolt(x, y - 10, e.x, e.y - 10, col, 3, 0.2);
-      if (el !== 'shadow') this.damageEnemy(e, value, { slot: null, knock: el === 'wind' ? 650 : 80, kx: Math.cos(a), ky: Math.sin(a) });
+      if (el !== 'shadow') this.damageEnemy(e, value, { slot: null, elem: el, knock: el === 'wind' ? 650 : 80, kx: Math.cos(a), ky: Math.sin(a) });
       if (!e.alive) continue;
       if (el === 'fire') this.applyElement(e, 'fire', value * 0.5, Math.cos(a), Math.sin(a));
       else if (el === 'ice') this.applyElement(e, 'ice', 0, 0, 0);
@@ -944,12 +987,14 @@ export class Game {
   // =====================================================================
   // Damage
   // =====================================================================
-  damageEnemy(e: Enemy, base: number, o: { slot: Slot | null; raw?: boolean; knock?: number; kx?: number; ky?: number; color?: string; small?: boolean; noFlash?: boolean; heavy?: boolean; noProc?: boolean; fromX?: number; fromY?: number }) {
+  damageEnemy(e: Enemy, base: number, o: { slot: Slot | null; raw?: boolean; elem?: Element; knock?: number; kx?: number; ky?: number; color?: string; small?: boolean; noFlash?: boolean; heavy?: boolean; noProc?: boolean; fromX?: number; fromY?: number }) {
     if (!this.targetable(e)) return;
     const s = this.player.stats;
     let dmg = base;
     let crit = false;
     let blocked = false;
+    // elemental damage (boon procs) is reduced by the target's resistance
+    if (o.elem) dmg *= 1 - e.resistTo(o.elem);
     if (!o.raw) {
       const bf = e.blockFactor(o.fromX ?? this.player.x, o.fromY ?? this.player.y);
       if (bf < 1) { dmg *= bf; blocked = true; }
@@ -957,7 +1002,15 @@ export class Game {
       if (o.slot === 'attack') dmg *= s.atkMult;
       else if (o.slot === 'special') dmg *= s.spcMult;
       else if (o.slot === 'cast') dmg *= s.castMult;
-      if (e.burnT > 0 && s.ferveur > 0) dmg *= 1 + s.ferveur;
+      if (e.burnT > 0 && s.ferveur > 0) dmg *= 1 + s.ferveur * (1 - e.resistTo('fire'));
+      // the % bonus of Glacies / Zéphyra slot boons is elemental too: shrink it by the resistance
+      if (o.slot && o.slot !== 'dash' && o.slot !== 'passive') {
+        for (const se of this.player.slotElements(o.slot)) {
+          if (se.el !== 'ice' && se.el !== 'wind') continue;
+          const res = e.resistTo(se.el);
+          if (res > 0) dmg *= (1 + (se.value / 100) * (1 - res)) / (1 + se.value / 100);
+        }
+      }
       if (Math.random() < s.crit) { dmg *= 2.5; crit = true; }
     }
     dmg = Math.max(1, Math.round(dmg));
@@ -1032,7 +1085,7 @@ export class Game {
     this.fx.ring(e.x, e.y, 10, R, '#9fe9ff', 0.35, 6);
     this.fx.text(e.x, e.y - e.r * 2 - 24, 'Éclat !', '#9fe9ff', 18, 0.9);
     audio.play('shatter');
-    for (const o of this.enemies) if (this.targetable(o) && dist(e.x, e.y, o.x, o.y) < R + o.r) this.damageEnemy(o, dmg, { slot: null, raw: true, color: '#9fe9ff' });
+    for (const o of this.enemies) if (this.targetable(o) && dist(e.x, e.y, o.x, o.y) < R + o.r) this.damageEnemy(o, dmg, { slot: null, raw: true, elem: 'ice', color: '#9fe9ff' });
   }
 
   private chainLightning(first: Enemy, dmg: number) {
@@ -1048,7 +1101,7 @@ export class Game {
       const target: Enemy = cur;
       px = target.x;
       py = target.y - target.r * 0.6;
-      this.damageEnemy(target, dmg, { slot: null, raw: true, color: '#ffe14a', small: false, noFlash: false });
+      this.damageEnemy(target, dmg, { slot: null, raw: true, elem: 'lightning', color: '#ffe14a', small: false, noFlash: false });
       cur = this.nearestEnemy(px, py, 280, hit);
     }
   }
@@ -1060,7 +1113,7 @@ export class Game {
     this.fx.ring(e.x, e.y - e.r, 5, 80, '#c07bff', 0.35, 6);
     this.fx.burst(e.x, e.y - e.r, 20, '#b56cff', 300, 3, 0.5);
     audio.play('doom', 0.8);
-    this.damageEnemy(e, dmg, { slot: null, raw: true, color: '#d0a0ff' });
+    this.damageEnemy(e, dmg, { slot: null, raw: true, elem: 'shadow', color: '#d0a0ff' });
   }
 
   private killEnemy(e: Enemy) {
@@ -1081,7 +1134,7 @@ export class Game {
       const a = rand(0, TAU);
       this.pickups.push({ kind: 'gold', x: e.x, y: e.y, vx: Math.cos(a) * rand(80, 220), vy: Math.sin(a) * rand(80, 220), value: randInt(1, 3), t: 0, dead: false });
     }
-    if (chance(e.minion ? 0.015 : 0.045)) this.pickups.push({ kind: 'heal', x: e.x, y: e.y, vx: 0, vy: 0, value: 10, t: 0, dead: false });
+    if (chance((e.minion ? 0.015 : 0.045) * HEAL_DROP_MULT)) this.pickups.push({ kind: 'heal', x: e.x, y: e.y, vx: 0, vy: 0, value: 10, t: 0, dead: false });
     e.onDeath(this);
     if (e instanceof Boss) this.bossDefeated(e);
   }
@@ -1276,7 +1329,7 @@ export class Game {
     // enemies
     for (const e of this.enemies) {
       if (!e.alive) continue;
-      this.dmgMult = e.isBoss ? 1.75 : 1;
+      this.dmgMult = e.isBoss ? 1.75 : room.kind === 'boss' ? 1 : MOB_DMG_MULT;
       e.update(dt, this);
       if (e.alive && e.spawnT <= 0 && !(e instanceof Boss && e.airborne > 0)) this.collideEnemy(e);
       this.dmgMult = 1;
@@ -1298,15 +1351,14 @@ export class Game {
     // doors
     if (this.cleared && this.fadeDir === 0 && this.victoryT <= 0) {
       for (const d of room.doors) {
-        if (d.open && Math.abs(p.x - d.x) < 52 && p.y < p.r + 16) {
+        if (Math.abs(p.x - d.x) >= 52) continue;
+        if (d.open && p.y < p.r + 16) {
           this.pendingReward = d.reward;
           this.fadeDir = 1;
           audio.play('door');
-          if (this.pickups.some((k) => k.kind === 'reward' && !k.dead)) {
-            // auto-claim forgotten reward? No: reward is lost, as in the genre. Inform the player.
-          }
           break;
         }
+        if (!d.open && p.y < 140 && this.rewardPending()) this.prompt = 'Récupérez la récompense de la salle pour ouvrir les portes';
       }
     }
 
@@ -1381,7 +1433,7 @@ export class Game {
         this.fx.burst(e.x - nx * e.r, e.y - ny * e.r, 16, '#8dffb0', 300, 3, 0.4);
         this.fx.text(e.x, e.y - e.r * 2 - 20, 'Impact !', '#8dffb0', 16, 0.8);
         audio.play('slam', 0.5);
-        this.damageEnemy(e, 40, { slot: null, raw: true, color: '#8dffb0' });
+        this.damageEnemy(e, 40, { slot: null, raw: true, elem: 'wind', color: '#8dffb0' });
       }
       // cancel the velocity component going into the wall
       const dot = e.kvx * nx + e.kvy * ny;
@@ -1481,7 +1533,7 @@ export class Game {
         const a = rand(0, TAU);
         this.pickups.push({ kind: 'gold', x: u.x, y: u.y, vx: Math.cos(a) * 150, vy: Math.sin(a) * 150, value: 1, t: 0, dead: false });
       }
-    } else if (chance(0.06)) this.pickups.push({ kind: 'heal', x: u.x, y: u.y, vx: 0, vy: 0, value: 10, t: 0, dead: false });
+    } else if (chance(0.06 * HEAL_DROP_MULT)) this.pickups.push({ kind: 'heal', x: u.x, y: u.y, vx: 0, vy: 0, value: 10, t: 0, dead: false });
   }
 
   private updateProjectiles(dt: number) {
@@ -1578,9 +1630,16 @@ export class Game {
       if (b.delay !== undefined && b.delay > 0) {
         // hovering blade: aim at the player, then launch
         b.delay -= dt;
-        b.ang = angleTo(b.x, b.y, p.x, p.y - 8);
+        const sp = b.launch ?? 500;
+        let tx = p.x;
+        let ty = p.y - 8;
+        if (b.lead && p.dashing <= 0) {
+          const t = (dist(b.x, b.y, tx, ty) / sp) * b.lead;
+          tx += clamp(p.vx, -360, 360) * t;
+          ty += clamp(p.vy, -360, 360) * t;
+        }
+        b.ang = angleTo(b.x, b.y, tx, ty);
         if (b.delay <= 0) {
-          const sp = b.launch ?? 500;
           b.vx = Math.cos(b.ang) * sp;
           b.vy = Math.sin(b.ang) * sp;
           this.fx.burst(b.x, b.y, 5, b.color, 160, 2, 0.2);
@@ -1730,6 +1789,7 @@ export class Game {
       if (k.kind === 'reward') {
         if (d < 46 && this.state === 'play') {
           k.dead = true;
+          this.openDoors();
           this.claimReward(k.reward!);
         }
         continue;
@@ -1748,7 +1808,7 @@ export class Game {
       }
       if (d < p.r + 14 && k.t > 0.25) {
         k.dead = true;
-        if (k.kind === 'gold') { const v = this.addGold(k.value); audio.play('coin', 0.6); this.fx.text(p.x, p.y - 40, `+${v} ¤`, '#ffcf3a', 14, 0.6); }
+        if (k.kind === 'gold') { const v = this.addGold(k.value); audio.play('coin', 0.6); if (v > 0) this.fx.text(p.x, p.y - 40, `+${v} ¤`, '#ffcf3a', 14, 0.6); }
         else if (k.kind === 'heal') { p.heal(k.value, this); audio.play('heal', 0.6); }
         else if (k.kind === 'crystal') { p.castAmmo = Math.min(p.stats.castMax, p.castAmmo + 1); audio.play('select'); }
       }
@@ -1763,10 +1823,10 @@ export class Game {
       if (dist(p.x, p.y, it.x, it.y) > it.r + 60) continue;
       if (it.kind === 'fountain') {
         if (it.used) { this.prompt = 'La fontaine est tarie.'; continue; }
-        this.prompt = '[F] Boire à la Fontaine de Léthé (+40% PV)';
+        this.prompt = `[F] Boire à la Fontaine de Léthé (+${Math.round(FOUNTAIN_HEAL * 100)}% PV)`;
         if (this.input.pressed('interact')) {
           it.used = true;
-          p.heal(p.maxHp * 0.4, this);
+          p.heal(p.maxHp * FOUNTAIN_HEAL, this);
           audio.play('heal');
           this.fx.burst(it.x, it.y - 20, 30, '#7ad7ff', 250, 3, 0.8);
         }

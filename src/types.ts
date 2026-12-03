@@ -72,6 +72,8 @@ export interface Bullet {
   /** hovers in place for this long, aiming at the player, then launches */
   delay?: number;
   launch?: number;
+  /** on launch, aims ahead of the moving player (0 = at the player, 1 = full interception) */
+  lead?: number;
   ang?: number;
   shape?: 'orb' | 'blade' | 'skull' | 'fire' | 'bubble' | 'shard';
   /** time since launch (deflection grace period) */
@@ -97,6 +99,7 @@ export interface BulletOpts {
   turn?: number;
   delay?: number;
   launch?: number;
+  lead?: number;
   shape?: Bullet['shape'];
   burst?: BulletBurst;
   /** force the reinforced flag (otherwise every other bullet is reinforced) */
