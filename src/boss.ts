@@ -1,4 +1,5 @@
 import { audio } from './audio';
+import { BOSS, BOSS_ATK } from './balance';
 import { BIOMES } from './data';
 import type { Element } from './boons';
 import { Enemy } from './enemies';
@@ -15,16 +16,20 @@ type Gen = Generator<number, void, number>;
 interface PatternDef { id: string; w: number; p2?: boolean; range?: 'near' | 'far'; run: () => Gen }
 
 /** Every boss shrugs off this share of elemental damage (boon procs and bonuses). */
-const BOSS_ELEM_RESIST = 0.1;
+const BOSS_ELEM_RESIST = BOSS.elemResist;
 /** Beyond this distance the player counts as kiting. */
 const FAR = 360;
 const NEAR = 210;
+/** Attack damage of each guardian (balance.ts). */
+const [A, V, N, H, Ae] = BOSS_ATK;
 
 export abstract class Boss extends Enemy {
   kind = 'boss' as const;
   abstract title: string;
   biome: number;
   phase = 1;
+  /** phase 2 starts under this share of HP (Gardiens Implacables raises it) */
+  phase2At: number = BOSS.phase2;
   airborne = 0;
   airH = 0;
   invulnerable = 0;
@@ -49,7 +54,7 @@ export abstract class Boss extends Enemy {
     this.biome = biome;
     this.isBoss = true;
     this.heavy = 0.92;
-    this.ash = 20 + biome * 15;
+    this.ash = BOSS.ash + biome * BOSS.ashPerBiome;
     this.gold = 0;
     this.state = 'idle';
     this.spawnT = this.spawnDur = 1.2;
@@ -59,7 +64,7 @@ export abstract class Boss extends Enemy {
   get visAlpha() { return 1 - this.hidden; }
   get lift() { return this.airH; }
   /** Timing multiplier: phase 2 is faster. */
-  protected get k() { return (this.phase === 2 ? 0.78 : 1) * 0.84; }
+  protected get k() { return (this.phase === 2 ? BOSS.phase2Speed : 1) * 0.84; }
   protected abstract patterns(): PatternDef[];
 
   resistTo(el: Element) { return this.resist[el]; }
@@ -144,7 +149,7 @@ export abstract class Boss extends Enemy {
   think(dt: number, g: Game) {
     this.g = g;
     this.invulnerable = Math.max(0, this.invulnerable - dt);
-    if (this.phase === 1 && this.hp < this.maxHp * 0.5) {
+    if (this.phase === 1 && this.hp < this.maxHp * this.phase2At) {
       this.phase = 2;
       this.airborne = 0;
       this.airH = 0;
@@ -212,7 +217,7 @@ class Morthra extends Boss {
   feminine = true;
   protected shotColor = '#c58cff';
   protected shotShape: BulletOpts['shape'] = 'skull';
-  constructor(x: number, y: number, s: number) { super(x, y, 0, Math.round(5175 * s), 40, 120); }
+  constructor(x: number, y: number, s: number) { super(x, y, 0, Math.round(BOSS.hp[0] * s), 40, 120); }
 
   protected patterns(): PatternDef[] {
     return [
@@ -236,7 +241,7 @@ class Morthra extends Boss {
       this.face = this.angP();
       const d = 0.65 * this.k;
       this.raise = 1;
-      g.zone('cone', this.x, this.y, 250, { ang: this.face, w: 1.2, delay: d, dmg: 14, color: '190,90,255', follow: this, by: this.name, onBoom: () => { audio.play('swingHeavy'); g.shake(6, 0.15); } });
+      g.zone('cone', this.x, this.y, 250, { ang: this.face, w: 1.2, delay: d, dmg: A.reap.dmg, color: '190,90,255', follow: this, by: this.name, onBoom: () => { audio.play('swingHeavy'); g.shake(6, 0.15); } });
       yield d;
       this.raise = -1;
       yield 0.35 * this.k;
@@ -261,7 +266,7 @@ class Morthra extends Boss {
       this.face = this.angP();
       this.raise = 1;
       const d = 0.55 * this.k;
-      g.zone('cone', this.x, this.y, 215, { ang: this.face, w: 1.0, delay: d, dmg: 12, color: '190,90,255', follow: this, by: this.name, onBoom: () => audio.play('swingHeavy') });
+      g.zone('cone', this.x, this.y, 215, { ang: this.face, w: 1.0, delay: d, dmg: A.blinkSlash.dmg, color: '190,90,255', follow: this, by: this.name, onBoom: () => audio.play('swingHeavy') });
       yield* this.during(0.22, (dt) => { this.hidden = Math.max(0, this.hidden - dt / 0.22); });
       this.hidden = 0;
       yield Math.max(0.05, d - 0.22);
@@ -282,7 +287,7 @@ class Morthra extends Boss {
       const spread = v === 0 ? 0.36 : 0.22;
       for (let i = 0; i < n; i++) {
         const a = base + (i - (n - 1) / 2) * spread;
-        g.addBullet(this.x, this.y - 60, a, 190, 11, '#c58cff', 11, { turn: 2.1, life: 4.5, shape: 'skull' });
+        g.addBullet(this.x, this.y - 60, a, 190, A.souls.dmg, '#c58cff', 11, { turn: 2.1, life: 4.5, shape: 'skull' });
         audio.play('shoot');
         yield 0.08;
       }
@@ -303,7 +308,7 @@ class Morthra extends Boss {
         const a = (i / 8) * TAU;
         const x = this.x + Math.cos(a) * 200;
         const y = this.y + Math.sin(a) * 200;
-        g.zone('circle', x, y, 66, { delay: 0.9, dmg: 12, color: '215,200,255', by: this.name, onBoom: boom(x, y) });
+        g.zone('circle', x, y, 66, { delay: 0.9, dmg: A.graves.dmg, color: '215,200,255', by: this.name, onBoom: boom(x, y) });
       }
     }
     this.raise = 1;
@@ -311,7 +316,7 @@ class Morthra extends Boss {
     for (let i = 0; i < count; i++) {
       // alternate between the player's spot and where they are running to
       const { x, y } = this.predict(i % 2 ? 0.55 : 0.15);
-      g.zone('circle', x, y, 70, { delay: 0.7, dmg: 12, color: '215,200,255', by: this.name, onBoom: boom(x, y) });
+      g.zone('circle', x, y, 70, { delay: 0.7, dmg: A.graves.dmg, color: '215,200,255', by: this.name, onBoom: boom(x, y) });
       yield 0.26 * this.k;
     }
     this.raise = 0;
@@ -322,9 +327,9 @@ class Morthra extends Boss {
     const g = this.g;
     for (let b = 0; b < 3; b++) {
       const n = 20;
-      for (let i = 0; i < n; i++) g.addBullet(this.x, this.y - 40, (i / n) * TAU + b * 0.16, 210, 10, '#c070ff', 9);
+      for (let i = 0; i < n; i++) g.addBullet(this.x, this.y - 40, (i / n) * TAU + b * 0.16, 210, A.nova.dmg, '#c070ff', 9);
       // a homing skull between rings: standing still in a gap is not enough
-      g.addBullet(this.x, this.y - 60, this.lead(this.x, this.y - 60, 240, 0.8), 240, 11, '#c58cff', 11, { turn: 1.5, life: 3, shape: 'skull' });
+      g.addBullet(this.x, this.y - 60, this.lead(this.x, this.y - 60, 240, 0.8), 240, A.novaSkull.dmg, '#c58cff', 11, { turn: 1.5, life: 3, shape: 'skull' });
       g.fx.ring(this.x, this.y - 40, 20, 90, '#c070ff', 0.3, 6);
       audio.play('shoot');
       yield 0.45;
@@ -342,7 +347,7 @@ class Vulkar extends Boss {
   title = 'Colosse de Braise';
   protected shotColor = '#ff8030';
   protected shotShape: BulletOpts['shape'] = 'fire';
-  constructor(x: number, y: number, s: number) { super(x, y, 1, Math.round(8280 * s), 48, 95); }
+  constructor(x: number, y: number, s: number) { super(x, y, 1, Math.round(BOSS.hp[1] * s), 48, 95); }
 
   protected patterns(): PatternDef[] {
     return [
@@ -364,7 +369,7 @@ class Vulkar extends Boss {
       const { x: tx, y: ty } = this.predict(T * 0.45);
       const sx = this.x;
       const sy = this.y;
-      g.zone('circle', tx, ty, 160, { delay: T, dmg: 22, color: '255,60,20', by: this.name });
+      g.zone('circle', tx, ty, 160, { delay: T, dmg: V.leap.dmg, color: '255,60,20', by: this.name });
       audio.play('swingHeavy');
       this.raise = 1;
       yield* this.during(T, (_dt, e) => {
@@ -381,8 +386,8 @@ class Vulkar extends Boss {
       g.shake(14, 0.35);
       audio.play('slam');
       const nb = 14;
-      for (let j = 0; j < nb; j++) g.addBullet(this.x, this.y, (j / nb) * TAU, 250, 10, '#ff8030', 9, { shape: 'fire' });
-      g.addPool(this.x, this.y, 110, 3.5, 6, '#ff5a10');
+      for (let j = 0; j < nb; j++) g.addBullet(this.x, this.y, (j / nb) * TAU, 250, V.leapFire.dmg, '#ff8030', 9, { shape: 'fire' });
+      g.addPool(this.x, this.y, 110, 3.5, V.leapPool.dmg, '#ff5a10');
       yield 0.65 * this.k;
     }
   }
@@ -402,7 +407,7 @@ class Vulkar extends Boss {
       const tx = clamp(c.x + Math.cos(a) * off, 40, room.w - 40);
       const ty = clamp(c.y + Math.sin(a) * off, 40, room.h - 40);
       g.lob(tx + 200, ty - 760, tx, ty, d, '#ff7a2a', 0, 15);
-      g.zone('circle', tx, ty, 78, { delay: d, dmg: 14, color: '255,110,30', by: this.name, onBoom: () => g.addPool(tx, ty, 50, 2, 5, '#ff6a1a') });
+      g.zone('circle', tx, ty, 78, { delay: d, dmg: V.meteors.dmg, color: '255,110,30', by: this.name, onBoom: () => g.addPool(tx, ty, 50, 2, V.meteorPool.dmg, '#ff6a1a') });
       yield 0.13 * this.k;
     }
     this.raise = 0;
@@ -422,7 +427,7 @@ class Vulkar extends Boss {
       for (let j = 0; j < n; j++) {
         const a = (j / n) * TAU;
         if (Math.abs(angleDiff(a, gap)) < 0.4) continue;
-        g.addBullet(this.x, this.y, a, 205, 12, '#ff6a1a', 10, { shape: 'fire' });
+        g.addBullet(this.x, this.y, a, 205, V.wave.dmg, '#ff6a1a', 10, { shape: 'fire' });
       }
       gap += Math.PI * rand(0.6, 1.0) * (Math.random() < 0.5 ? 1 : -1);
       g.fx.ring(this.x, this.y, 20, 140, '#ffb070', 0.4, 10);
@@ -446,7 +451,7 @@ class Vulkar extends Boss {
       if (emit <= 0) {
         emit = 0.045;
         const a = this.face + rand(-0.17, 0.17);
-        g.addBullet(this.x + Math.cos(this.face) * 40, this.y - 20 + Math.sin(this.face) * 30, a, rand(380, 460), 9, '#ffa030', 9, { life: 0.95, shape: 'fire' });
+        g.addBullet(this.x + Math.cos(this.face) * 40, this.y - 20 + Math.sin(this.face) * 30, a, rand(380, 460), V.breath.dmg, '#ffa030', 9, { life: 0.95, shape: 'fire' });
       }
       if (Math.random() < 0.15) audio.play('burn', 0.5);
     });
@@ -462,7 +467,7 @@ class Vulkar extends Boss {
       this.raise = 1;
       for (let i = 0; i < 6; i++) {
         const a = base + (i * TAU) / 6 + (s * TAU) / 12;
-        g.zone('line', this.x, this.y, 820, { ang: a, w: 30, delay: 0.85 * this.k, dmg: 14, color: '255,90,30', by: this.name });
+        g.zone('line', this.x, this.y, 820, { ang: a, w: 30, delay: 0.85 * this.k, dmg: V.quake.dmg, color: '255,90,30', by: this.name });
       }
       audio.play('slam', 0.6);
       g.shake(5, 0.15);
@@ -483,7 +488,7 @@ class Nerea extends Boss {
   feminine = true;
   protected shotColor = '#5affd8';
   protected shotShape: BulletOpts['shape'] = 'bubble';
-  constructor(x: number, y: number, s: number) { super(x, y, 2, Math.round(11500 * s), 40, 115); }
+  constructor(x: number, y: number, s: number) { super(x, y, 2, Math.round(BOSS.hp[2] * s), 40, 115); }
 
   protected patterns(): PatternDef[] {
     return [
@@ -524,7 +529,7 @@ class Nerea extends Boss {
         if (Math.abs(s - gapAt) < gap / 2) continue;
         const x = horiz ? ex : s;
         const y = horiz ? s : ey;
-        g.addBullet(x, y, ang, sp, 12, '#5affd8', 11, { life: len / sp + 0.3, shape: 'bubble' });
+        g.addBullet(x, y, ang, sp, N.tide.dmg, '#5affd8', 11, { life: len / sp + 0.3, shape: 'bubble' });
       }
       this.raise = 0;
       horiz = !horiz;
@@ -543,7 +548,7 @@ class Nerea extends Boss {
     this.raise = 1;
     yield 0.7;
     const dur = this.phase === 2 ? 3.2 : 2.6;
-    g.addPool(cx, cy, 80, dur, 8, '#2affc0', 'le tourbillon de Nérëa');
+    g.addPool(cx, cy, 80, dur, N.whirlPool.dmg, '#2affc0', 'le tourbillon de Nérëa');
     audio.play('wind');
     let emit = 0;
     let rot = rand(0, TAU);
@@ -560,7 +565,7 @@ class Nerea extends Boss {
       emit -= dt;
       if (emit <= 0) {
         emit = 0.16;
-        for (let k = 0; k < arms; k++) g.addBullet(cx, cy, rot + (k / arms) * TAU, 190, 10, '#7affe0', 8, { life: 3, shape: 'bubble' });
+        for (let k = 0; k < arms; k++) g.addBullet(cx, cy, rot + (k / arms) * TAU, 190, N.whirlArms.dmg, '#7affe0', 8, { life: 3, shape: 'bubble' });
       }
       if (Math.random() < 0.5) {
         const a = rand(0, TAU);
@@ -586,7 +591,7 @@ class Nerea extends Boss {
       const sy = clamp(q.y - Math.sin(a) * 420, 10, room.h - 10);
       const ang = angleTo(sx, sy, q.x, q.y);
       g.zone('line', sx, sy, 860, {
-        ang, w: 26, delay: 0.85 * this.k, dmg: 14, color: '80,255,200', by: 'un tentacule de Nérëa',
+        ang, w: 26, delay: 0.85 * this.k, dmg: N.tentacles.dmg, color: '80,255,200', by: 'un tentacule de Nérëa',
         onBoom: () => { audio.play('splash', 0.5); g.shake(3, 0.1); },
       });
       yield 0.26 * this.k;
@@ -604,9 +609,9 @@ class Nerea extends Boss {
     const base = this.lead(this.x, this.y - 50, 190, 0.6);
     for (let i = 0; i < n; i++) {
       const a = base + (i - (n - 1) / 2) * 0.42;
-      g.addBullet(this.x, this.y - 50, a, 190, 14, '#5affd8', 18, {
+      g.addBullet(this.x, this.y - 50, a, 190, N.bubble.dmg, '#5affd8', 18, {
         life: rand(1.3, 1.9), shape: 'bubble', hard: true,
-        burst: { n: 10, speed: 190, dmg: 9, color: '#9affe8', r: 7 },
+        burst: { n: 10, speed: 190, dmg: N.bubbleBurst.dmg, color: '#9affe8', r: 7 },
       });
       audio.play('pop', 0.6);
       yield 0.18;
@@ -625,7 +630,7 @@ class Nerea extends Boss {
       yield* this.during(0.4, (dt) => { this.hidden = Math.min(1, this.hidden + dt / 0.4); });
       const p = g.player;
       const T = 1.05 * this.k;
-      const z = g.zone('circle', p.x, p.y, 120, { delay: T, dmg: 18, color: '80,255,210', by: this.name });
+      const z = g.zone('circle', p.x, p.y, 120, { delay: T, dmg: N.dive.dmg, color: '80,255,210', by: this.name });
       // the shadow follows the player for a moment, then locks in
       yield* this.during(T, (_dt, e) => {
         if (e < T * 0.65) { z.x += (p.x - z.x) * 0.11; z.y += (p.y - z.y) * 0.11; }
@@ -639,7 +644,7 @@ class Nerea extends Boss {
       audio.play('splash', 1);
       g.fx.burst(this.x, this.y, 40, '#7affe0', 420, 4, 0.7);
       const nb = 14;
-      for (let j = 0; j < nb; j++) g.addBullet(this.x, this.y, (j / nb) * TAU + i * 0.2, 230, 10, '#7affe0', 8, { shape: 'bubble' });
+      for (let j = 0; j < nb; j++) g.addBullet(this.x, this.y, (j / nb) * TAU + i * 0.2, 230, N.diveRing.dmg, '#7affe0', 8, { shape: 'bubble' });
       yield 0.7 * this.k;
     }
   }
@@ -654,7 +659,7 @@ class Hrimgar extends Boss {
   title = 'Roi de l’Hiver Éternel';
   protected shotColor = '#cfeeff';
   protected shotShape: BulletOpts['shape'] = 'shard';
-  constructor(x: number, y: number, s: number) { super(x, y, 3, Math.round(14000 * s), 46, 100); }
+  constructor(x: number, y: number, s: number) { super(x, y, 3, Math.round(BOSS.hp[3] * s), 46, 100); }
 
   protected patterns(): PatternDef[] {
     return [
@@ -683,7 +688,7 @@ class Hrimgar extends Boss {
       const ty = clamp(c.y + Math.sin(a) * off, 40, room.h - 40);
       g.lob(tx, ty - 700, tx, ty, d, '#dff4ff', 0, 12);
       g.zone('circle', tx, ty, 62, {
-        delay: d, dmg: 13, color: '170,220,255', by: 'une stalactite',
+        delay: d, dmg: H.icicles.dmg, color: '170,220,255', by: 'une stalactite',
         onBoom: () => { g.fx.burst(tx, ty, 10, '#e8f6ff', 240, 3, 0.4, 'shard'); audio.play('shatter', 0.3); },
       });
       yield 0.12 * this.k;
@@ -710,7 +715,7 @@ class Hrimgar extends Boss {
       if (emit <= 0) {
         emit = 0.04;
         const a = this.face + rand(-0.1, 0.1);
-        g.addBullet(this.x + Math.cos(this.face) * 44, this.y - 30 + Math.sin(this.face) * 30, a, rand(360, 430), 10, '#cfeeff', 8, { life: 1.0, shape: 'shard' });
+        g.addBullet(this.x + Math.cos(this.face) * 44, this.y - 30 + Math.sin(this.face) * 30, a, rand(360, 430), H.breath.dmg, '#cfeeff', 8, { life: 1.0, shape: 'shard' });
       }
     });
     yield 0.5;
@@ -726,15 +731,15 @@ class Hrimgar extends Boss {
     this.raise = 1;
     audio.play('freeze');
     const sides: [number, number, number][] = [[cx - h, cy - h, 0], [cx + h, cy - h, Math.PI / 2], [cx + h, cy + h, Math.PI], [cx - h, cy + h, -Math.PI / 2]];
-    for (const [sx, sy, a] of sides) g.zone('line', sx, sy, h * 2, { ang: a, w: 18, delay: T, dmg: 14, color: '170,220,255', by: 'un mur de glace' });
+    for (const [sx, sy, a] of sides) g.zone('line', sx, sy, h * 2, { ang: a, w: 18, delay: T, dmg: H.prisonWalls.dmg, color: '170,220,255', by: 'un mur de glace' });
     g.zone('circle', cx, cy, h * 0.95, {
-      delay: T + 0.45, dmg: 17, color: '200,235,255', by: this.name,
+      delay: T + 0.45, dmg: H.prisonCenter.dmg, color: '200,235,255', by: this.name,
       onBoom: () => { audio.play('shatter'); g.fx.burst(cx, cy, 30, '#e8f6ff', 360, 4, 0.6, 'shard'); g.shake(6, 0.2); },
     });
     yield T + 0.45;
     if (this.phase === 2) {
       const n = 10;
-      for (let i = 0; i < n; i++) g.addBullet(cx, cy, (i / n) * TAU, 210, 9, '#cfeeff', 8, { shape: 'shard' });
+      for (let i = 0; i < n; i++) g.addBullet(cx, cy, (i / n) * TAU, 210, H.prisonRing.dmg, '#cfeeff', 8, { shape: 'shard' });
     }
     this.raise = 0;
     yield 0.6;
@@ -757,7 +762,7 @@ class Hrimgar extends Boss {
           const y = this.y + Math.sin(a) * k * 78;
           if (!g.room!.isFree(x, y, 4)) break;
           g.zone('circle', x, y, 42, {
-            delay: 0.55 + k * 0.1, dmg: 13, color: '170,220,255', by: 'un pic de glace',
+            delay: 0.55 + k * 0.1, dmg: H.spikes.dmg, color: '170,220,255', by: 'un pic de glace',
             onBoom: () => { for (let j = 0; j < 3; j++) g.fx.particle({ x: x + rand(-14, 14), y, vy: -200, color: '#e8f6ff', size: 4, life: 0.35, kind: 'shard' }); },
           });
         }
@@ -784,8 +789,8 @@ class Hrimgar extends Boss {
       g.zone('line', x, 20, room.h - 40, { ang: Math.PI / 2, w: 26, delay: 0.55, dmg: 0, color: '200,235,255' });
       yield 0.25;
       const life = (room.h - 40) / 260;
-      g.addBullet(x, 10, Math.PI / 2 + rand(-0.06, 0.06), 260, 18, '#f4faff', 22, {
-        life, shape: 'orb', hard: true, burst: { n: 7, speed: 230, dmg: 9, color: '#cfeeff', r: 7 },
+      g.addBullet(x, 10, Math.PI / 2 + rand(-0.06, 0.06), 260, H.avalanche.dmg, '#f4faff', 22, {
+        life, shape: 'orb', hard: true, burst: { n: 7, speed: 230, dmg: H.avalancheBurst.dmg, color: '#cfeeff', r: 7 },
       });
     }
     this.raise = 0;
@@ -802,7 +807,7 @@ class Aethon extends Boss {
   title = 'le Souverain Déchu';
   protected shotColor = '#ffe9a0';
   protected shotShape: BulletOpts['shape'] = 'blade';
-  constructor(x: number, y: number, s: number) { super(x, y, 4, Math.round(17500 * s), 42, 125); }
+  constructor(x: number, y: number, s: number) { super(x, y, 4, Math.round(BOSS.hp[4] * s), 42, 125); }
 
   protected patterns(): PatternDef[] {
     return [
@@ -829,7 +834,7 @@ class Aethon extends Boss {
       const by = p.y + Math.sin(a) * R;
       if (!g.room!.isFree(bx, by, 6)) continue;
       // half the blades aim ahead of the player: running in a straight line no longer dodges them all
-      g.addBullet(bx, by, 0, 0, 12, '#ffe9a0', 9, { delay: 0.9 * this.k + i * 0.06, launch: 680, lead: i % 2 ? 0.85 : 0, shape: 'blade', life: 4 });
+      g.addBullet(bx, by, 0, 0, Ae.blades.dmg, '#ffe9a0', 9, { delay: 0.9 * this.k + i * 0.06, launch: 680, lead: i % 2 ? 0.85 : 0, shape: 'blade', life: 4 });
       g.fx.burst(bx, by, 5, '#fff2c0', 120, 2, 0.4);
     }
     yield 0.4;
@@ -845,7 +850,7 @@ class Aethon extends Boss {
     this.raise = 1;
     for (let r = 0; r < reps; r++) {
       for (let i = 0; i < lines; i++) {
-        g.zone('line', this.x, this.y, 1150, { ang: base + (i * TAU) / lines, w: 26, delay: 0.75 * this.k, dmg: 15, color: '255,225,120', by: this.name });
+        g.zone('line', this.x, this.y, 1150, { ang: base + (i * TAU) / lines, w: 26, delay: 0.75 * this.k, dmg: Ae.beams.dmg, color: '255,225,120', by: this.name });
       }
       base += TAU / lines / 2;
       audio.play('charge', 0.5);
@@ -870,7 +875,7 @@ class Aethon extends Boss {
           const cy = (j + 0.5) * cell;
           if (cx > room.w - 20 || cy > room.h - 20) continue;
           g.zone('circle', cx, cy, 82, {
-            delay: 1.1 * this.k, dmg: 16, color: '255,240,170', by: this.name,
+            delay: 1.1 * this.k, dmg: Ae.judgment.dmg, color: '255,240,170', by: this.name,
             onBoom: () => g.fx.beam(cx, cy + 10, -Math.PI / 2, 300, 22, 'rgba(255,240,190,0.75)', 0.4),
           });
         }
@@ -909,7 +914,7 @@ class Aethon extends Boss {
         this.x += dx * 1500 * dt;
         this.y += dy * 1500 * dt;
         g.fx.particle({ x: this.x + rand(-10, 10), y: this.y - 40 + rand(-20, 20), color: '#fff2c0', size: 3, life: 0.35 });
-        if (!hit && this.touchPlayer(g, 8)) { hit = true; g.damagePlayer(16, this.x, this.y, this.name); }
+        if (!hit && this.touchPlayer(g, 8)) { hit = true; g.damagePlayer(Ae.dash.dmg, this.x, this.y, this.name); }
       });
       this.raise = 0;
       yield 0.25 * this.k;
@@ -928,8 +933,8 @@ class Aethon extends Boss {
       emit -= dt;
       if (emit <= 0) {
         emit = 0.09;
-        for (let k = 0; k < 4; k++) g.addBullet(this.x, this.y - 40, spin + (k / 4) * TAU, 225, 12, '#ff3fa8', 8);
-        if (this.phase === 2) for (let k = 0; k < 3; k++) g.addBullet(this.x, this.y - 40, -spin * 1.3 + (k / 3) * TAU, 175, 12, '#ffb000', 7);
+        for (let k = 0; k < 4; k++) g.addBullet(this.x, this.y - 40, spin + (k / 4) * TAU, 225, Ae.halo.dmg, '#ff3fa8', 8);
+        if (this.phase === 2) for (let k = 0; k < 3; k++) g.addBullet(this.x, this.y - 40, -spin * 1.3 + (k / 3) * TAU, 175, Ae.halo.dmg, '#ffb000', 7);
       }
     });
     this.raise = 0;

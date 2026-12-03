@@ -1,0 +1,349 @@
+// In-game wiki: every page is generated from the game data (balance.ts, boons, curses,
+// styles, enemies, guardians…). Nothing here holds a number of its own: change a value in
+// balance.ts and the wiki follows. When you add a mechanic, describe it here.
+import {
+  AFFIX, BOSS, BOSS_ATK, BOW, BURN, CAST, CHAIN, CHAMPION, COMBUSTION_RADIUS, CYCLONE_WINDOW, DAILY, DASH_BLAST,
+  ELITE, ELITE_ROOM, FIRESTORM_RADIUS, FORGE_VALUES, ICE, META, MOB_ATK, MOBS, PACT, PLAYER, REAPER_THRESHOLD,
+  ROOMS, RUN, SHOP, SPEAR, STORM, SWORD, TRIAL, mobDmg, type MobAttack,
+} from './balance';
+import {
+  BOONS, DOOM_CAP, DOOM_SPLASH, DOOM_SPLASH_R, DOOM_STACK, DOOM_TIME, ELEMENT_INFO, GODS, OFF_BALANCE_DMG, OFF_BALANCE_HEAVY,
+  OFF_BALANCE_TIME, RARITY, SECOND_EFF, SLOT_MAX, SLOT_NAMES, WIND_IMPACT_BASE, WIND_IMPACT_MULT, boonValue, rarityChances,
+  type BoonDef, type Slot,
+} from './boons';
+import { CURSES, HEAT_ASH, MAX_HEAT, TIMER_DPS, TIMER_LIMITS } from './curses';
+import { BIOMES, FORGE, META_UPGRADES, WEAPONS, type EnemyKind, type WeaponId } from './data';
+import { AFFIXES, createEnemy } from './enemies';
+import { createBoss } from './boss';
+import { STYLES } from './styles';
+import type { WikiSection } from './ui';
+
+// ---------------------------------------------------------------- formatting
+/** French number: 1,5 — thousands with a thin space. */
+const n = (x: number, digits = 2) => {
+  const r = Math.round(x * 10 ** digits) / 10 ** digits;
+  return r.toLocaleString('fr-FR', { maximumFractionDigits: digits });
+};
+const pct = (x: number, digits = 0) => `${n(x * 100, digits)} %`;
+/** A multiplier shown as a bonus: 1.35 → +35 %. */
+const bonus = (m: number) => `${m >= 1 ? '+' : '−'}${n(Math.abs(m - 1) * 100, 1)} %`;
+const s = (x: number) => `${n(x, 3)} s`;
+const table = (head: string[], rows: (string | number)[][], cls = '') =>
+  `<table class="wtable ${cls}"><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
+const dl = (rows: [string, string][]) => `<dl class="wdl">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
+const h3 = (t: string) => `<h3>${t}</h3>`;
+const p = (t: string) => `<p>${t}</p>`;
+const note = (t: string) => `<p class="wnote">${t}</p>`;
+const strip = (h: string) => h.replace(/<[^>]+>/g, '');
+
+const SLOTS: Slot[] = ['attack', 'special', 'cast', 'dash', 'passive'];
+
+// ---------------------------------------------------------------- pages
+function basics(): string {
+  return [
+    p('Cendrelame est un roguelike d’action : chaque aventure traverse cinq cercles, chacun gardé par un gardien. À la mort, on recommence depuis le début, mais les <b>cendres</b> récoltées achètent des améliorations permanentes à l’Autel.'),
+    h3('Le personnage'),
+    dl([
+      ['PV de départ', `${PLAYER.baseHp} (+${META.vigorHp} par niveau de Vigueur)`],
+      ['Vitesse', `${PLAYER.speed} px/s`],
+      ['Critique', `${pct(PLAYER.critBase)} de base, dégâts ×${n(PLAYER.critMult)}`],
+      ['Invulnérabilité après un coup', s(PLAYER.hurtInvuln)],
+      ['Ruée', `${PLAYER.dash.speed} px/s pendant ${s(PLAYER.dash.duration)}, invulnérable ${s(PLAYER.dash.invuln)}. Une charge revient en ${s(PLAYER.dash.regen)}. 1 charge (+1 par niveau de Célérité).`],
+      ['Frappe éclair', `Une Attaque lancée moins de ${s(PLAYER.dash.strikeWindow)} après une Ruée inflige ${SWORD.dashStrike} dégâts à l’épée, ${SPEAR.dashStrike} à la lance (pas à l’arc).`],
+      ['Sursis', `Revient à ${pct(PLAYER.reviveHp)} des PV max, invulnérable ${s(PLAYER.reviveInvuln)}, repousse les ennemis proches et efface les projectiles.`],
+    ]),
+    h3('Calcul des dégâts infligés'),
+    p('Dans l’ordre :'),
+    `<ol class="wol">
+      <li>Dégâts de base de l’attaque (arme, Sort, effet).</li>
+      <li>Dégâts élémentaires (effets de bienfaits) : × (1 − résistance de la cible). Les gardiens résistent à <b>${pct(BOSS.elemResist)}</b> de chaque élément.</li>
+      <li>Cible Déséquilibrée (Rafale) : <b>+${pct(OFF_BALANCE_DMG)}</b>. Faucheuse, Choc Thermique : bonus multiplicatifs.</li>
+      <li>Coups directs seulement : blocage (bouclier du Chevalier : ${pct(MOBS.knightBlock)} passent de face), × bonus de dégâts global (Puissance), × bonus de l’emplacement (Attaque, Attaque puissante, Sort), Ferveur, Œil du Cyclone, puis le critique.</li>
+      <li>L’<b>armure</b> (barre grise) absorbe les dégâts avant les PV. Quand elle se brise, l’ennemi n’en regagne pas (sauf variante Régénérant).</li>
+    </ol>`,
+    note('Les bonus en % d’un bienfait de Glacies ou de Zéphyra comptent comme élémentaires : la résistance de la cible les réduit aussi.'),
+    h3('Calcul des dégâts subis'),
+    p(`Dégâts de l’attaque × multiplicateur de la source × vos dégâts subis. Multiplicateur : <b>×${n(MOBS.roomDmg)}</b> pour les ennemis des salles, <b>×${n(BOSS.dmg)}</b> pour les attaques propres d’un gardien, ×1 pour les créatures qu’il invoque. Vos dégâts subis (Peau de Givre, styles, malédictions) ne descendent jamais sous <b>${pct(PLAYER.dmgTakenFloor)}</b>.`),
+    h3('Emplacements de bienfaits'),
+    p(`Attaque, Attaque puissante, Sort et Ruée accueillent chacun <b>${SLOT_MAX}</b> bienfaits. Le premier agit à 100 %, le second à <b>${pct(SECOND_EFF)}</b>. Un troisième doit en remplacer un. Les passifs n’ont pas de limite.`),
+  ].join('');
+}
+
+function weapons(): string {
+  const w = (id: WeaponId) => WEAPONS[id];
+  const forge = (id: WeaponId) => table(['Amélioration', 'Effet'], FORGE.filter((f) => f.weapon === id).map((f) => [`⚒ ${f.name}`, f.desc]));
+  const styles = (id: WeaponId) => table(['Style', 'Prix', 'Effet'], STYLES.filter((x) => x.weapon === id).map((x) => [x.name, x.cost ? `✦ ${x.cost}` : 'Offert', x.desc]));
+  return [
+    p('Chaque arme a une Attaque, une Attaque puissante et la même Ruée. Le <b>Sort</b> est commun à toutes : un orbe lancé qu’il faut ramasser (ou qui revient seul) pour le relancer.'),
+    dl([['Sort', `${CAST.dmg} dégâts, vitesse ${CAST.speed} px/s. Avec un bienfait de Sort, il explose dans un rayon de ${CAST.radius} px. 1 munition (+1 par niveau de Second Orbe).`]]),
+    h3(w('sword').name),
+    table(['Coup', 'Dégâts', 'Portée', 'Durée'], SWORD.combo.map((d, i) => [`Combo ${i + 1}`, d, `${SWORD.reach[i]} px`, s(SWORD.duration[i])])),
+    dl([
+      ['Lame tournoyante', `${SWORD.whirlDmg} dégâts par passage, portée ${SWORD.whirlReach} px, ${n(SWORD.whirlTurns)} tours/s pendant ${s(SWORD.whirlDuration)}. Recharge ${s(SWORD.whirlCooldown)}.`],
+      ['Frappe éclair', `${SWORD.dashStrike} dégâts`],
+    ]),
+    forge('sword'), styles('sword'),
+    h3(w('spear').name),
+    dl([
+      ['Estoc', `${SPEAR.thrust} dégâts, portée ${SPEAR.thrustReach} px`],
+      ['3e coup (tournoyant)', `${SPEAR.spin} dégâts, portée ${SPEAR.spinReach} px`],
+      ['Rafale', `${SPEAR.flurryCount} estocs (${SPEAR.flurry} dégâts, le dernier ${SPEAR.flurryLast}), un toutes les ${s(SPEAR.flurryGap)}. Recharge ${s(SPEAR.flurryCooldown)}.`],
+      ['Frappe éclair', `${SPEAR.dashStrike} dégâts`],
+    ]),
+    forge('spear'), styles('spear'),
+    h3(w('bow').name),
+    dl([
+      ['Tir chargé', `${BOW.minDmg} → ${BOW.maxDmg} dégâts en ${s(BOW.chargeTime)} de charge.`],
+      ['Tir parfait', `Relâché entre ${s(BOW.chargeTime)} et ${s(BOW.perfectEnd)} de charge : dégâts ×${n(BOW.perfectMult)}. Une flèche pleinement chargée traverse un ennemi.`],
+      ['Volée', `${BOW.volleyCount} flèches de ${BOW.volleyDmg} dégâts en éventail. Recharge ${s(BOW.volleyCooldown)}.`],
+      ['Frappe éclair', 'Aucune : l’arc n’en a pas.'],
+    ]),
+    forge('bow'), styles('bow'),
+    note(`Le Marteau de la Forge apparaît une fois par cercle au plus (à partir de la 2e salle) et propose 3 améliorations de votre arme. Les bonus « Tranchant / Pointe » valent ${bonus(FORGE_VALUES.edgeMult)}, « Frénésie / Lance Vive » ${bonus(FORGE_VALUES.fastMult)} de vitesse d’attaque.`),
+  ].join('');
+}
+
+function boonRows(list: BoonDef[]) {
+  return list.map((b) => {
+    const vals = RARITY.map((_, r) => boonValue(b, 1, r as 0 | 1 | 2 | 3));
+    return [
+      b.slot === 'passive' ? 'Passif' : SLOT_NAMES[b.slot],
+      `<b>${b.name}</b>${b.unique ? ' <span class="dim">(unique)</span>' : ''}`,
+      b.desc(boonValue(b, 1, 0)),
+      vals.join(' / '),
+      b.unique ? '—' : `+${b.perLevel}`,
+    ];
+  });
+}
+
+function gods(): string {
+  const chances = [0, 1, 2, 3].map((l) => {
+    const c = rarityChances(l);
+    return [`Faveur ${l}`, ...c.map((x) => pct(x, 1))];
+  });
+  const elems = Object.values(GODS).map((g) => [`<span style="color:${g.color}">${g.symbol} ${g.name}</span>`, ELEMENT_INFO[g.id]]);
+  const parts = [
+    p('Cinq dieux offrent des bienfaits. Les bienfaits d’Attaque, d’Attaque puissante et de Sort ajoutent l’élément du dieu à cet emplacement ; ceux de Ruée déclenchent une explosion élémentaire autour de vous.'),
+    h3('Rareté'),
+    p(`Valeur = (base + par niveau × (niveau − 1)) × multiplicateur de rareté : ${RARITY.map((r) => `<span style="color:${r.color}">${r.name} ×${n(r.mult)}</span>`).join(', ')}. Les valeurs sont arrondies.`),
+    table(['Faveur Divine', ...RARITY.map((r) => `<span style="color:${r.color}">${r.name}</span>`)], chances),
+    h3('Éléments'),
+    table(['Dieu', 'Effet'], elems),
+    dl([
+      ['Brûlure', `tick toutes les ${s(BURN.tick)}, durée ${s(BURN.duration)}, cumul jusqu’à ×${BURN.maxStacks} la valeur du bienfait.`],
+      ['Gel', `${ICE.stacks} cumuls → Éclat : ${ICE.shatterDmg} dégâts dans ${ICE.shatterRadius} px (plus le bonus d’Éclat de Givre). Ralentissement : ${pct(ICE.slow)} de toutes les actions, pendant ${s(ICE.duration)}.`],
+      ['Éclair en chaîne', `${CHAIN.bounces} cibles, rebonds jusqu’à ${CHAIN.range} px.`],
+      ['Rafale', `Impact = ${WIND_IMPACT_BASE} + ${n(WIND_IMPACT_MULT)} × valeur. Ennemis de poids ≥ ${n(OFF_BALANCE_HEAVY)} : Déséquilibrés (+${pct(OFF_BALANCE_DMG)} de dégâts subis pendant ${s(OFF_BALANCE_TIME)}). Projection de la Ruée : ${DASH_BLAST.windKnock}.`],
+      ['Fatalité', `Explose après ${s(DOOM_TIME)}. Chaque coup sur la cible ajoute ${pct(DOOM_STACK)} de la valeur, jusqu’à ×${n(DOOM_CAP)}. Éclaboussure : ${pct(DOOM_SPLASH)} dans ${DOOM_SPLASH_R} px.`],
+      ['Explosions de Ruée', `rayon ${DASH_BLAST.radius} px.`],
+      ['Passifs', `Orage Errant : un éclair toutes les ${s(STORM.interval)} sur un ennemi à moins de ${STORM.range} px. Œil du Cyclone : fenêtre de ${s(CYCLONE_WINDOW)} après une Ruée. Faucheuse : sous ${pct(REAPER_THRESHOLD)} des PV. Combustion : rayon ${COMBUSTION_RADIUS} px.`],
+    ]),
+  ];
+  for (const g of Object.values(GODS)) {
+    const list = BOONS.filter((b) => b.god === g.id && !b.duo).sort((a, b) => SLOTS.indexOf(a.slot) - SLOTS.indexOf(b.slot));
+    parts.push(`<h3 style="color:${g.color}">${g.symbol} ${g.name}, ${g.title}</h3>`);
+    parts.push(table(['Emplacement', 'Bienfait', 'Effet (Commun, niv. 1)', 'Valeur C / R / É / H', 'Par niveau'], boonRows(list)));
+  }
+  return parts.join('');
+}
+
+function alliances(): string {
+  const duos = BOONS.filter((b) => b.duo);
+  return [
+    p(`Les <b>Alliances</b> sont des passifs qui unissent deux éléments. Un dieu peut en proposer une dès que vous possédez un bienfait actif (Attaque, Attaque puissante, Sort ou Ruée) de <b>chacun</b> des deux dieux. Elles apparaissent dans les offres de l’un comme de l’autre.`),
+    table(['Dieux', 'Alliance', 'Effet (Commun, niv. 1)', 'Valeur C / R / É / H', 'Par niveau'],
+      duos.map((b) => [`${GODS[b.god].symbol} ${GODS[b.god].name} + ${GODS[b.duo!].symbol} ${GODS[b.duo!].name}`, ...boonRows([b])[0].slice(1)])),
+    note(`Tempête de Feu : rayon ${FIRESTORM_RADIUS} px.`),
+  ].join('');
+}
+
+function atkList(atks: Record<string, MobAttack>, tier: number, mult: number) {
+  return Object.values(atks).map((a) => `${a.name} <b>${Math.round(mobDmg(a, tier) * mult)}</b>`).join(', ');
+}
+
+function enemies(): string {
+  const perBiome = ROOMS.combatPerBiome + 2;
+  const parts = [
+    p(`PV d’un ennemi = PV de base × ${n(MOBS.baseHp)} × ${n(MOBS.roomHp)} (salles ordinaires) × (1 + ${pct(MOBS.hpPerRoom)} par salle traversée). Les dégâts indiqués incluent le ×${n(MOBS.roomDmg)} des salles. Le <b>poids</b> réduit le recul subi (1 = inébranlable).`),
+    p(`Une vague dispose d’un budget de ${n(ROOMS.waveBase)} + ${n(ROOMS.wavePerRoom)} par salle du cercle + ${n(ROOMS.wavePerBiome)} par cercle (±${pct(ROOMS.waveSpread)}, +${n(ROOMS.wavePerIndex)} par vague suivante), au plus ${ROOMS.waveMaxEnemies} ennemis. Une élite coûte ×${ROOMS.eliteCost}.`),
+  ];
+  BIOMES.forEach((B, tier) => {
+    const first = tier * perBiome + 1;
+    const last = first + ROOMS.combatPerBiome - 1;
+    const hpAt = (base: number, depth: number) => Math.round(base * (1 + Math.max(0, depth - 1) * MOBS.hpPerRoom));
+    const kinds: EnemyKind[] = [...new Set([...B.pool.map((x) => x.kind), ...B.summons])];
+    const rows = kinds.map((k) => {
+      const e = createEnemy(k, 0, 0, MOBS.baseHp * MOBS.roomHp, tier);
+      const pool = B.pool.find((x) => x.kind === k);
+      const atks = (MOB_ATK as Record<string, Record<string, MobAttack>>)[k === 'pup' ? 'wolf' : k];
+      const dmg = k === 'bomber'
+        ? `Explosion <b>${Math.round((MOBS.bomberDmg + MOBS.bomberDmgPerBiome * tier) * MOBS.roomDmg)}</b> (${MOBS.bomberRadius} px, ${MOBS.bomberDmgToEnemies} aux ennemis)`
+        : atks ? atkList(k === 'pup' ? { p: atks.pupPounce } : k === 'wolf' ? { p: atks.pounce } : atks, tier, MOBS.roomDmg) : '—';
+      return [
+        `<b>${e.name}</b>${pool ? '' : ' <span class="dim">(invoqué)</span>'}`,
+        `${hpAt(e.maxHp, first)} → ${hpAt(e.maxHp, last)}`,
+        Math.round(e.speed),
+        n(e.heavy),
+        dmg,
+        pool ? `dès la salle ${Math.max(1, pool.minDepth)}` : '—',
+      ];
+    });
+    parts.push(h3(`${B.name} <span class="dim">— ${B.subtitle}</span>`));
+    parts.push(table(['Ennemi', `PV (1re → ${ROOMS.combatPerBiome}e salle)`, 'Vitesse', 'Poids', 'Attaques (dégâts)', 'Apparition'], rows));
+  });
+  parts.push(h3('Élites'));
+  parts.push(dl([
+    ['Statistiques', `PV ×${n(ELITE.hp)}, armure = ${pct(ELITE.armor)} de leurs PV, vitesse ×${n(ELITE.speed)}, ${ELITE.ash} cendres.`],
+    ['Chance', `Aucune élite avant le cercle ${ELITE.fromBiome + 1} (${BIOMES[ELITE.fromBiome].name}). Ensuite ${pct(ELITE.chanceBase)} + ${pct(ELITE.chancePerBiome, 1)} × n° du cercle (le premier compte 0), soit ${BIOMES.slice(ELITE.fromBiome).map((_, i) => pct(ELITE.chanceBase + (i + ELITE.fromBiome) * ELITE.chancePerBiome, 1)).join(' / ')}. Les Bombes ne sont jamais élites.`],
+    ['Variante', 'Chaque élite porte une variante au hasard :'],
+  ]));
+  parts.push(table(['Variante', 'Effet'], AFFIXES.map((a) => [`<span style="color:${a.color}">${a.symbol} ${a.name}</span>`, a.desc])));
+  parts.push(dl([
+    ['Ardent', `une flaque toutes les ${s(AFFIX.ardentInterval)} (rayon ${AFFIX.ardentRadius} px, ${s(AFFIX.ardentLife)}, ${AFFIX.ardentDmg} dégâts +${pct(AFFIX.ardentPerBiome)} par cercle).`],
+    ['Véloce', `agit ×${n(AFFIX.swiftMult)} plus vite.`],
+    ['Volatile', `à sa mort : ${AFFIX.volatileCount} projectiles renforcés de ${AFFIX.volatileDmg} (+${AFFIX.volatileDmgPerBiome} par cercle).`],
+    ['Régénérant', `après ${s(AFFIX.wardDelay)} sans être touché, regagne ${pct(AFFIX.wardRegen)} de son armure par seconde.`],
+  ]));
+  parts.push(h3('Champions'));
+  const champs = ['brute', 'golem', 'crab', 'yeti', 'knight'] as EnemyKind[];
+  parts.push(p(`Une fois par cercle, à partir de la salle ${CHAMPION.room}, un <b>Champion</b> arrive seul avant une vague ordinaire : une élite avec <b>deux</b> variantes, PV ×${n(CHAMPION.hp)} de plus, armure réduite de moitié, taille ×${n(CHAMPION.scale)}, poids ${n(CHAMPION.heavy)}. Récompense : ${CHAMPION.ash} cendres et environ ${CHAMPION.gold} + ${CHAMPION.goldPerBiome} par cercle pièces d’or.`));
+  parts.push(table(['Cercle', 'Champion', 'PV (1re salle possible)'], BIOMES.map((B, tier) => {
+    const e = createEnemy(champs[tier], 0, 0, MOBS.baseHp * MOBS.roomHp, tier);
+    e.makeChampion([]);
+    return [B.name, e.name, Math.round(e.maxHp * (1 + (tier * perBiome + CHAMPION.room - 1) * MOBS.hpPerRoom))];
+  })));
+  return parts.join('');
+}
+
+function guardians(): string {
+  const parts = [
+    p(`Chaque cercle se termine par un gardien. Ses attaques infligent ×${n(BOSS.dmg)} les valeurs ci-dessous ; il résiste à ${pct(BOSS.elemResist)} des dégâts élémentaires. Sous <b>${pct(BOSS.phase2)}</b> de ses PV, il entre en <b>phase 2</b> : ses gestes sont ${pct(1 - BOSS.phase2Speed)} plus rapides et il débloque de nouvelles attaques. Le vaincre soigne <b>${pct(BOSS.victoryHeal)}</b> de vos PV max et rapporte ${BOSS.ash} + ${BOSS.ashPerBiome} par cercle cendres.`),
+    note(`L’Autel compense la Puissance : chaque niveau de Puissance donne +${pct(META.mightBossHp)} de PV aux gardiens.`),
+  ];
+  BIOMES.forEach((B, i) => {
+    const b = createBoss(i, 0, 0, 1);
+    const atks = BOSS_ATK[i] as Record<string, MobAttack>;
+    parts.push(h3(`${B.bossName}, ${B.bossTitle} <span class="dim">— ${B.name}</span>`));
+    parts.push(dl([
+      ['PV', `${b.maxHp.toLocaleString('fr-FR')}`],
+      ['Poids', n(b.heavy)],
+      ['Résistances', Object.entries(b.resist).map(([el, r]) => `${GODS[el as keyof typeof GODS].symbol} ${pct(r)}`).join(' · ')],
+    ]));
+    parts.push(table(['Attaque', 'Dégâts de base', `Dégâts subis (×${n(BOSS.dmg)})`], Object.values(atks).map((a) => [a.name, a.dmg, Math.round(a.dmg * BOSS.dmg)])));
+  });
+  return parts.join('');
+}
+
+function run(): string {
+  const W = ROOMS.doorWeight;
+  const totalCount = ROOMS.doorCount.reduce((t, [, w]) => t + w, 0);
+  return [
+    p(`Un cercle compte <b>${ROOMS.combatPerBiome}</b> salles (combats et salles spéciales), puis l’<b>Antichambre</b> (fontaine : +${pct(RUN.fountainHeal)} des PV, et un marchand), puis le <b>gardien</b>.`),
+    h3('Portes'),
+    p(`Après chaque salle : ${ROOMS.doorCount.map(([c, w]) => `${c} porte${c > 1 ? 's' : ''} (${pct(w / totalCount)})`).join(', ')}. Chaque porte annonce sa récompense ; avec 2 portes ou plus, au moins une offre un bienfait. Une même récompense n’apparaît qu’une fois par choix.`),
+    table(['Récompense', 'Poids', 'Condition'], [
+      ['Bienfait d’un dieu', W.boon, '—'],
+      ['Cœur (+PV max)', W.maxhp, '—'],
+      ['Or', W.gold, '—'],
+      ['Cendres', W.ash, '—'],
+      ['Marteau de la Forge', W.forge, 'une fois par cercle, dès la salle 2'],
+      ['Fruit d’Éther (renforce un bienfait)', W.fruit, 'si un bienfait peut monter de niveau'],
+      ['Marchand', W.shop, 'une fois par cercle, salles 2 à 4'],
+      ['Épreuve', W.trial, `une fois par cercle, salles 2 à ${ROOMS.combatPerBiome - 2}`],
+      ['Salle d’élite', W.elite, `une fois par cercle, dès la salle 2, à partir du cercle ${ELITE.fromBiome + 1}`],
+      ['Autel du Pacte', W.event, 'une fois par cercle, salles 1 à 4'],
+    ]),
+    h3('Récompenses'),
+    dl([
+      ['Cœur', `+${RUN.maxHpGain} PV max (les PV actuels montent d’autant, sans autre soin).`],
+      ['Or', `${RUN.goldRewardMin} à ${RUN.goldRewardMax} + ${RUN.goldRewardPerRoom} par salle traversée.`],
+      ['Cendres', `${RUN.ashRewardBase} + ${RUN.ashRewardPerRoom} par salle traversée.`],
+      ['Dieu sans rien à offrir', `${RUN.noBoonGold} pièces d’or à la place.`],
+      ['Gains', `Tout l’or et toutes les cendres sont multipliés par ${n(RUN.resourceMult)} (arrondi aléatoire). Avarice : +${pct(META.greedGold)} d’or par niveau, et +${META.greedStart} or de départ.`],
+      ['Ennemis', 'Chaque ennemi lâche quelques pièces et la moitié de ses cendres (en moyenne).'],
+      ['Potions', `Un ennemi tué lâche une potion (+${RUN.potionHeal} PV) avec ${pct(RUN.healDropKill * RUN.healDropMult, 1)} de chances (${pct(RUN.healDropMinion * RUN.healDropMult, 1)} pour une créature invoquée), une urne ${pct(RUN.healDropUrn * RUN.healDropMult, 1)}.`],
+      ['Pièges à pointes', `${RUN.trapDmg} dégâts + ${n(RUN.trapDmgPerBiome)} par cercle ; ils infligent ${RUN.trapDmgToEnemies} aux ennemis.`],
+    ]),
+    h3('Le Marchand Sans Visage'),
+    table(['Article', 'Prix', 'Effet'], [
+      ['Potion de Sang', SHOP.potion, `+${pct(SHOP.potionHeal)} des PV (toujours proposée)`],
+      ['Bienfait d’un dieu', SHOP.boon, 'choix parmi 3 bienfaits'],
+      ['Cœur de Titan', SHOP.heart, `+${RUN.maxHpGain} PV max`],
+      ['Fruit d’Éther', SHOP.fruit, 'renforce un bienfait d’un niveau'],
+    ]),
+    note('Le marchand propose la potion et 3 des autres articles, au hasard. La malédiction Usure augmente ses prix.'),
+  ].join('');
+}
+
+function specialRooms(): string {
+  return [
+    h3('Épreuve'),
+    p(`Survivez <b>${TRIAL.duration} s</b> : une nouvelle vague arrive toutes les ${TRIAL.waveEvery} s tant qu’il reste moins de ${TRIAL.maxAlive} ennemis (budget des vagues supplémentaires : ${n(TRIAL.waveBase)} + ${n(TRIAL.wavePerRoom)} par salle du cercle + ${n(TRIAL.wavePerBiome)} par cercle). Les ennemis encore debout disparaissent à la fin. Récompense : un bienfait <b>${RARITY[TRIAL.minRarity].name}</b> ou mieux, et ${TRIAL.gold} pièces d’or.`),
+    h3('Salle d’élite'),
+    p(`À partir du cercle ${ELITE.fromBiome + 1}. Chaque ennemi a <b>${pct(ELITE_ROOM.eliteChance)}</b> de chances d’être une élite. Récompense : un bienfait <b>${RARITY[ELITE_ROOM.minRarity].name}</b> ou mieux.`),
+    h3('Champion'),
+    p(`Voir la page Ennemis. Il apparaît d’office, une fois par cercle, dans une salle de combat à partir de la salle ${CHAMPION.room}.`),
+    h3('Autel du Pacte'),
+    p('Une salle sans combat. L’autel propose 3 pactes au hasard parmi les suivants ; un seul peut être scellé (refuser ne coûte rien).'),
+    table(['Pacte', 'Prix', 'Gain'], [
+      ['Pacte de Sang', `${PACT.bloodMaxHp} PV max`, `un bienfait ${RARITY[PACT.bloodMinRarity].name} ou mieux d’un dieu au hasard`],
+      ['Tribut d’Or', `${PACT.goldForLevel} ¤`, 'un bienfait gagne un niveau'],
+      ['Chair pour l’Or', `${pct(PACT.fleshHpShare)} des PV actuels`, `${PACT.fleshGold} ¤`],
+      ['Offrande de Cendres', `${PACT.ashMaxHp} PV max`, `${PACT.ashGain} cendres`],
+      ['Rite de Guérison', `${PACT.healCost} ¤`, `+${pct(PACT.healShare)} des PV`],
+    ]),
+  ].join('');
+}
+
+function altar(): string {
+  return [
+    p('Les cendres achètent des améliorations permanentes. Le prix augmente à chaque niveau.'),
+    table(['Amélioration', 'Effet', 'Niveaux', 'Prix par niveau'], META_UPGRADES.map((u) => [
+      `${u.icon} <b>${u.name}</b>`, strip(u.desc(0)).replace(/\s*\(actuel.*\)$/, '').replace(/\s*\(niveau \d+\)$/, ''), u.max,
+      Array.from({ length: u.max }, (_, l) => u.cost(l)).join(' · '),
+    ])),
+    note(`Faveur Divine : voir la table des raretés (page Dieux). Les styles d’arme s’achètent aussi avec des cendres, depuis l’écran de préparation.`),
+  ].join('');
+}
+
+function curses(): string {
+  return [
+    p(`Avant une aventure, vous pouvez choisir des <b>malédictions</b>. Leur poids total est le <b>Fardeau</b> (maximum ${MAX_HEAT}) : chaque point augmente de <b>${pct(HEAT_ASH)}</b> les cendres récoltées pendant l’aventure.`),
+    table(['Malédiction', 'Rangs', 'Fardeau / rang', 'Effet par rang'], CURSES.map((c) => [
+      `${c.icon} <b>${c.name}</b>`, c.max, c.points,
+      Array.from({ length: c.max }, (_, r) => `<div>${r + 1} : ${c.desc(r + 1)}</div>`).join(''),
+    ])),
+    note(`Sablier : ${TIMER_LIMITS.map((t, i) => `rang ${i + 1} : ${t} s`).join(', ')} ; ensuite ${TIMER_DPS} PV/s jusqu’à la fin de la salle.`),
+    note('Succès : s’évader avec un Fardeau d’au moins 5, d’au moins 12, ou avec toutes les malédictions au maximum.'),
+  ].join('');
+}
+
+function daily(): string {
+  return [
+    p('Le Défi du jour est la même aventure pour tout le monde à une date donnée : arme, style, malédictions, salles, portes, récompenses et offres de bienfaits viennent d’une graine tirée de la date. L’Autel des Cendres s’applique.'),
+    dl([
+      ['Malédictions', `tirées au hasard pour un Fardeau total de ${DAILY.heat}.`],
+      ['Score', `${DAILY.perRoom} par salle traversée + ${DAILY.perKill} par ennemi vaincu + ${DAILY.perGuardian} par gardien vaincu.`],
+      ['Évasion', `+${DAILY.win}, plus (${DAILY.timeRef} − durée en secondes), jamais négatif.`],
+      ['Classement', 'vos 10 meilleurs essais du jour, et le meilleur des 30 derniers jours.'],
+    ]),
+    note('Les cendres récoltées pendant un Défi du jour comptent normalement.'),
+  ].join('');
+}
+
+/** Every page of the wiki, in order. */
+export function renderWiki(): WikiSection[] {
+  return [
+    { id: 'basics', title: 'Bases & formules', html: basics() },
+    { id: 'weapons', title: 'Armes, Forge & styles', html: weapons() },
+    { id: 'gods', title: 'Dieux & bienfaits', html: gods() },
+    { id: 'duo', title: 'Alliances', html: alliances() },
+    { id: 'enemies', title: 'Ennemis, élites & champions', html: enemies() },
+    { id: 'bosses', title: 'Gardiens', html: guardians() },
+    { id: 'run', title: 'Déroulement & récompenses', html: run() },
+    { id: 'special', title: 'Salles spéciales & Pacte', html: specialRooms() },
+    { id: 'altar', title: 'Autel des Cendres', html: altar() },
+    { id: 'curses', title: 'Malédictions & Fardeau', html: curses() },
+    { id: 'daily', title: 'Défi du jour', html: daily() },
+  ];
+}

@@ -1,8 +1,14 @@
-import type { Element, Slot } from './boons';
+import type { Element, Rarity, Slot } from './boons';
 import type { Enemy } from './enemies';
 
 export type Reward =
-  | { kind: 'boon'; god: Element }
+  | { kind: 'boon'; god: Element; minRarity?: Rarity }
+  /** Épreuve: survive a timed onslaught for a better boon */
+  | { kind: 'trial'; god: Element }
+  /** Salle d'élite: mostly elites, for a better boon */
+  | { kind: 'elite'; god: Element }
+  /** Autel du Pacte: trade-offs, no fight */
+  | { kind: 'event' }
   | { kind: 'maxhp' }
   | { kind: 'gold' }
   | { kind: 'ash' }
@@ -84,6 +90,8 @@ export interface Bullet {
   hard?: boolean;
   /** splits into a ring (or a fan) of smaller bullets when it expires or hits a wall */
   burst?: BulletBurst;
+  /** who fired it (damage log, death screen) */
+  by?: string;
 }
 
 export interface BulletBurst {
@@ -163,7 +171,7 @@ export interface Pickup {
 }
 
 export interface Interactable {
-  kind: 'fountain' | 'merchant';
+  kind: 'fountain' | 'merchant' | 'shrine';
   x: number;
   y: number;
   r: number;

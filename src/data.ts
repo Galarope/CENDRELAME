@@ -1,4 +1,6 @@
 // Static game data: weapons, forge upgrades, biomes, permanent upgrades.
+import { BOW, FORGE_VALUES, META, PLAYER, ROOMS, SPEAR, SWORD } from './balance';
+import { cleanCurses, type CurseRanks } from './curses';
 
 export type WeaponId = 'sword' | 'spear' | 'bow';
 
@@ -40,19 +42,21 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
 
 export interface ForgeDef { id: string; weapon: WeaponId; name: string; desc: string }
 
+const F = FORGE_VALUES;
+const pc = (mult: number) => `${Math.round((mult - 1) * 100)}%`;
 export const FORGE: ForgeDef[] = [
-  { id: 'sword_edge', weapon: 'sword', name: 'Tranchant Affûté', desc: 'Vos Attaques infligent <b>+35%</b> de dégâts.' },
-  { id: 'sword_nova', weapon: 'sword', name: 'Lame Orbitale', desc: 'Votre Attaque puissante a <b>+40%</b> de portée et inflige <b>+50%</b> de dégâts.' },
-  { id: 'sword_wave', weapon: 'sword', name: 'Lame Volante', desc: 'Le 3e coup du combo projette une <b>onde tranchante</b> qui traverse les ennemis.' },
-  { id: 'sword_fast', weapon: 'sword', name: 'Frénésie', desc: 'Vos Attaques sont <b>30%</b> plus rapides.' },
-  { id: 'spear_edge', weapon: 'spear', name: 'Pointe Aiguisée', desc: 'Vos Attaques infligent <b>+35%</b> de dégâts.' },
-  { id: 'spear_multi', weapon: 'spear', name: 'Rafale Furieuse', desc: 'Votre Attaque puissante enchaîne <b>8 estocs</b> au lieu de 5.' },
-  { id: 'spear_spin', weapon: 'spear', name: 'Tourbillon', desc: 'Le coup tournoyant inflige <b>+100%</b> de dégâts et a <b>+40%</b> de portée.' },
-  { id: 'spear_fast', weapon: 'spear', name: 'Lance Vive', desc: 'Vos Attaques sont <b>30%</b> plus rapides.' },
+  { id: 'sword_edge', weapon: 'sword', name: 'Tranchant Affûté', desc: `Vos Attaques infligent <b>+${pc(F.edgeMult)}</b> de dégâts.` },
+  { id: 'sword_nova', weapon: 'sword', name: 'Lame Orbitale', desc: `Votre Attaque puissante a <b>+${pc(F.novaReach / SWORD.whirlReach)}</b> de portée et inflige <b>+${pc(F.novaDmg / SWORD.whirlDmg)}</b> de dégâts.` },
+  { id: 'sword_wave', weapon: 'sword', name: 'Lame Volante', desc: `Le 3e coup du combo projette une <b>onde tranchante</b> (<b>${F.waveDmg}</b> dégâts) qui traverse les ennemis.` },
+  { id: 'sword_fast', weapon: 'sword', name: 'Frénésie', desc: `Vos Attaques sont <b>${pc(F.fastMult)}</b> plus rapides.` },
+  { id: 'spear_edge', weapon: 'spear', name: 'Pointe Aiguisée', desc: `Vos Attaques infligent <b>+${pc(F.edgeMult)}</b> de dégâts.` },
+  { id: 'spear_multi', weapon: 'spear', name: 'Rafale Furieuse', desc: `Votre Attaque puissante enchaîne <b>${F.spearMultiCount} estocs</b> au lieu de ${SPEAR.flurryCount}.` },
+  { id: 'spear_spin', weapon: 'spear', name: 'Tourbillon', desc: `Le coup tournoyant inflige <b>+${pc(F.spearSpinDmg / SPEAR.spin)}</b> de dégâts et a <b>+${pc(F.spearSpinReach / SPEAR.spinReach)}</b> de portée.` },
+  { id: 'spear_fast', weapon: 'spear', name: 'Lance Vive', desc: `Vos Attaques sont <b>${pc(F.fastMult)}</b> plus rapides.` },
   { id: 'bow_pierce', weapon: 'bow', name: 'Flèches Perforantes', desc: 'Vos flèches <b>traversent</b> tous les ennemis.' },
-  { id: 'bow_triple', weapon: 'bow', name: 'Triple Tir', desc: 'Votre tir chargé décoche <b>3 flèches</b> (celles des côtés infligent <b>50%</b> des dégâts).' },
-  { id: 'bow_volley', weapon: 'bow', name: 'Salve Étendue', desc: 'Votre Volée décoche <b>9 flèches</b> et inflige <b>+30%</b> de dégâts.' },
-  { id: 'bow_quick', weapon: 'bow', name: 'Corde Tendue', desc: 'Votre Attaque se charge <b>45%</b> plus vite.' },
+  { id: 'bow_triple', weapon: 'bow', name: 'Triple Tir', desc: `Votre tir chargé décoche <b>${F.bowTripleCount} flèches</b> (celles des côtés infligent <b>${Math.round(F.bowTripleSide * 100)}%</b> des dégâts).` },
+  { id: 'bow_volley', weapon: 'bow', name: 'Salve Étendue', desc: `Votre Volée décoche <b>${F.bowVolleyCount} flèches</b> et inflige <b>+${pc(F.bowVolleyDmg / BOW.volleyDmg)}</b> de dégâts.` },
+  { id: 'bow_quick', weapon: 'bow', name: 'Corde Tendue', desc: `Votre Attaque se charge <b>${Math.round((1 - 1 / F.bowQuickMult) * 100)}%</b> plus vite.` },
 ];
 
 export type EnemyKind =
@@ -174,21 +178,58 @@ export const BIOMES: BiomeDef[] = [
   },
 ];
 
-export const COMBAT_ROOMS_PER_BIOME = 6;
+export const COMBAT_ROOMS_PER_BIOME = ROOMS.combatPerBiome;
 
 // ---------- Permanent progression (Autel des Cendres) ----------
 
 export interface MetaUpgrade { id: string; name: string; desc: (lvl: number) => string; max: number; cost: (lvl: number) => number; icon: string }
 
 export const META_UPGRADES: MetaUpgrade[] = [
-  { id: 'vigor', name: 'Vigueur', icon: '♥', max: 5, cost: (l) => 40 + l * 40, desc: (l) => `+10 PV max par niveau (actuel : +${l * 10})` },
-  { id: 'might', name: 'Puissance', icon: '⚔', max: 5, cost: (l) => 50 + l * 50, desc: (l) => `+6% de dégâts par niveau (actuel : +${l * 6}%)` },
+  { id: 'vigor', name: 'Vigueur', icon: '♥', max: 5, cost: (l) => 40 + l * 40, desc: (l) => `+${META.vigorHp} PV max par niveau (actuel : +${l * META.vigorHp})` },
+  { id: 'might', name: 'Puissance', icon: '⚔', max: 5, cost: (l) => 50 + l * 50, desc: (l) => `+${Math.round(META.mightDmg * 100)}% de dégâts par niveau (actuel : +${Math.round(l * META.mightDmg * 100)}%)` },
   { id: 'swift', name: 'Célérité', icon: '»', max: 2, cost: (l) => 150 + l * 150, desc: (l) => `+1 charge de Ruée par niveau (actuel : +${l})` },
-  { id: 'defy', name: 'Sursis', icon: '✚', max: 3, cost: (l) => 150 + l * 120, desc: (l) => `Revenez d’entre les morts avec 50% PV (actuel : ${l}×)` },
+  { id: 'defy', name: 'Sursis', icon: '✚', max: 3, cost: (l) => 150 + l * 120, desc: (l) => `Revenez d’entre les morts avec ${Math.round(PLAYER.reviveHp * 100)}% PV (actuel : ${l}×)` },
   { id: 'crystal', name: 'Second Orbe', icon: '●', max: 2, cost: (l) => 100 + l * 120, desc: (l) => `+1 munition de Sort par niveau (actuel : +${l})` },
-  { id: 'greed', name: 'Avarice', icon: '¤', max: 3, cost: (l) => 50 + l * 60, desc: (l) => `+25% d’or gagné et +40 or de départ par niveau (actuel : +${l * 25}%)` },
+  { id: 'greed', name: 'Avarice', icon: '¤', max: 3, cost: (l) => 50 + l * 60, desc: (l) => `+${Math.round(META.greedGold * 100)}% d’or gagné et +${META.greedStart} or de départ par niveau (actuel : +${Math.round(l * META.greedGold * 100)}%)` },
   { id: 'favor', name: 'Faveur Divine', icon: '✦', max: 3, cost: (l) => 80 + l * 90, desc: (l) => `Bienfaits rares plus fréquents (niveau ${l})` },
 ];
+
+/** One finished Défi du jour. */
+export interface DailyResult { score: number; depth: number; time: number; win: boolean; kills: number }
+
+/** One finished adventure, for the history screen (newest first, HISTORY_MAX kept). */
+export interface RunRecord {
+  /** ISO date-time of the end */
+  date: string;
+  win: boolean;
+  weapon: WeaponId;
+  style: string;
+  heat: number;
+  /** Défi du jour date, or null */
+  daily: string | null;
+  depth: number;
+  /** biome reached (0-based) */
+  biome: number;
+  kills: number;
+  time: number;
+  ash: number;
+  cause?: string;
+  boons: { id: string; level: number; rarity: number }[];
+  forge: string[];
+  bosses: { name: string; time: number }[];
+  /** top damage sources */
+  dealt: [string, number][];
+  totalDealt: number;
+  totalTaken: number;
+}
+export const HISTORY_MAX = 20;
+
+/** What the characters remember: encounter counters and the lines already said. */
+export interface TalkMemory {
+  /** `met:<key>`, `kill:<boss>`, `death:<boss>` */
+  counts: Record<string, number>;
+  seen: string[];
+}
 
 export interface MetaSave {
   ash: number; up: Record<string, number>; runs: number; wins: number; best: number; totalKills: number;
@@ -196,6 +237,18 @@ export interface MetaSave {
   ach: string[];
   /** boons and forge upgrades picked at least once during an adventure (never reset) */
   codex: string[];
+  /** weapon styles bought with ash */
+  styles: string[];
+  /** last style picked per weapon, and the last curses chosen (prep screen) */
+  lastStyle: Record<string, string>;
+  curses: CurseRanks;
+  /** highest Fardeau of a successful escape */
+  bestHeat: number;
+  /** Défi du jour: best results per date (YYYY-MM-DD), newest kept */
+  daily: Record<string, DailyResult[]>;
+  /** last adventures, newest first */
+  history: RunRecord[];
+  talk: TalkMemory;
 }
 
 const KEY = 'cendrelame.save.v1';
@@ -206,10 +259,16 @@ export function loadMeta(): MetaSave {
     if (raw) {
       const s = JSON.parse(raw) as Partial<MetaSave>;
       const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
-      return { ash: s.ash ?? 0, up: s.up ?? {}, runs: s.runs ?? 0, wins: s.wins ?? 0, best: s.best ?? 0, totalKills: s.totalKills ?? 0, ach: list(s.ach), codex: list(s.codex) };
+      const obj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, never> : {});
+      return {
+        ash: s.ash ?? 0, up: s.up ?? {}, runs: s.runs ?? 0, wins: s.wins ?? 0, best: s.best ?? 0, totalKills: s.totalKills ?? 0, ach: list(s.ach), codex: list(s.codex),
+        styles: list(s.styles), lastStyle: obj(s.lastStyle), curses: cleanCurses(s.curses), bestHeat: s.bestHeat ?? 0, daily: obj(s.daily),
+        history: Array.isArray(s.history) ? s.history.filter((r) => r && typeof r === 'object' && typeof r.date === 'string').slice(0, HISTORY_MAX) : [],
+        talk: { counts: obj(s.talk?.counts), seen: list(s.talk?.seen) },
+      };
     }
   } catch { /* ignore corrupt save */ }
-  return { ash: 0, up: {}, runs: 0, wins: 0, best: 0, totalKills: 0, ach: [], codex: [] };
+  return { ash: 0, up: {}, runs: 0, wins: 0, best: 0, totalKills: 0, ach: [], codex: [], styles: [], lastStyle: {}, curses: {}, bestHeat: 0, daily: {}, history: [], talk: { counts: {}, seen: [] } };
 }
 
 export function saveMeta(m: MetaSave) {

@@ -1,13 +1,26 @@
 import { ellipsePath, mix, shade, softShadow } from './art';
 import { sprites } from './sprites';
 import { audio } from './audio';
-import type { Element } from './boons';
+import { AFFIX, BURN, CHAMPION, ELITE, ICE, MOB_ATK, MOBS, mobDmg } from './balance';
+import { DOOM_TIME, type Element } from './boons';
+import { options } from './options';
+export { DOOM_TIME };
+
+/** Elite variants. */
+export type Affix = 'ardent' | 'swift' | 'volatile' | 'warded';
+export const AFFIXES: { id: Affix; name: string; color: string; symbol: string; desc: string }[] = [
+  { id: 'ardent', name: 'Ardent', color: '#ff8a3a', symbol: '♨', desc: `Laisse une traînée de flammes (${AFFIX.ardentDmg} dégâts, ${String(AFFIX.ardentLife).replace('.', ',')} s) en se déplaçant.` },
+  { id: 'swift', name: 'Véloce', color: '#8dffb0', symbol: '»', desc: `Agit ${Math.round((AFFIX.swiftMult - 1) * 100)} % plus vite.` },
+  { id: 'volatile', name: 'Volatile', color: '#ff5aa0', symbol: '✸', desc: `À sa mort, libère ${AFFIX.volatileCount} projectiles en cercle.` },
+  { id: 'warded', name: 'Régénérant', color: '#c8d8ff', symbol: '◈', desc: `Après ${String(AFFIX.wardDelay).replace('.', ',')} s sans être touché, régénère son armure (${Math.round(AFFIX.wardRegen * 100)} %/s).` },
+];
+export const affixDef = (a: Affix) => AFFIXES.find((x) => x.id === a)!;
 import type { EnemyKind } from './data';
 import { TAU, angleDiff, angleTo, clamp, dist, rand } from './math';
 import type { Game } from './game';
 
-/** Fatalité: delay before the mark explodes. */
-export const DOOM_TIME = 1.0;
+
+
 
 export abstract class Enemy {
   abstract kind: EnemyKind | 'boss';
@@ -52,6 +65,15 @@ export abstract class Enemy {
   windSlamDmg = 0;
   /** Rafale on a heavy target: takes extra damage while > 0 */
   offBalance = 0;
+  /** elite variants (one for an elite, two for a champion) */
+  affixes: Affix[] = [];
+  /** mid-biome mini-boss */
+  champion = false;
+  /** action speed multiplier (Frénésie curse, Véloce) */
+  haste = 1;
+  /** time since the last hit taken (Régénérant) */
+  sinceHit = 0;
+  private affixT = 0;
   isBoss = false;
   ash = 1;
   gold = 0;
@@ -73,18 +95,40 @@ export abstract class Enemy {
     this.tier = tier;
   }
 
-  makeElite() {
+  makeElite(affixes: Affix[] = []) {
     this.elite = true;
-    this.maxHp = Math.round(this.maxHp * 1.8);
+    this.maxHp = Math.round(this.maxHp * ELITE.hp);
     this.hp = this.maxHp;
-    this.maxArmor = Math.round(this.maxHp * 0.6);
+    this.maxArmor = Math.round(this.maxHp * ELITE.armor);
     this.armor = this.maxArmor;
     this.r *= 1.18;
-    this.ash = 5;
-    this.speed *= 1.1;
+    this.ash = ELITE.ash;
+    this.speed *= ELITE.speed;
+    this.affixes = affixes;
+    if (affixes.includes('swift')) this.haste *= AFFIX.swiftMult;
   }
 
-  get slow() { return this.chillT > 0 ? 0.7 : 1; } // Gel: -30% on everything the enemy does (was -45%)
+  /** Mid-biome mini-boss: an elite with much more HP and two variants. */
+  makeChampion(affixes: Affix[]) {
+    this.makeElite(affixes);
+    this.champion = true;
+    this.maxHp = Math.round(this.maxHp * CHAMPION.hp);
+    this.hp = this.maxHp;
+    this.maxArmor = Math.round(this.maxHp * ELITE.armor * 0.5);
+    this.armor = this.maxArmor;
+    this.r *= CHAMPION.scale / 1.18;
+    this.heavy = Math.max(this.heavy, CHAMPION.heavy);
+    this.ash = CHAMPION.ash;
+  }
+
+  /** Display name: champions and elites show their variants. */
+  get fullName() {
+    if (!this.affixes.length) return this.name;
+    return `${this.name} (${this.affixes.map((a) => affixDef(a).name).join(', ')})`;
+  }
+
+  /** Gel: removes ICE.slow of the speed of everything the enemy does. */
+  get slow() { return this.chillT > 0 ? 1 - ICE.slow : 1; }
   get active() { return this.spawnT <= 0 && this.alive; }
   get untargetable() { return false; }
 
@@ -104,13 +148,15 @@ export abstract class Enemy {
       this.offBalance -= dt;
       if (Math.random() < dt * 8) g.fx.particle({ x: this.x + rand(-this.r, this.r), y: this.y - rand(0, this.r * 1.6), vx: rand(-60, 60), vy: -40, color: '#8dffb0', size: 2, life: 0.4, kind: 'ember' });
     }
+    this.sinceHit += dt;
+    if (this.affixes.length) this.updateAffixes(dt, g);
     if (this.burnT > 0) {
       this.burnT -= dt;
       this.burnTick -= dt;
       if (Math.random() < dt * 14) g.fx.particle({ x: this.x + rand(-this.r, this.r), y: this.y - rand(0, this.r * 1.5), vy: -60, color: '#ff8a2a', size: 3, life: 0.5, kind: 'ember' });
       if (this.burnTick <= 0) {
-        this.burnTick = 0.5;
-        g.damageEnemy(this, this.burnDps * 0.5 * g.player.stats.burnMult, { slot: null, raw: true, elem: 'fire', color: '#ff9a4a', small: true, noFlash: true });
+        this.burnTick = BURN.tick;
+        g.damageEnemy(this, this.burnDps * BURN.tick * g.player.stats.burnMult, { slot: null, raw: true, elem: 'fire', color: '#ff9a4a', small: true, noFlash: true, src: 'Brûlure' });
       }
       if (this.burnT <= 0) this.burnDps = 0;
     }
@@ -132,10 +178,24 @@ export abstract class Enemy {
       this.kvy *= d;
     }
     if (this.stun > 0) { this.stun -= dt; }
-    else this.think(dt * this.slow, g);
+    else this.think(dt * this.slow * this.haste, g);
     this.walk += Math.hypot(this.x - this.px, this.y - this.py) * 0.09;
     this.px = this.x;
     this.py = this.y;
+  }
+
+  private updateAffixes(dt: number, g: Game) {
+    if (this.affixes.includes('ardent')) {
+      this.affixT -= dt;
+      const moving = Math.hypot(this.x - this.px, this.y - this.py) > 0.5;
+      if (this.affixT <= 0 && moving) {
+        this.affixT = AFFIX.ardentInterval;
+        g.addPool(this.x, this.y + 4, AFFIX.ardentRadius, AFFIX.ardentLife, AFFIX.ardentDmg * (1 + this.tier * AFFIX.ardentPerBiome), '#ff7a2a', `les flammes de ${this.name}`);
+      }
+    }
+    if (this.affixes.includes('warded') && this.maxArmor > 0 && this.armor < this.maxArmor && this.sinceHit > AFFIX.wardDelay) {
+      this.armor = Math.min(this.maxArmor, this.armor + this.maxArmor * AFFIX.wardRegen * dt);
+    }
   }
 
   protected moveToward(tx: number, ty: number, speed: number, dt: number) {
@@ -254,6 +314,43 @@ export abstract class Enemy {
         for (let i = 0; i < this.chill; i++) ctx.fillRect(bx + i * 6, by + 6, 4, 3); // 6 pips fit the 34 px bar
       }
     }
+    if (this.affixes.length && !this.isBoss) {
+      // variants of elites and champions, always readable
+      ctx.save();
+      ctx.font = `bold ${this.champion ? 13 : 11}px Georgia, serif`;
+      ctx.textAlign = 'center';
+      const ty = this.y - this.r * 2.2 - 22;
+      const txt = this.affixes.map((a) => (options.colorblind ? `${affixDef(a).symbol} ` : '') + affixDef(a).name).join(' · ');
+      ctx.fillStyle = 'rgba(0,0,0,0.7)';
+      ctx.fillText(txt, this.x + 1, ty + 1);
+      ctx.fillStyle = affixDef(this.affixes[0]).color;
+      ctx.fillText(txt, this.x, ty);
+      ctx.restore();
+    }
+    if (options.colorblind && !this.isBoss) this.drawStatusSymbols(ctx);
+  }
+
+  /** Colour-blind mode: one symbol per status, above the health bar. */
+  private drawStatusSymbols(ctx: CanvasRenderingContext2D) {
+    const s: [string, string][] = [];
+    if (this.burnT > 0) s.push(['♨', '#ff8a2a']);
+    if (this.chillT > 0) s.push([`❄${this.chill}`, '#9fe9ff']);
+    if (this.doomT > 0) s.push(['☾', '#c07bff']);
+    if (this.offBalance > 0) s.push(['≋', '#8dffb0']);
+    if (!s.length) return;
+    ctx.save();
+    ctx.font = 'bold 12px "Segoe UI Symbol", Georgia, serif';
+    ctx.textAlign = 'left';
+    const y = this.y - this.r * 2.2 - (this.affixes.length ? 36 : 22);
+    let x = this.x - s.length * 9;
+    for (const [t, c] of s) {
+      ctx.fillStyle = 'rgba(0,0,0,0.75)';
+      ctx.fillText(t, x + 1, y + 1);
+      ctx.fillStyle = c;
+      ctx.fillText(t, x, y);
+      x += ctx.measureText(t).width + 5;
+    }
+    ctx.restore();
   }
 }
 
@@ -288,7 +385,7 @@ export class Shade extends Enemy {
         this.st -= dt;
         this.x += this.dir.x * 560 * dt;
         this.y += this.dir.y * 560 * dt;
-        if (!this.struck && this.touchPlayer(g, 6)) { this.struck = true; g.damagePlayer(8 + this.tier * 2, this.x, this.y, this.name); }
+        if (!this.struck && this.touchPlayer(g, 6)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.shade.lunge, this.tier), this.x, this.y, this.name); }
         if (this.st <= 0) { this.state = 'recover'; this.st = 0.65; }
         break;
       case 'recover':
@@ -323,7 +420,7 @@ export class Archer extends Enemy {
         this.st -= dt;
         if (this.st > 0.25) this.face = a;
         if (this.st <= 0) {
-          g.addBullet(this.x, this.y - 12, this.face, 520, 8, '#ff6060', 7, { shape: 'blade' });
+          g.addBullet(this.x, this.y - 12, this.face, 520, mobDmg(MOB_ATK.archer.arrow, this.tier), '#ff6060', 7, { shape: 'blade' });
           audio.play('shoot');
           this.state = 'chase';
           this.cd = rand(1.8, 2.8);
@@ -351,7 +448,7 @@ export class Skeleton extends Enemy {
         if (d < 62) {
           this.state = 'windup';
           this.st = 0.4;
-          g.zone('cone', this.x, this.y, 74, { ang: this.face, w: 0.95, delay: 0.4, dmg: 6 + this.tier * 2, follow: this, by: this.name });
+          g.zone('cone', this.x, this.y, 74, { ang: this.face, w: 0.95, delay: 0.4, dmg: mobDmg(MOB_ATK.skeleton.slash, this.tier), follow: this, by: this.name });
         }
         break;
       case 'windup':
@@ -400,7 +497,7 @@ export class Necro extends Enemy {
           audio.play('spawn', 0.6);
         } else if (this.boltCd <= 0 && g.lineOfSight(this.x, this.y, p.x, p.y)) {
           this.boltCd = rand(2.4, 3.4);
-          g.addBullet(this.x, this.y - 34, a, 190, 8 + this.tier * 2, '#7dff9a', 9, { turn: 0.9, life: 4, shape: 'skull' });
+          g.addBullet(this.x, this.y - 34, a, 190, mobDmg(MOB_ATK.necro.skull, this.tier), '#7dff9a', 9, { turn: 0.9, life: 4, shape: 'skull' });
           audio.play('shoot');
         }
         break;
@@ -439,7 +536,7 @@ export class Brute extends Enemy {
           this.st = 0.85;
           this.tx = this.x + Math.cos(this.face) * 55;
           this.ty = this.y + Math.sin(this.face) * 55;
-          g.zone('circle', this.tx, this.ty, 120, { delay: 0.85, dmg: 16, by: this.name, onBoom: () => { g.shake(6, 0.2); audio.play('slam'); } });
+          g.zone('circle', this.tx, this.ty, 120, { delay: 0.85, dmg: mobDmg(MOB_ATK.brute.slam, this.tier), by: this.name, onBoom: () => { g.shake(6, 0.2); audio.play('slam'); } });
         }
         break;
       case 'windup':
@@ -497,7 +594,7 @@ export class Charger extends Enemy {
         this.x += this.dir.x * (760 + this.tier * 40) * dt;
         this.y += this.dir.y * (760 + this.tier * 40) * dt;
         if (Math.random() < 0.6) g.fx.particle({ x: this.x, y: this.y + 8, color: 'rgba(160,120,90,0.6)', size: 6, kind: 'smoke', glow: false, life: 0.4 });
-        if (!this.struck && this.touchPlayer(g, 4)) { this.struck = true; g.damagePlayer(14 + this.tier * 3, this.x, this.y, this.name); }
+        if (!this.struck && this.touchPlayer(g, 4)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.charger.charge, this.tier), this.x, this.y, this.name); }
         if (this.hitWall) {
           this.stun = 1.1;
           g.shake(5, 0.15);
@@ -568,8 +665,8 @@ export class Salamander extends Enemy {
             const dur = 0.85 + i * 0.14;
             g.lob(this.x, this.y - 16, tx, ty, dur, '#ff7a2a', 120, 9);
             g.zone('circle', tx, ty, 62, {
-              delay: dur, dmg: 10 + this.tier * 2, color: '255,120,40', by: this.name,
-              onBoom: () => g.addPool(tx, ty, 52, 2.2, 5, '#ff6a1a'),
+              delay: dur, dmg: mobDmg(MOB_ATK.salamander.spit, this.tier), color: '255,120,40', by: this.name,
+              onBoom: () => g.addPool(tx, ty, 52, 2.2, mobDmg(MOB_ATK.salamander.pool, this.tier), '#ff6a1a'),
             });
           }
           audio.play('shoot');
@@ -602,8 +699,8 @@ export class Golem extends Enemy {
           this.tx = tx;
           this.ty = ty;
           g.zone('circle', tx, ty, 115, {
-            delay: 0.9, dmg: 16 + this.tier * 3, color: '255,90,30', by: this.name,
-            onBoom: () => { g.addPool(tx, ty, 70, 3, 6, '#ff5a10'); g.shake(7, 0.2); audio.play('slam'); },
+            delay: 0.9, dmg: mobDmg(MOB_ATK.golem.slam, this.tier), color: '255,90,30', by: this.name,
+            onBoom: () => { g.addPool(tx, ty, 70, 3, mobDmg(MOB_ATK.golem.pool, this.tier), '#ff5a10'); g.shake(7, 0.2); audio.play('slam'); },
           });
         }
         break;
@@ -622,7 +719,7 @@ export class Golem extends Enemy {
       const m = g.spawnEnemy('magmalet', this.x + s * 22, this.y + 6, true);
       m.spawnT = m.spawnDur = 0.25;
     }
-    g.addPool(this.x, this.y, 60, 2.5, 6, '#ff5a10');
+    g.addPool(this.x, this.y, 60, 2.5, mobDmg(MOB_ATK.golem.pool, this.tier), '#ff5a10');
   }
 }
 
@@ -654,7 +751,7 @@ export class Magmalet extends Enemy {
         this.st -= dt;
         this.x += this.dir.x * 540 * dt;
         this.y += this.dir.y * 540 * dt;
-        if (!this.struck && this.touchPlayer(g, 4)) { this.struck = true; g.damagePlayer(6 + this.tier * 2, this.x, this.y, this.name); }
+        if (!this.struck && this.touchPlayer(g, 4)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.magmalet.lunge, this.tier), this.x, this.y, this.name); }
         if (this.st <= 0) { this.state = 'recover'; this.st = 0.5; }
         break;
       case 'recover':
@@ -677,7 +774,7 @@ export class Knight extends Enemy {
   constructor(x: number, y: number, s: number, tier: number) { super(x, y, 150 * s, 20, 100, tier); this.heavy = 0.55; this.ash = 3; this.gold = 2; this.spawnColor = '#ffd36b'; }
   blockFactor(fx: number, fy: number) {
     if (this.state === 'tired' || this.stun > 0) return 1;
-    return Math.abs(angleDiff(this.face, angleTo(this.x, this.y, fx, fy))) < 1.15 ? 0.15 : 1;
+    return Math.abs(angleDiff(this.face, angleTo(this.x, this.y, fx, fy))) < 1.15 ? MOBS.knightBlock : 1;
   }
   private turn(dt: number, a: number, rate: number) {
     const d = angleDiff(this.face, a);
@@ -708,7 +805,7 @@ export class Knight extends Enemy {
         this.st -= dt;
         this.x += this.dir.x * 560 * dt;
         this.y += this.dir.y * 560 * dt;
-        if (!this.struck && this.touchPlayer(g, 12)) { this.struck = true; g.damagePlayer(12 + this.tier * 2, this.x, this.y, this.name); }
+        if (!this.struck && this.touchPlayer(g, 12)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.knight.charge, this.tier), this.x, this.y, this.name); }
         if (this.st <= 0) {
           this.combo++;
           if (this.combo < 2) this.startWindup(g, 0.35);
@@ -750,7 +847,7 @@ export class Seraph extends Enemy {
       case 'channel':
         this.st -= dt;
         if (this.st <= 0) {
-          for (const off of [-0.55, 0, 0.55]) g.addBullet(this.x, this.y - 46, a + off, 215, 9 + this.tier * 2, '#ffd86a', 9, { turn: 1.25, life: 4.5, shape: 'orb' });
+          for (const off of [-0.55, 0, 0.55]) g.addBullet(this.x, this.y - 46, a + off, 215, mobDmg(MOB_ATK.seraph.orbs, this.tier), '#ffd86a', 9, { turn: 1.25, life: 4.5, shape: 'orb' });
           audio.play('shoot');
           this.shots++;
           if (this.shots % 2 === 0) { this.state = 'fadeOut'; this.st = 0.3; }
@@ -822,7 +919,7 @@ export class Diver extends Enemy {
         this.x += this.dir.x * 950 * dt;
         this.y += this.dir.y * 950 * dt;
         if (Math.random() < 0.8) g.fx.particle({ x: this.x, y: this.y - 24, color: '#bff6ff', size: 2.5, life: 0.3 });
-        if (!this.struck && this.touchPlayer(g, 2)) { this.struck = true; g.damagePlayer(8 + this.tier * 2, this.x, this.y, this.name); }
+        if (!this.struck && this.touchPlayer(g, 2)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.diver.dive, this.tier), this.x, this.y, this.name); }
         if (this.st <= 0 || this.hitWall) { this.state = 'recover'; this.st = 0.6; }
         break;
       case 'recover':
@@ -860,7 +957,7 @@ export class Prism extends Enemy {
             this.spinDir = Math.random() < 0.5 ? 1 : -1;
           } else {
             const n = 14;
-            for (let i = 0; i < n; i++) g.addBullet(this.x, this.y - 40, (i / n) * TAU + this.anim, 200, 8 + this.tier * 2, '#ff9ad8', 8);
+            for (let i = 0; i < n; i++) g.addBullet(this.x, this.y - 40, (i / n) * TAU + this.anim, 200, mobDmg(MOB_ATK.prism.ring, this.tier), '#ff9ad8', 8);
             g.fx.ring(this.x, this.y - 40, 10, 60, '#ffc0e8', 0.3, 4);
             audio.play('shoot');
             this.state = 'chase';
@@ -874,7 +971,7 @@ export class Prism extends Enemy {
         this.timer -= dt;
         if (this.timer <= 0) {
           this.timer = 0.12;
-          for (let i = 0; i < 4; i++) g.addBullet(this.x, this.y - 40, this.rot + (i * Math.PI) / 2, 250, 8 + this.tier * 2, '#ffb0e0', 7);
+          for (let i = 0; i < 4; i++) g.addBullet(this.x, this.y - 40, this.rot + (i * Math.PI) / 2, 250, mobDmg(MOB_ATK.prism.spin, this.tier), '#ffb0e0', 7);
           audio.play('shoot', 0.35);
         }
         if (this.st <= 0) { this.state = 'chase'; this.cd = rand(2.2, 2.8); }
@@ -924,8 +1021,8 @@ export class Toad extends Enemy {
           this.from = { x: this.x, y: this.y };
           this.to = { x: tx, y: ty };
           g.zone('circle', tx, ty, 72, {
-            delay: this.st + this.leapDur, dmg: 13 + this.tier * 3, color: '140,255,80', by: this.name,
-            onBoom: () => { if (this.alive) g.addPool(tx, ty, 62, 2.6, 6, POISON, 'une flaque de poison'); },
+            delay: this.st + this.leapDur, dmg: mobDmg(MOB_ATK.toad.leap, this.tier), color: '140,255,80', by: this.name,
+            onBoom: () => { if (this.alive) g.addPool(tx, ty, 62, 2.6, mobDmg(MOB_ATK.toad.pool, this.tier), POISON, 'une flaque de poison'); },
           });
         }
         break;
@@ -971,7 +1068,7 @@ export class Jelly extends Enemy {
         if (this.cd <= 0) {
           this.state = 'pulse';
           this.st = 0.85;
-          g.zone('circle', this.x, this.y, 95, { delay: this.st, dmg: 10 + this.tier * 2, color: '90,255,215', by: this.name, follow: this });
+          g.zone('circle', this.x, this.y, 95, { delay: this.st, dmg: mobDmg(MOB_ATK.jelly.pulse, this.tier), color: '90,255,215', by: this.name, follow: this });
           audio.play('charge', 0.35);
         }
         break;
@@ -980,7 +1077,7 @@ export class Jelly extends Enemy {
         if (this.st <= 0) {
           const n = 8;
           const off = rand(0, TAU);
-          for (let i = 0; i < n; i++) g.addBullet(this.x, this.y - 30, off + (i / n) * TAU, 150, 9 + this.tier * 2, '#7affe0', 8, { life: 4, shape: 'bubble' });
+          for (let i = 0; i < n; i++) g.addBullet(this.x, this.y - 30, off + (i / n) * TAU, 150, mobDmg(MOB_ATK.jelly.bubbles, this.tier), '#7affe0', 8, { life: 4, shape: 'bubble' });
           audio.play('pop', 0.6);
           this.state = 'chase';
           this.cd = rand(2.4, 3.2);
@@ -1020,7 +1117,7 @@ export class Crab extends Enemy {
         if (this.cd <= 0 && d < 150) {
           this.state = 'pinch';
           this.st = 0.55;
-          g.zone('cone', this.x, this.y, 125, { ang: a, w: 0.75, delay: this.st, dmg: 15 + this.tier * 3, color: '255,120,80', by: this.name, follow: this });
+          g.zone('cone', this.x, this.y, 125, { ang: a, w: 0.75, delay: this.st, dmg: mobDmg(MOB_ATK.crab.pinch, this.tier), color: '255,120,80', by: this.name, follow: this });
         }
         break;
       }
@@ -1066,7 +1163,7 @@ export class Siren extends Enemy {
           if (this.sub <= 0 && this.shot < 7) {
             this.sub = 0.075;
             const wave = Math.sin(this.shot * 0.9) * 0.28;
-            g.addBullet(this.x, this.y - 26, a + wave, 270, 8 + this.tier * 2, '#7affe0', 7, { life: 3.5, shape: 'bubble' });
+            g.addBullet(this.x, this.y - 26, a + wave, 270, mobDmg(MOB_ATK.siren.song, this.tier), '#7affe0', 7, { life: 3.5, shape: 'bubble' });
             this.shot++;
             audio.play('shoot', 0.4);
           }
@@ -1112,7 +1209,7 @@ export class Polyp extends Enemy {
     this.face = angleTo(this.x, this.y, p.x, p.y);
     this.bite -= dt;
     this.moveToward(p.x, p.y, this.speed * (0.75 + Math.sin(this.anim * 6) * 0.35), dt);
-    if (this.bite <= 0 && this.touchPlayer(g, 2)) { this.bite = 0.9; g.damagePlayer(5 + this.tier * 2, this.x, this.y, this.name); }
+    if (this.bite <= 0 && this.touchPlayer(g, 2)) { this.bite = 0.9; g.damagePlayer(mobDmg(MOB_ATK.polyp.bite, this.tier), this.x, this.y, this.name); }
   }
 }
 
@@ -1164,7 +1261,7 @@ export class Wolf extends Enemy {
         this.x += this.dir.x * 920 * dt;
         this.y += this.dir.y * 920 * dt;
         if (Math.random() < 0.5) g.fx.particle({ x: this.x, y: this.y + 6, color: '#ffffff', size: 3, kind: 'shard', life: 0.4 });
-        if (!this.struck && this.touchPlayer(g, 6)) { this.struck = true; g.damagePlayer((this.small ? 6 : 12) + this.tier * 3, this.x, this.y, this.name); }
+        if (!this.struck && this.touchPlayer(g, 6)) { this.struck = true; g.damagePlayer(mobDmg(this.small ? MOB_ATK.wolf.pupPounce : MOB_ATK.wolf.pounce, this.tier), this.x, this.y, this.name); }
         if (this.st <= 0 || this.hitWall) { this.state = 'recover'; this.st = 0.55; }
         break;
       case 'recover':
@@ -1197,8 +1294,8 @@ export class Wisp extends Enemy {
         if (this.st <= 0) {
           // a big shard that shatters into a fan just before reaching the player
           const life = clamp((d - 110) / 250, 0.35, 1.6);
-          g.addBullet(this.x, this.y - 34, a, 250, 10 + this.tier * 2, '#bfe8ff', 10, {
-            life, shape: 'shard', burst: { n: 5, speed: 300, dmg: 7 + this.tier * 2, color: '#e8f6ff', r: 6, fan: 1.1 },
+          g.addBullet(this.x, this.y - 34, a, 250, mobDmg(MOB_ATK.wisp.shard, this.tier), '#bfe8ff', 10, {
+            life, shape: 'shard', burst: { n: 5, speed: 300, dmg: mobDmg(MOB_ATK.wisp.splinters, this.tier), color: '#e8f6ff', r: 6, fan: 1.1 },
           });
           audio.play('shoot', 0.6);
           this.state = 'chase';
@@ -1232,7 +1329,7 @@ export class Sentinel extends Enemy {
           this.st = 0.95;
           for (const off of [-0.32, 0, 0.32]) {
             g.zone('line', this.x, this.y, 560, {
-              ang: a + off, w: 17, delay: this.st, dmg: 13 + this.tier * 2, color: '150,215,255', by: this.name,
+              ang: a + off, w: 17, delay: this.st, dmg: mobDmg(MOB_ATK.sentinel.beams, this.tier), color: '150,215,255', by: this.name,
               onBoom: () => {
                 // ice spikes along the line
                 for (let k = 1; k < 9; k++) g.fx.particle({ x: this.x + Math.cos(a + off) * k * 62, y: this.y + Math.sin(a + off) * k * 62, vy: -80, color: '#e8f6ff', size: 4, life: 0.4, kind: 'shard' });
@@ -1271,8 +1368,8 @@ export class Yeti extends Enemy {
           if (this.slam) {
             this.st = 0.8;
             g.zone('circle', this.x, this.y, 140, {
-              delay: this.st, dmg: 18 + this.tier * 3, color: '170,220,255', by: this.name, follow: this,
-              onBoom: () => { if (this.alive) { g.addPool(this.x, this.y, 95, 2.8, 5, '#9fdcff', 'une plaque de givre'); g.shake(6, 0.2); audio.play('slam', 0.7); } },
+              delay: this.st, dmg: mobDmg(MOB_ATK.yeti.slam, this.tier), color: '170,220,255', by: this.name, follow: this,
+              onBoom: () => { if (this.alive) { g.addPool(this.x, this.y, 95, 2.8, mobDmg(MOB_ATK.yeti.frost, this.tier), '#9fdcff', 'une plaque de givre'); g.shake(6, 0.2); audio.play('slam', 0.7); } },
             });
           } else {
             this.st = 0.55;
@@ -1289,7 +1386,7 @@ export class Yeti extends Enemy {
             const ty = p.y + p.vy * 0.4;
             const dur = 0.9;
             g.lob(this.x, this.y - 60, tx, ty, dur, '#f4faff', 150, 13);
-            g.zone('circle', tx, ty, 72, { delay: dur, dmg: 14 + this.tier * 3, color: '190,230,255', by: this.name });
+            g.zone('circle', tx, ty, 72, { delay: dur, dmg: mobDmg(MOB_ATK.yeti.boulder, this.tier), color: '190,230,255', by: this.name });
             audio.play('swingHeavy', 0.7);
           }
           this.state = 'recover';

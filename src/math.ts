@@ -4,11 +4,39 @@ export interface Circle { x: number; y: number; r: number }
 
 export const TAU = Math.PI * 2;
 
+// ---- random source: Math.random by default; a seeded stream while generating the daily run
+let source: () => number = Math.random;
+/** The current random source (seeded during level generation of a daily run). */
+export const random = () => source();
+/** Runs fn with another random source, then restores the previous one. */
+export function withRandom<T>(src: () => number, fn: () => T): T {
+  const prev = source;
+  source = src;
+  try { return fn(); } finally { source = prev; }
+}
+/** Small seedable PRNG (mulberry32): same seed, same sequence. */
+export function seededRandom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+/** Stable numeric seed from a string (e.g. a date). */
+export function hashString(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+
 export const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-export const rand = (a: number, b: number) => a + Math.random() * (b - a);
+export const rand = (a: number, b: number) => a + random() * (b - a);
 export const randInt = (a: number, b: number) => Math.floor(rand(a, b + 1));
-export const chance = (p: number) => Math.random() < p;
+export const chance = (p: number) => random() < p;
 export const dist = (ax: number, ay: number, bx: number, by: number) => Math.hypot(bx - ax, by - ay);
 export const dist2 = (ax: number, ay: number, bx: number, by: number) => (bx - ax) ** 2 + (by - ay) ** 2;
 export const angleTo = (ax: number, ay: number, bx: number, by: number) => Math.atan2(by - ay, bx - ax);
@@ -16,12 +44,12 @@ export const smooth = (t: number) => t * t * (3 - 2 * t);
 export const easeOut = (t: number) => 1 - (1 - t) * (1 - t);
 
 export function pick<T>(arr: readonly T[]): T {
-  return arr[Math.floor(Math.random() * arr.length)];
+  return arr[Math.floor(random() * arr.length)];
 }
 
 export function shuffle<T>(arr: T[]): T[] {
   for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(random() * (i + 1));
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
   return arr;
@@ -30,7 +58,7 @@ export function shuffle<T>(arr: T[]): T[] {
 export function weightedPick<T>(items: { item: T; w: number }[]): T {
   let total = 0;
   for (const it of items) total += Math.max(0, it.w);
-  let r = Math.random() * total;
+  let r = random() * total;
   for (const it of items) {
     r -= Math.max(0, it.w);
     if (r <= 0) return it.item;

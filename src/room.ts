@@ -1,6 +1,7 @@
 import { BIOMES, type BiomeDef } from './data';
-import { GODS, deName } from './boons';
-import { TAU, circleRect, dist, rand, randInt, rectsOverlap, type Rect } from './math';
+import { GODS, RARITY, deName } from './boons';
+import { RUN, TRIAL } from './balance';
+import { TAU, circleRect, dist, rand, randInt, random, rectsOverlap, type Rect } from './math';
 import type { Reward } from './types';
 import { sprites } from './sprites';
 
@@ -27,7 +28,7 @@ export class Room {
   base!: HTMLCanvasElement;
   overlay!: HTMLCanvasElement;
   entrance: { x: number; y: number };
-  seed = Math.floor(Math.random() * 100000);
+  seed = Math.floor(random() * 100000);
   B: BiomeDef;
 
   constructor(public kind: RoomKind, public biome: number, public depth: number) {
@@ -121,8 +122,8 @@ export class Room {
   private genUrns() {
     const n = randInt(3, 7);
     for (let i = 0; i < n * 5 && this.urns.length < n; i++) {
-      const edge = Math.random() < 0.6;
-      const x = edge ? (Math.random() < 0.5 ? rand(40, 90) : rand(this.w - 90, this.w - 40)) : rand(60, this.w - 60);
+      const edge = random() < 0.6;
+      const x = edge ? (random() < 0.5 ? rand(40, 90) : rand(this.w - 90, this.w - 40)) : rand(60, this.w - 60);
       const y = rand(120, this.h - 120);
       if (dist(x, y, this.entrance.x, this.entrance.y) < 160) continue;
       if (this.isFree(x, y, 22)) this.urns.push({ x, y, r: 15, alive: true });
@@ -229,6 +230,9 @@ export class Room {
 export function rewardColor(r: Reward): string {
   switch (r.kind) {
     case 'boon': return GODS[r.god].color;
+    case 'trial': return '#ffb347';
+    case 'elite': return '#ffd84a';
+    case 'event': return '#c07bff';
     case 'maxhp': return '#ff4a5a';
     case 'gold': return '#ffcf3a';
     case 'ash': return '#ff9a6a';
@@ -244,6 +248,9 @@ export function rewardColor(r: Reward): string {
 export function rewardGlyph(r: Reward): string {
   switch (r.kind) {
     case 'boon': return GODS[r.god].symbol;
+    case 'trial': return '⧗';
+    case 'elite': return '♜';
+    case 'event': return '⛧';
     case 'maxhp': return '♥';
     case 'gold': return '¤';
     case 'ash': return '✦';
@@ -260,6 +267,9 @@ export function rewardGlyph(r: Reward): string {
 export function rewardShort(r: Reward): string {
   switch (r.kind) {
     case 'boon': return GODS[r.god].name;
+    case 'trial': return 'Épreuve';
+    case 'elite': return 'Élites';
+    case 'event': return 'Pacte';
     case 'maxhp': return 'Cœur de Titan';
     case 'forge': return 'Forge';
     default: return rewardName(r);
@@ -289,8 +299,11 @@ export function drawRewardLabel(ctx: CanvasRenderingContext2D, r: Reward, x: num
 
 export function rewardName(r: Reward): string {
   switch (r.kind) {
-    case 'boon': return `Bienfait ${deName(GODS[r.god].name)}`;
-    case 'maxhp': return 'Cœur de Titan (+25 PV max)';
+    case 'boon': return r.minRarity ? `Bienfait ${deName(GODS[r.god].name)} (${RARITY[r.minRarity].name} ou mieux)` : `Bienfait ${deName(GODS[r.god].name)}`;
+    case 'trial': return `Épreuve ${deName(GODS[r.god].name)} : survivez ${TRIAL.duration} s`;
+    case 'elite': return `Salle d’élite ${deName(GODS[r.god].name)}`;
+    case 'event': return 'Autel du Pacte';
+    case 'maxhp': return `Cœur de Titan (+${RUN.maxHpGain} PV max)`;
     case 'gold': return 'Trésor';
     case 'ash': return 'Cendres';
     case 'forge': return 'Marteau de la Forge';
@@ -319,4 +332,17 @@ export function drawRewardIcon(ctx: CanvasRenderingContext2D, r: Reward, x: numb
   ctx.textBaseline = 'middle';
   ctx.fillText(rewardGlyph(r), x, y + 1);
   ctx.restore();
+}
+
+/** Clamps a circle to a room's floor (w × h). Returns the inward normal when it had to clamp. */
+export function keepInRoom(c: { x: number; y: number; r: number }, w: number, h: number): { x: number; y: number } | null {
+  const x = Math.min(Math.max(c.x, c.r), w - c.r);
+  const y = Math.min(Math.max(c.y, c.r), h - c.r);
+  if (x === c.x && y === c.y) return null;
+  const nx = Math.sign(x - c.x);
+  const ny = Math.sign(y - c.y);
+  const l = Math.hypot(nx, ny);
+  c.x = x;
+  c.y = y;
+  return { x: nx / l, y: ny / l };
 }

@@ -8,6 +8,7 @@ import type { Game } from './game';
 import { FLURRY_GAP, type Player } from './player';
 import type { Room, Trap, Urn } from './room';
 import { BIOMES, type Theme } from './data';
+import { CHAMPION } from './balance';
 import type { Rect } from './math';
 
 const T = 64; // world tile size (16 px × 4)
@@ -144,7 +145,7 @@ class SpriteStyle {
     const fr = Math.floor(e.anim * (moving ? 10 : 6)) % 4;
     const base = moving && def.run ? def.run : def.idle;
     const name = `${base}_f${fr}`;
-    const scale = def.scale * (e.elite ? 1.15 : 1) * (e.minion ? 0.85 : 1);
+    const scale = def.scale * (e.champion ? CHAMPION.scale : e.elite ? 1.15 : 1) * (e.minion ? 0.85 : 1);
     const flip = Math.cos(e.face) < 0;
     const y = e.y + e.r * 0.55 - e.lift;
     const alpha = e.visAlpha;

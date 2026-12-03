@@ -1,38 +1,46 @@
 import { audio } from './audio';
 import { checkDerived, record, unlock, type AchievementDef } from './achievements';
+import { AFFIX, BOSS, BURN, CAST, CHAIN, CHAMPION, COMBUSTION_RADIUS, DAILY, DASH_BLAST, ELITE, ELITE_ROOM, FIRESTORM_RADIUS, ICE, META, MOBS, PACT, PLAYER, REAPER_THRESHOLD, ROOMS, RUN, SHOP, TRIAL } from './balance';
+import { CURSES, CURSE_PHASE2, TIMER_DPS, TIMER_LIMITS, curseRank, curseValue, heat, heatAshMult, type CurseRanks } from './curses';
+import { RunLog } from './runlog';
+import { options, saveOptions } from './options';
+import { STYLES, styleById } from './styles';
+import { REVIVE_FX_TIME as HUD_REVIVE_FX_TIME, drawHUD } from './hud';
+import { renderWiki } from './wiki';
+import { recall, remember, say, type TalkCtx, type TalkKey } from './dialogue';
 import {
   BOONS, DOOM_CAP, DOOM_SPLASH, DOOM_SPLASH_R, DOOM_STACK, ELEMENTS, GODS, OFF_BALANCE_DMG, OFF_BALANCE_HEAVY, OFF_BALANCE_TIME,
-  deName, makeOffer, makeUpgradeOffer, windImpact, type Element, type Offer, type OwnedBoon, type Slot,
+  RARITY, deName, makeOffer, makeUpgradeOffer, windImpact, type Element, type Offer, type OwnedBoon, type Rarity, type Slot,
 } from './boons';
 import { Boss, createBoss } from './boss';
-import { BIOMES, COMBAT_ROOMS_PER_BIOME, FORGE, META_UPGRADES, WEAPONS, loadMeta, metaLvl, saveMeta, type EnemyKind, type MetaSave, type WeaponId } from './data';
-import { DOOM_TIME, Enemy, createEnemy } from './enemies';
+import { BIOMES, COMBAT_ROOMS_PER_BIOME, FORGE, HISTORY_MAX, META_UPGRADES, WEAPONS, loadMeta, metaLvl, saveMeta, type EnemyKind, type MetaSave, type WeaponId } from './data';
+import { AFFIXES, DOOM_TIME, Enemy, createEnemy, type Affix } from './enemies';
 import { Fx } from './fx';
-import { Input } from './input';
-import { TAU, angleDiff, angleTo, chance, clamp, dist, distToSegment, lerp, pick, rand, randInt, resolveCircleRect, segmentHitsRect, shuffle, weightedPick } from './math';
+import { Input, keyLabel } from './input';
+import { TAU, angleDiff, angleTo, chance, clamp, dist, distToSegment, hashString, lerp, pick, rand, randInt, resolveCircleRect, seededRandom, segmentHitsRect, shuffle, weightedPick, withRandom } from './math';
 import { Player, SLOT_CAP } from './player';
 import { INK, glow, glowTexture, magicOrb, rgba, shade, softShadow } from './art';
 import { sprites } from './sprites';
-import { FACE, Room, WALL, drawRewardIcon, rewardColor, rewardName } from './room';
+import { FACE, Room, WALL, drawRewardIcon, keepInRoom, rewardColor, rewardName } from './room';
 import type { Bullet, BulletOpts, Hitbox, Interactable, Lob, Pickup, PlayerProj, Pool, Reward, Telegraph } from './types';
 import { UI, type ChoiceOption, type TrainingConfig } from './ui';
 
-// ---- balance knobs
-/** Every gold / ash gain is scaled by this. */
-const RESOURCE_MULT = 0.8;
-/** Chance of a health potion dropping from kills and urns, relative to the base rates. */
-const HEAL_DROP_MULT = 0.8;
-/** Enemies of ordinary rooms (not boss summons): extra HP and damage. */
-const MOB_HP_MULT = 1.21;
-const MOB_DMG_MULT = 1.18;
-/** Gel stacks needed for an Éclat (was 5: it procced too often). */
-const SHATTER_STACKS = 6;
-/** Fountain of the antechamber, before each boss: share of max HP restored. */
-const FOUNTAIN_HEAL = 0.35;
+// balance knobs: see balance.ts (also read by the in-game wiki)
+const RESOURCE_MULT = RUN.resourceMult;
+const HEAL_DROP_MULT = RUN.healDropMult;
+const MOB_HP_MULT = MOBS.roomHp;
+const MOB_DMG_MULT = MOBS.roomDmg;
+const SHATTER_STACKS = ICE.stacks;
+const FOUNTAIN_HEAL = RUN.fountainHeal;
+/** Champion of each biome: the heaviest enemy of its pool. */
+const CHAMPION_KIND: EnemyKind[] = ['brute', 'golem', 'crab', 'yeti', 'knight'];
+/** Damage log labels. */
+const SLOT_LABEL: Record<Exclude<Slot, 'passive'>, string> = { attack: 'Attaque', special: 'Attaque puissante', cast: 'Sort', dash: 'Ruée' };
+const ELEM_LABEL: Record<Element, string> = { fire: 'Brûlure', ice: 'Éclat de Gel', lightning: 'Éclair', wind: 'Rafale (impacts)', shadow: 'Fatalité' };
 
 const TRAIN_KEY = 'cendrelame.training';
 function loadTraining(): TrainingConfig {
-  const def: TrainingConfig = { weapon: 'sword', boss: 0, boons: [], rarity: 0, level: 1, forge: [], altar: true, phase2: false };
+  const def: TrainingConfig = { weapon: 'sword', style: 'sword_base', boss: 0, boons: [], rarity: 0, level: 1, forge: [], altar: true, phase2: false };
   try {
     const raw = localStorage.getItem(TRAIN_KEY);
     if (!raw) return def;
@@ -43,6 +51,7 @@ function loadTraining(): TrainingConfig {
     c.forge = (Array.isArray(c.forge) ? c.forge : []).filter((id) => FORGE.some((f) => f.id === id && f.weapon === c.weapon));
     c.rarity = clamp(Math.floor(Number(c.rarity) || 0), 0, 3) as TrainingConfig['rarity'];
     c.level = clamp(Math.floor(Number(c.level) || 1), 1, 5);
+    c.style = styleById(c.style, c.weapon).id;
     return c;
   } catch { return def; }
 }
@@ -62,13 +71,31 @@ interface RunState {
   forgeTaken: boolean;
   shopSeen: boolean;
   weapon: WeaponId;
+  style: string;
+  curses: CurseRanks;
+  /** Défi du jour: its date (YYYY-MM-DD), null for a normal adventure */
+  daily: string | null;
+  guardians: number;
+  /** special rooms already met in this biome */
+  specialSeen: string[];
 }
+
+/** What a combat room is about. */
+type RoomMode = 'normal' | 'trial' | 'elite' | 'champion';
+
+/** Prep screen choices. */
+export interface PrepConfig { weapon: WeaponId; style: string; curses: CurseRanks }
+
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 
 interface ShopItem { opt: ChoiceOption; buy: () => void; sold: boolean }
 
 const VIEW_H = 800;
 /** Duration of the full-screen effect when a Sursis (death defiance) is used. */
-const REVIVE_FX_TIME = 2.4;
+const REVIVE_FX_TIME = HUD_REVIVE_FX_TIME;
 const rgbHex = (c: string) => '#' + c.split(',').slice(0, 3).map((v) => Math.max(0, Math.min(255, parseInt(v, 10) || 0)).toString(16).padStart(2, '0')).join('');
 
 export class Game {
@@ -107,17 +134,39 @@ export class Game {
   private fps = 0;
   private showFps = false;
   private scale = 1;
-  private vw = 1;
-  private vh = 1;
-  private roomReward: Reward | null = null;
-  private cleared = false;
-  private waves: { kind: EnemyKind; elite: boolean }[][] = [];
+  vw = 1;
+  vh = 1;
+  roomReward: Reward | null = null;
+  cleared = false;
+  /** what happened this run (damage per source…) */
+  log = new RunLog();
+  roomMode: RoomMode = 'normal';
+  /** Épreuve: time left */
+  trialT = 0;
+  /** time spent in the current combat room (Sablier curse) */
+  roomTime = 0;
+  private timerTick = 0;
+  /** the champion of the current room, for its health bar */
+  champion: Enemy | null = null;
+  /** name of the enemy acting right now: its bullets and zones carry it to the damage log */
+  private curBy = '';
+  /** seeded stream for level generation (Défi du jour); Math.random otherwise */
+  private genRng: () => number = Math.random;
+  private waves: { kind: EnemyKind; elite: boolean; champion?: boolean }[][] = [];
+  /** Autel du Pacte: the trades on offer in this room */
+  private pact: { name: string; desc: string; can: () => boolean; apply: () => void }[] = [];
   private waveIdx = 0;
   private waveDelay = 0;
   private fade = 0;
   private fadeDir = 0;
   private pendingReward: Reward | null = null;
-  private banner = { title: '', sub: '', t: 0, color: '#fff' };
+  banner = { title: '', sub: '', t: 0, color: '#fff' };
+  /** a character's line, shown in a box at the bottom of the screen */
+  speech: { name: string; text: string; color: string; t: number; max: number } | null = null;
+  /** what the god says on the current boon offer */
+  private boonQuote: string | null = null;
+  /** merchant / Pact altar line, said once per room */
+  private roomQuote: string | null | undefined;
   boss: Boss | null = null;
   private deathT = 0;
   private lastHitBy = '';
@@ -127,20 +176,20 @@ export class Game {
   private shop: ShopItem[] = [];
   private victoryT = 0;
   /** training mode: the chosen set-up (null during a normal run) */
-  private training: TrainingConfig | null = null;
+  training: TrainingConfig | null = null;
   private trainCfg = loadTraining();
   private trainEndT = 0;
   /** fight duration frozen when the boss falls */
   private trainTime = 0;
-  private hintT = 0;
-  private prompt = '';
+  hintT = 0;
+  prompt = '';
   private titleEmbers: { x: number; y: number; v: number; s: number }[] = [];
   /** text layer (HUD, damage numbers): never downscaled, so text stays sharp */
   private hud: HTMLCanvasElement;
   private hctx: CanvasRenderingContext2D;
   private hdpr = 1;
   /** Sursis (death defiance) just used: time left on its screen effect */
-  private reviveT = 0;
+  reviveT = 0;
 
   constructor(public canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
@@ -198,13 +247,78 @@ export class Game {
     this.room = null;
     audio.intensity = 0;
     this.ui.title(this.meta, {
-      play: () => { audio.ensure(); audio.play('select'); this.ui.weaponSelect((w) => this.startRun(w), () => this.goTitle()); },
+      play: () => { audio.ensure(); audio.play('select'); this.showPrep(); },
+      daily: () => { audio.ensure(); audio.play('select'); this.showDaily(); },
       altar: () => { audio.ensure(); this.showAltar(); },
       controls: () => { audio.ensure(); this.ui.controls(() => this.goTitle()); },
       training: () => { audio.ensure(); audio.play('select'); this.showTraining(); },
       progress: () => { audio.ensure(); audio.play('select'); this.ui.progress(this.meta, () => this.goTitle()); },
-      settings: () => { audio.ensure(); audio.play('select'); this.ui.settings(() => this.goTitle()); },
+      settings: () => { audio.ensure(); audio.play('select'); this.showSettings(() => this.goTitle()); },
+      wiki: () => { audio.ensure(); audio.play('select'); this.ui.wiki(renderWiki(), () => this.goTitle()); },
     });
+  }
+
+  private showSettings(onBack: () => void) {
+    this.ui.settings(onBack, (cb) => { this.input.onAnyKey = (code, key) => { this.input.onAnyKey = null; cb(code, key); }; }, () => saveOptions());
+  }
+
+  // ---- prep screen: weapon, style, curses
+  private prepCfg(): PrepConfig {
+    const m = this.meta;
+    const weapon = (Object.keys(WEAPONS) as WeaponId[]).find((w) => w === m.lastStyle._weapon) ?? 'sword';
+    return { weapon, style: this.ownedStyle(m.lastStyle[weapon], weapon), curses: { ...m.curses } };
+  }
+
+  /** A style the player owns (base styles are free), else the base one. */
+  private ownedStyle(id: string | undefined, w: WeaponId) {
+    const s = styleById(id, w);
+    return s.cost === 0 || this.meta.styles.includes(s.id) ? s.id : styleById(undefined, w).id;
+  }
+
+  private showPrep(cfg = this.prepCfg()) {
+    this.ui.prep(this.meta, cfg, () => {
+      const m = this.meta;
+      m.lastStyle._weapon = cfg.weapon;
+      m.lastStyle[cfg.weapon] = cfg.style;
+      m.curses = { ...cfg.curses };
+      saveMeta(m);
+      this.startRun(cfg.weapon, cfg.style, cfg.curses, null);
+    }, () => this.goTitle(), (id) => {
+      const s = STYLES.find((x) => x.id === id);
+      if (!s || this.meta.styles.includes(id)) return;
+      if (this.meta.ash < s.cost) { audio.play('deny'); return; }
+      this.meta.ash -= s.cost;
+      this.meta.styles.push(id);
+      cfg.style = id;
+      saveMeta(this.meta);
+      audio.play('buy');
+      this.showPrep(cfg);
+    }, (w) => { cfg.weapon = w; cfg.style = this.ownedStyle(this.meta.lastStyle[w], w); });
+  }
+
+  // ---- Défi du jour: same seed for everyone on a given date
+  private dailySetup(date: string): PrepConfig {
+    const r = seededRandom(hashString('daily:' + date));
+    const weapons = Object.keys(WEAPONS) as WeaponId[];
+    const weapon = weapons[Math.floor(r() * weapons.length)];
+    const styles = STYLES.filter((s) => s.weapon === weapon);
+    const style = styles[Math.floor(r() * styles.length)].id;
+    const curses: CurseRanks = {};
+    let left = DAILY.heat;
+    for (let guard = 0; left > 0 && guard < 50; guard++) {
+      const c = CURSES[Math.floor(r() * CURSES.length)];
+      const rank = curseRank(curses, c.id);
+      if (rank >= c.max || c.points > left) continue;
+      curses[c.id] = rank + 1;
+      left -= c.points;
+    }
+    return { weapon, style, curses };
+  }
+
+  private showDaily() {
+    const date = today();
+    const cfg = this.dailySetup(date);
+    this.ui.daily(this.meta, date, cfg, () => this.startRun(cfg.weapon, cfg.style, cfg.curses, date), () => this.goTitle());
   }
 
   /** Saves and announces newly unlocked achievements (also those that follow from them). */
@@ -240,7 +354,7 @@ export class Game {
     this.training = { ...cfg, boons: [...cfg.boons], forge: [...cfg.forge] };
     // without the altar: a blank save, so no permanent bonus applies
     const meta: MetaSave = cfg.altar ? this.meta : { ...this.meta, up: {} };
-    const p = new Player(cfg.weapon, meta);
+    const p = new Player(cfg.weapon, meta, cfg.style);
     for (const id of cfg.forge) p.forge.add(id);
     for (const id of cfg.boons) {
       const def = BOONS.find((b) => b.id === id);
@@ -252,7 +366,9 @@ export class Game {
     p.castAmmo = p.stats.castMax;
     p.gold = 0;
     this.player = p;
-    this.run = { biome: cfg.boss, roomInBiome: 0, depth: 0, kills: 0, time: 0, ash: 0, forgeTaken: true, shopSeen: true, weapon: cfg.weapon };
+    this.log = new RunLog();
+    this.genRng = Math.random;
+    this.run = { biome: cfg.boss, roomInBiome: 0, depth: 0, kills: 0, time: 0, ash: 0, forgeTaken: true, shopSeen: true, weapon: cfg.weapon, style: cfg.style, curses: {}, daily: null, guardians: 0, specialSeen: [] };
     this.state = 'play';
     this.deathT = 0;
     this.lastHitBy = '';
@@ -264,7 +380,7 @@ export class Game {
     audio.stopMusic();
     audio.startMusic(cfg.boss);
     this.enterRoom({ kind: 'boss' });
-    if (cfg.phase2 && this.boss) this.boss.hp = this.boss.maxHp * 0.5 - 1;
+    if (cfg.phase2 && this.boss) this.boss.hp = this.boss.maxHp * this.boss.phase2At - 1;
   }
 
   private endTraining(win: boolean, cause?: string) {
@@ -272,11 +388,13 @@ export class Game {
     audio.intensity = 0;
     const b = this.boss;
     const cfg = this.training!;
+    const time = win ? this.trainTime : this.run.time;
     this.ui.trainingResult(win, {
       boss: BIOMES[cfg.boss].bossName,
-      time: win ? this.trainTime : this.run.time,
+      time,
       bossHp: b && !win ? Math.max(0, b.hp) / b.maxHp : 0,
       cause,
+      log: this.log.summary(),
     }, () => this.startTraining(cfg), () => this.showTraining(), () => { this.training = null; audio.stopMusic(); this.goTitle(); });
   }
 
@@ -302,22 +420,65 @@ export class Game {
     });
   }
 
-  startRun(weapon: WeaponId) {
+  startRun(weapon: WeaponId, style: string, curses: CurseRanks, daily: string | null) {
     audio.ensure();
     this.ui.hide();
     this.training = null;
     this.trainEndT = 0;
-    this.player = new Player(weapon, this.meta);
-    this.run = { biome: 0, roomInBiome: 0, depth: 0, kills: 0, time: 0, ash: 0, forgeTaken: false, shopSeen: false, weapon };
+    this.player = new Player(weapon, this.meta, style, curses);
+    // the daily run starts like a fresh save: no gold from Avarice
+    if (daily) this.player.gold = 0;
+    this.log = new RunLog();
+    this.genRng = daily ? seededRandom(hashString('gen:' + daily)) : Math.random;
+    this.run = { biome: 0, roomInBiome: 0, depth: 0, kills: 0, time: 0, ash: 0, forgeTaken: false, shopSeen: false, weapon, style, curses: { ...curses }, daily, guardians: 0, specialSeen: [] };
     this.state = 'play';
+    this.deathT = 0;
+    this.lastHitBy = '';
+    this.victoryT = 0;
     this.hintT = 14;
+    this.fade = 0;
+    this.fadeDir = 0;
     audio.startMusic(0);
     this.enterRoom(null);
-    this.showBanner(BIOMES[0].name, BIOMES[0].subtitle, '#e8d8b8');
+    this.showBanner(BIOMES[0].name, daily ? `Défi du jour — ${daily}` : BIOMES[0].subtitle, '#e8d8b8');
+  }
+
+  /** Runs level generation on the run's seeded stream (Défi du jour), so a given date always builds the same rooms. */
+  private gen<T>(fn: () => T): T {
+    return this.genRng === Math.random ? fn() : withRandom(this.genRng, fn);
   }
 
   private showBanner(title: string, sub: string, color: string) {
     this.banner = { title, sub, t: 3.4, color };
+  }
+
+  // ---- dialogue
+  /** What the characters know about this moment of the adventure. */
+  private talkCtx(): Omit<TalkCtx, 'met'> {
+    const m = this.meta;
+    const p = this.player;
+    const r = this.run;
+    const last = m.history[0];
+    return {
+      runs: m.runs, wins: m.wins,
+      kills: recall(m, `kill:boss${r.biome}`), deaths: recall(m, `death:boss${r.biome}`),
+      heat: heat(r.curses), daily: !!r.daily, weapon: r.weapon,
+      gods: [...new Set(p.boons.filter((b) => b.def.slot !== 'passive').map((b) => b.def.god))],
+      lastDeath: last && !last.win ? last.cause ?? '' : '',
+      hpRatio: p.hp / p.maxHp, gold: p.gold, biome: r.biome,
+    };
+  }
+
+  /** A line for this moment (none in training: the characters only remember real adventures). */
+  private line(key: TalkKey): string | null {
+    if (this.training) return null;
+    return say(this.meta, key, this.talkCtx());
+  }
+
+  private speak(name: string, text: string | null, color: string) {
+    if (!text) return;
+    const max = Math.min(8, 3.2 + text.length * 0.045);
+    this.speech = { name, text, color, t: max, max };
   }
 
   private openModal() { this.state = 'modal'; }
@@ -338,47 +499,98 @@ export class Game {
       ['Critique', `${Math.round(s.crit * 100)}%`],
       ['Vitesse', pct(s.speed)],
       ['Dégâts subis', pct(s.dmgTaken)],
+      ['Soins reçus', pct(s.healMult)],
       ['Ruées', `${s.dashMax}`],
       ['Sursis', `${p.deathDefiance}`],
     ];
+    const h = heat(this.run.curses);
+    if (h > 0) stats.push(['Fardeau', `${h} (cendres ×${heatAshMult(this.run.curses).toFixed(2).replace('.', ',')})`]);
+    const style = styleById(this.run.style, this.run.weapon);
     this.ui.pause({
       weapon: this.run.weapon,
+      style: style.cost > 0 ? { name: style.name, desc: style.desc } : undefined,
       boons: p.boons,
       forge: [...p.forge].map((id) => FORGE.find((f) => f.id === id)).filter((x) => !!x).map((x) => ({ name: x!.name, desc: x!.desc })),
       stats,
-      info: this.training ? `Entraînement — ${B.bossName} · aucune récompense` : `${B.name} — ${this.roomLabel()} · ¤ ${p.gold} · ✦ ${this.run.ash}`,
+      curses: CURSES.filter((c) => curseRank(this.run.curses, c.id) > 0).map((c) => ({ name: c.name, icon: c.icon, desc: c.desc(curseRank(this.run.curses, c.id)) })),
+      info: this.training ? `Entraînement — ${B.bossName} · aucune récompense` : `${B.name} — ${this.roomLabel()} · ¤ ${p.gold} · ✦ ${this.run.ash}${this.run.daily ? ' · Défi du jour' : ''}`,
     }, () => {
       this.ui.hide();
       this.state = 'play';
     }, () => {
       this.ui.hide();
       if (this.training) { this.training = null; this.showTraining(); } else this.endRun(false, 'Abandon');
-    }, this.training ? () => this.startTraining(this.training!) : undefined, () => this.ui.settings(() => this.openPause()));
+    }, this.training ? () => this.startTraining(this.training!) : undefined, () => this.showSettings(() => this.openPause()),
+    () => this.ui.recap(this.log.summary(), this.run.time, 'Récapitulatif de l’aventure', () => this.openPause()));
+  }
+
+  /** Défi du jour score. */
+  private dailyScore(win: boolean) {
+    const r = this.run;
+    return r.depth * DAILY.perRoom + r.kills * DAILY.perKill + r.guardians * DAILY.perGuardian + (win ? DAILY.win + Math.max(0, Math.round(DAILY.timeRef - r.time)) : 0);
   }
 
   private endRun(win: boolean, cause?: string) {
     this.state = 'end';
     const m = this.meta;
+    const r = this.run;
     m.runs++;
+    const h = heat(r.curses);
     if (win) {
       m.wins++;
-      this.grant([unlock(m, `win_${this.run.weapon}`)]);
+      m.bestHeat = Math.max(m.bestHeat, h);
+      this.grant([
+        unlock(m, `win_${r.weapon}`),
+        h >= 5 ? unlock(m, 'heat_5') : null,
+        h >= 12 ? unlock(m, 'heat_12') : null,
+        CURSES.every((c) => curseRank(r.curses, c.id) >= c.max) ? unlock(m, 'heat_max') : null,
+        r.daily ? unlock(m, 'daily_win') : null,
+      ]);
     }
-    m.best = Math.max(m.best, this.run.depth);
-    m.totalKills += this.run.kills;
+    let daily: { score: number; best: number; rank: number } | undefined;
+    if (r.daily) {
+      const score = this.dailyScore(win);
+      const list = [...(m.daily[r.daily] ?? []), { score, depth: r.depth, time: Math.round(r.time), win, kills: r.kills }].sort((a, b) => b.score - a.score);
+      m.daily[r.daily] = list.slice(0, 10);
+      // keep the last 30 days only
+      const dates = Object.keys(m.daily).sort();
+      for (const d of dates.slice(0, Math.max(0, dates.length - 30))) delete m.daily[d];
+      daily = { score, best: list[0].score, rank: list.findIndex((x) => x.score === score) + 1 };
+      this.grant([unlock(m, 'daily_play')]);
+    }
+    // a guardian who wins has the last word
+    let quote: { name: string; text: string; color: string } | undefined;
+    if (!win && cause !== 'Abandon' && this.room?.kind === 'boss' && this.boss) {
+      remember(m, `death:boss${r.biome}`);
+      const text = this.line(`boss${r.biome as 0 | 1 | 2 | 3 | 4}:victory`);
+      if (text) quote = { name: BIOMES[r.biome].bossName, text, color: '#ff8a7a' };
+    }
+    const log = this.log.summary();
+    m.history.unshift({
+      date: new Date().toISOString(), win, weapon: r.weapon, style: r.style, heat: h, daily: r.daily,
+      depth: r.depth, biome: r.biome, kills: r.kills, time: Math.round(r.time), ash: r.ash, cause,
+      boons: this.player.boons.map((b) => ({ id: b.def.id, level: b.level, rarity: b.rarity })),
+      forge: [...this.player.forge], bosses: log.bosses.map((b) => ({ name: b.name, time: Math.round(b.time) })),
+      dealt: log.dealt.slice(0, 5), totalDealt: log.totalDealt, totalTaken: log.totalTaken,
+    });
+    m.history.length = Math.min(m.history.length, HISTORY_MAX);
+    m.best = Math.max(m.best, r.depth);
+    m.totalKills += r.kills;
     saveMeta(m);
     audio.intensity = 0;
     this.ui.endScreen(win, {
-      depth: this.run.depth, kills: this.run.kills, time: this.run.time, ash: this.run.ash, biome: this.run.biome,
-      weapon: this.run.weapon, boons: this.player.boons, cause,
+      depth: r.depth, kills: r.kills, time: r.time, ash: r.ash, biome: r.biome,
+      weapon: r.weapon, boons: this.player.boons, cause, heat: h, daily, log, quote,
     }, () => this.goTitle());
   }
 
-  private roomLabel(): string {
+  roomLabel(): string {
     if (!this.room) return '';
     if (this.room.kind === 'boss') return 'Gardien';
     if (this.room.kind === 'rest') return 'Antichambre';
-    return `Salle ${this.run.roomInBiome} / ${COMBAT_ROOMS_PER_BIOME}`;
+    if (this.room.kind === 'shop' && this.interactables.some((i) => i.kind === 'shrine')) return 'Autel du Pacte';
+    const mode = this.roomMode === 'trial' ? ' · Épreuve' : this.roomMode === 'elite' ? ' · Élites' : this.roomMode === 'champion' ? ' · Champion' : '';
+    return `Salle ${this.run.roomInBiome} / ${COMBAT_ROOMS_PER_BIOME}${mode}`;
   }
 
   // =====================================================================
@@ -397,23 +609,31 @@ export class Game {
     this.motes = [];
     this.fx.clear();
     this.boss = null;
+    this.champion = null;
     this.shop = [];
+    this.pact = [];
+    this.roomQuote = undefined;
+    this.speech = null;
+    this.roomMode = 'normal';
+    this.trialT = 0;
+    this.roomTime = 0;
+    this.timerTick = 0;
     const run = this.run;
     if (reward?.kind === 'nextBiome') {
       run.biome++;
       run.roomInBiome = 0;
       run.forgeTaken = false;
       run.shopSeen = false;
+      run.specialSeen = [];
       audio.stopMusic();
       audio.startMusic(run.biome);
       const B = BIOMES[run.biome];
       this.showBanner(B.name, B.subtitle, '#e8d8b8');
     }
-    const kind = reward?.kind === 'shop' ? 'shop' : reward?.kind === 'rest' ? 'rest' : reward?.kind === 'boss' ? 'boss' : 'combat';
+    const kind = reward?.kind === 'shop' || reward?.kind === 'event' ? 'shop' : reward?.kind === 'rest' ? 'rest' : reward?.kind === 'boss' ? 'boss' : 'combat';
     if (kind === 'combat' || kind === 'shop') run.roomInBiome++;
     run.depth++;
-    const room = new Room(kind, run.biome, run.roomInBiome);
-    room.render();
+    const room = this.gen(() => { const r = new Room(kind, run.biome, run.roomInBiome); r.render(); return r; });
     this.room = room;
     const p = this.player;
     p.x = room.entrance.x;
@@ -431,76 +651,126 @@ export class Game {
     this.waveDelay = 1.0;
 
     if (kind === 'combat') {
-      if (!reward || reward.kind === 'nextBiome') this.roomReward = { kind: 'boon', god: pick(ELEMENTS) };
-      else this.roomReward = reward;
-      this.setupWaves();
+      if (reward?.kind === 'trial' || reward?.kind === 'elite') {
+        run.specialSeen.push(reward.kind);
+        this.roomMode = reward.kind;
+        this.roomReward = { kind: 'boon', god: reward.god, minRarity: (reward.kind === 'trial' ? TRIAL.minRarity : ELITE_ROOM.minRarity) as Rarity };
+        if (reward.kind === 'trial') {
+          this.trialT = TRIAL.duration;
+          this.showBanner('Épreuve', `Survivez ${TRIAL.duration} secondes`, '#ffb347');
+        } else this.showBanner('Salle d’élite', 'Les meilleurs combattants des Profondeurs', '#ffd84a');
+      } else {
+        if (!reward || reward.kind === 'nextBiome') this.roomReward = this.gen(() => ({ kind: 'boon', god: pick(ELEMENTS) }));
+        else this.roomReward = reward;
+        if (!this.training && run.roomInBiome >= CHAMPION.room && !run.specialSeen.includes('champion')) {
+          run.specialSeen.push('champion');
+          this.roomMode = 'champion';
+        }
+      }
+      this.gen(() => this.setupWaves());
     } else if (kind === 'shop') {
-      run.shopSeen = true;
-      this.interactables.push({ kind: 'merchant', x: room.w / 2, y: room.h * 0.42, r: 30, used: false });
-      this.buildShop();
+      if (reward?.kind === 'event') {
+        run.specialSeen.push('event');
+        this.interactables.push({ kind: 'shrine', x: room.w / 2, y: room.h * 0.42, r: 34, used: false });
+        this.gen(() => this.buildPact());
+        this.showBanner('Autel du Pacte', 'Tout pouvoir a un prix…', '#c07bff');
+      } else {
+        run.shopSeen = true;
+        this.interactables.push({ kind: 'merchant', x: room.w / 2, y: room.h * 0.42, r: 30, used: false });
+        this.gen(() => this.buildShop());
+      }
       this.cleared = true;
     } else if (kind === 'rest') {
       this.interactables.push({ kind: 'fountain', x: room.w * 0.33, y: room.h * 0.45, r: 42, used: false });
       this.interactables.push({ kind: 'merchant', x: room.w * 0.68, y: room.h * 0.42, r: 30, used: false });
-      this.buildShop();
+      this.gen(() => this.buildShop());
       this.cleared = true;
       this.showBanner('Antichambre', 'Reprenez votre souffle…', '#7ad7ff');
     } else if (kind === 'boss') {
-      const hpScale = this.training && !this.training.altar ? 1 : 1 + metaLvl(this.meta, 'might') * 0.03;
+      const c = run.curses;
+      const hpScale = (this.training && !this.training.altar ? 1 : 1 + metaLvl(this.meta, 'might') * META.mightBossHp) * (1 + curseValue(c, 'hp')) * (1 + curseValue(c, 'boss'));
       const b = createBoss(run.biome, room.w / 2, room.h * 0.36, hpScale);
+      if (curseRank(c, 'boss') > 0) b.phase2At = CURSE_PHASE2;
+      b.haste *= 1 + curseValue(c, 'haste');
       this.boss = b;
       this.enemies.push(b);
+      this.log.bossStart = run.time;
       audio.play('roar');
       audio.intensity = 2;
       const B = BIOMES[run.biome];
       this.showBanner(B.bossName, this.training ? 'Entraînement — aucune récompense' : B.bossTitle, '#ff6a5a');
+      this.speak(B.bossName, this.line(`boss${run.biome as 0 | 1 | 2 | 3 | 4}:intro`), '#ff8a7a');
     }
-    this.genDoors();
+    this.gen(() => this.genDoors());
     if (this.cleared) for (const d of room.doors) d.open = true;
     saveMeta(this.meta);
+  }
+
+  /** Chance of an elite in the current room. */
+  private eliteChance() {
+    const run = this.run;
+    const r = run.roomInBiome;
+    if (run.biome < ELITE.fromBiome) return 0;
+    if (this.roomMode === 'elite') return ELITE_ROOM.eliteChance;
+    const base = ELITE.chanceBase + run.biome * ELITE.chancePerBiome;
+    return base + curseValue(run.curses, 'elite');
   }
 
   private setupWaves() {
     const run = this.run;
     const B = BIOMES[run.biome];
     const r = run.roomInBiome;
-    const nWaves = run.biome === 0 && r <= 1 ? 1 : r >= 5 ? 3 : 2;
-    const base = 3 + r * 0.9 + run.biome * 1.7;
-    const eliteP = run.biome === 0 ? (r >= 4 ? 0.07 : 0) : 0.07 + run.biome * 0.035;
-    const pool = B.pool.filter((p) => p.minDepth <= r);
-    for (let w = 0; w < nWaves; w++) {
-      let budget = base * rand(0.85, 1.15) + w * 0.6;
-      const list: { kind: EnemyKind; elite: boolean }[] = [];
-      while (budget > 0.5 && list.length < 12) {
-        const def = weightedPick(pool.map((p) => ({ item: p, w: p.w })));
-        const elite = chance(eliteP) && def.kind !== 'bomber';
-        list.push({ kind: def.kind, elite });
-        budget -= def.cost * (elite ? 2 : 1);
-      }
-      this.waves.push(list);
+    let nWaves = run.biome === 0 && r <= 1 ? 1 : r >= 5 ? 3 : 2;
+    if (this.roomMode === 'trial') nWaves = 2;
+    const base = ROOMS.waveBase + r * ROOMS.wavePerRoom + run.biome * ROOMS.wavePerBiome;
+    const eliteP = this.eliteChance();
+    if (this.roomMode === 'champion') {
+      // the champion comes alone; one ordinary wave follows
+      this.waves.push([{ kind: CHAMPION_KIND[run.biome], elite: true, champion: true }]);
+      nWaves = 1;
     }
+    for (let w = 0; w < nWaves; w++) this.waves.push(this.makeWave(B.pool.filter((p) => p.minDepth <= r), base * rand(1 - ROOMS.waveSpread, 1 + ROOMS.waveSpread) + w * ROOMS.wavePerIndex, eliteP));
   }
 
-  private spawnWave(list: { kind: EnemyKind; elite: boolean }[]) {
+  private makeWave(pool: { kind: EnemyKind; w: number; cost: number }[], budget: number, eliteP: number) {
+    const list: { kind: EnemyKind; elite: boolean; champion?: boolean }[] = [];
+    while (budget > 0.5 && list.length < ROOMS.waveMaxEnemies) {
+      const def = weightedPick(pool.map((p) => ({ item: p, w: p.w })));
+      const elite = chance(eliteP) && def.kind !== 'bomber';
+      list.push({ kind: def.kind, elite });
+      budget -= def.cost * (elite ? ROOMS.eliteCost : 1);
+    }
+    return list;
+  }
+
+  private spawnWave(list: { kind: EnemyKind; elite: boolean; champion?: boolean }[]) {
     const room = this.room!;
     const p = this.player;
     const hpScale = this.mobHpScale();
+    const c = this.run.curses;
     for (const s of list) {
       let x = room.w / 2;
       let y = room.h / 2;
       for (let i = 0; i < 50; i++) {
         const tx = rand(80, room.w - 80);
         const ty = rand(110, room.h - 110);
-        const minD = ['archer', 'seraph', 'prism', 'siren', 'wisp', 'sentinel'].includes(s.kind) ? 340 : 280;
+        const minD = s.champion ? 360 : ['archer', 'seraph', 'prism', 'siren', 'wisp', 'sentinel'].includes(s.kind) ? 340 : 280;
         if (dist(tx, ty, p.x, p.y) < minD) continue;
-        if (!room.isFree(tx, ty, 30)) continue;
+        if (!room.isFree(tx, ty, s.champion ? 50 : 30)) continue;
         if (this.enemies.some((e) => dist(e.x, e.y, tx, ty) < 60)) continue;
         x = tx;
         y = ty;
         break;
       }
       const e = createEnemy(s.kind, x, y, hpScale, this.run.biome);
-      if (s.elite) e.makeElite();
+      const affixes = shuffle(AFFIXES.map((a) => a.id)) as Affix[];
+      if (s.champion) {
+        e.makeChampion(affixes.slice(0, 2));
+        this.champion = e;
+        this.showBanner(`Champion : ${e.name}`, e.affixes.map((a) => AFFIXES.find((x) => x.id === a)!.name).join(' · '), '#ffd84a');
+      } else if (s.elite) e.makeElite(affixes.slice(0, 1));
+      else if (curseValue(c, 'armor') > 0) { e.maxArmor = Math.round(e.maxHp * curseValue(c, 'armor')); e.armor = e.maxArmor; }
+      e.haste *= 1 + curseValue(c, 'haste');
       this.enemies.push(e);
     }
     audio.play('spawn');
@@ -517,22 +787,28 @@ export class Game {
     } else if (run.roomInBiome >= COMBAT_ROOMS_PER_BIOME) {
       doors.push({ kind: 'rest' });
     } else {
-      const n = weightedPick([{ item: 1, w: 12 }, { item: 2, w: 55 }, { item: 3, w: 33 }]);
+      const n = weightedPick(ROOMS.doorCount.map(([item, w]) => ({ item, w })));
+      const W = ROOMS.doorWeight;
       const gods = shuffle([...ELEMENTS]);
       const used = new Set<string>();
+      const seen = (k: string) => used.has(k) || run.specialSeen.includes(k);
+      const r = run.roomInBiome;
       for (let i = 0; i < n; i++) {
         const opts: { item: Reward['kind']; w: number }[] = [
-          { item: 'boon', w: 50 },
-          { item: 'maxhp', w: used.has('maxhp') ? 0 : 9 },
-          { item: 'gold', w: used.has('gold') ? 0 : 11 },
-          { item: 'ash', w: used.has('ash') ? 0 : 10 },
-          { item: 'forge', w: !run.forgeTaken && !used.has('forge') && run.roomInBiome >= 2 ? 9 : 0 },
-          { item: 'fruit', w: this.player.boons.some((b) => !b.def.unique) && !used.has('fruit') ? 8 : 0 },
-          { item: 'shop', w: !run.shopSeen && !used.has('shop') && run.roomInBiome >= 2 && run.roomInBiome <= 4 ? 10 : 0 },
+          { item: 'boon', w: W.boon },
+          { item: 'maxhp', w: used.has('maxhp') ? 0 : W.maxhp },
+          { item: 'gold', w: used.has('gold') ? 0 : W.gold },
+          { item: 'ash', w: used.has('ash') ? 0 : W.ash },
+          { item: 'forge', w: !run.forgeTaken && !used.has('forge') && r >= 2 ? W.forge : 0 },
+          { item: 'fruit', w: this.player.boons.some((b) => !b.def.unique) && !used.has('fruit') ? W.fruit : 0 },
+          { item: 'shop', w: !run.shopSeen && !used.has('shop') && r >= 2 && r <= 4 ? W.shop : 0 },
+          { item: 'trial', w: !seen('trial') && r >= 2 && r <= COMBAT_ROOMS_PER_BIOME - 2 ? W.trial : 0 },
+          { item: 'elite', w: !seen('elite') && r >= 2 && run.biome >= ELITE.fromBiome ? W.elite : 0 },
+          { item: 'event', w: !seen('event') && r >= 1 && r <= 4 ? W.event : 0 },
         ];
         const k = weightedPick(opts);
         used.add(k);
-        if (k === 'boon') doors.push({ kind: 'boon', god: gods.pop() ?? 'fire' });
+        if (k === 'boon' || k === 'trial' || k === 'elite') doors.push({ kind: k, god: gods.pop() ?? 'fire' });
         else doors.push({ kind: k } as Reward);
       }
       if (n >= 2 && !doors.some((d) => d.kind === 'boon')) doors[0] = { kind: 'boon', god: gods.pop() ?? 'ice' };
@@ -547,6 +823,10 @@ export class Game {
     this.bullets = [];
     this.telegraphs = [];
     for (const pl of this.pools) pl.life = Math.min(pl.life, 0.4);
+    if (this.roomMode === 'trial') {
+      const v = this.addGold(TRIAL.gold);
+      this.fx.text(this.player.x, this.player.y - 96, `Épreuve réussie : +${v} ¤`, '#ffb347', 20, 1.6);
+    }
     if (this.roomReward) {
       // the doors stay sealed until the reward is picked up
       const { x, y } = this.freeSpot(room.w / 2, room.h / 2, 30);
@@ -601,11 +881,16 @@ export class Game {
     if (this.training) {
       const t = this.run.time;
       this.trainTime = t;
+      this.log.bosses.push({ name: b.name, time: t });
       this.showBanner(`${b.name} est vaincu${b.feminine ? 'e' : ''}`, `Entraînement · ${Math.floor(t / 60)}:${Math.floor(t % 60).toString().padStart(2, '0')}`, '#ffcf6a');
       this.trainEndT = 2.6;
       return;
     }
-    this.player.heal(this.player.maxHp * 0.3, this);
+    this.log.bosses.push({ name: b.name, time: this.run.time - this.log.bossStart });
+    this.run.guardians++;
+    this.speak(b.name, this.line(`boss${b.biome as 0 | 1 | 2 | 3 | 4}:defeat`), '#ffcf6a');
+    remember(this.meta, `kill:boss${b.biome}`);
+    this.player.heal(this.player.maxHp * BOSS.victoryHeal, this);
     this.addAsh(b.ash, b.x, b.y - 80);
     this.grant([unlock(this.meta, `boss_${b.biome}`)]);
     this.showBanner(`${b.name} est vaincu${b.feminine ? 'e' : ''}`, b.biome >= BIOMES.length - 1 ? 'La surface vous attend…' : 'Le passage vers le cercle suivant s’ouvre.', '#ffcf6a');
@@ -620,7 +905,7 @@ export class Game {
   // =====================================================================
   // Rewards
   // =====================================================================
-  private greed() { return 1 + metaLvl(this.meta, 'greed') * 0.25; }
+  private greed() { return 1 + metaLvl(this.meta, 'greed') * META.greedGold; }
 
   /** Scales a resource gain by RESOURCE_MULT; random rounding keeps a single coin worth 0.8 on average. */
   private scaleGain(n: number) {
@@ -636,7 +921,8 @@ export class Game {
 
   addAsh(n: number, x?: number, y?: number) {
     if (this.training) return;
-    const v = this.scaleGain(n);
+    // Fardeau: every point of curses raises the ash earned
+    const v = this.scaleGain(n * heatAshMult(this.run.curses));
     if (v <= 0) return;
     this.meta.ash += v;
     this.run.ash += v;
@@ -646,21 +932,21 @@ export class Game {
   private claimReward(r: Reward) {
     const p = this.player;
     switch (r.kind) {
-      case 'boon': this.offerBoon(r.god); break;
+      case 'boon': this.offerBoon(r.god, undefined, r.minRarity ?? 0); break;
       case 'maxhp':
-        p.baseMaxHp += 25;
+        p.baseMaxHp += RUN.maxHpGain;
         p.recompute(); // recompute already raises hp by the max-HP gain
-        this.fx.text(p.x, p.y - 60, '+25 PV max', '#ff6a7a', 24, 1.4);
+        this.fx.text(p.x, p.y - 60, `+${RUN.maxHpGain} PV max`, '#ff6a7a', 24, 1.4);
         audio.play('heal');
         break;
       case 'gold': {
-        const v = this.addGold(randInt(45, 75) + this.run.depth * 2);
+        const v = this.addGold(randInt(RUN.goldRewardMin, RUN.goldRewardMax) + this.run.depth * RUN.goldRewardPerRoom);
         this.fx.text(p.x, p.y - 60, `+${v} ¤`, '#ffcf3a', 24, 1.4);
         audio.play('coin');
         break;
       }
       case 'ash':
-        this.addAsh(6 + this.run.depth, p.x, p.y - 60);
+        this.addAsh(RUN.ashRewardBase + this.run.depth * RUN.ashRewardPerRoom, p.x, p.y - 60);
         audio.play('boon');
         break;
       case 'forge': this.offerForge(); break;
@@ -669,21 +955,22 @@ export class Game {
     }
   }
 
-  offerBoon(god: Element, after?: () => void) {
-    const offers = makeOffer(god, this.player.boons, metaLvl(this.meta, 'favor'));
+  offerBoon(god: Element, after?: () => void, minRarity: Rarity = 0) {
+    const offers = this.gen(() => makeOffer(god, this.player.boons, metaLvl(this.meta, 'favor'), minRarity));
     if (offers.length === 0) {
-      const v = this.addGold(60);
+      const v = this.addGold(RUN.noBoonGold);
       this.fx.text(this.player.x, this.player.y - 60, `${GODS[god].name} n'a plus rien à offrir : +${v} ¤`, '#ffcf3a', 18, 2);
       after?.();
       return;
     }
     audio.play('boon');
+    this.boonQuote = this.line(`${god}:offer`);
     this.openModal();
     this.showBoonChoice(offers, after);
   }
 
   private showBoonChoice(offers: Offer[], after?: () => void, title?: string) {
-    this.ui.boonChoice(offers, this.player.boons, (o) => this.pickOffer(o, offers, after, title), title);
+    this.ui.boonChoice(offers, this.player.boons, (o) => this.pickOffer(o, offers, after, title), title, title ? null : this.boonQuote);
   }
 
   /** A third boon in a full slot asks which one to replace. */
@@ -709,17 +996,17 @@ export class Game {
     after?.();
   }
 
-  private offerFruit() {
-    const offers = makeUpgradeOffer(this.player.boons);
+  private offerFruit(after?: () => void) {
+    const offers = this.gen(() => makeUpgradeOffer(this.player.boons));
     if (offers.length === 0) { this.addGold(50); return; }
     this.openModal();
-    this.showBoonChoice(offers, undefined, 'Fruit d’Éther');
+    this.showBoonChoice(offers, after, 'Fruit d’Éther');
   }
 
   private offerForge() {
     const p = this.player;
     this.run.forgeTaken = true;
-    const opts = shuffle(FORGE.filter((f) => f.weapon === p.weapon && !p.forge.has(f.id))).slice(0, 3);
+    const opts = this.gen(() => shuffle(FORGE.filter((f) => f.weapon === p.weapon && !p.forge.has(f.id))).slice(0, 3));
     if (opts.length === 0) { this.addGold(80); return; }
     this.openModal();
     this.ui.choice('Marteau de la Forge', `Modifiez durablement votre ${WEAPONS[p.weapon].name}.`, '#c8d0e0',
@@ -738,28 +1025,30 @@ export class Game {
     const p = this.player;
     const gods = shuffle([...ELEMENTS]);
     const items: ShopItem[] = [];
+    // Usure: the merchant raises his prices
+    const price = (n: number) => Math.round(n * (1 + curseValue(this.run.curses, 'price')));
     const heal: ShopItem = {
-      opt: { name: 'Potion de Sang', desc: 'Restaure <b>35%</b> de vos PV.', color: '#ff5a6a', tag: 'Soin', price: 30 },
-      buy: () => { p.heal(p.maxHp * 0.35, this); audio.play('heal'); }, sold: false,
+      opt: { name: 'Potion de Sang', desc: `Restaure <b>${Math.round(SHOP.potionHeal * 100)}%</b> de vos PV.`, color: '#ff5a6a', tag: 'Soin', price: price(SHOP.potion) },
+      buy: () => { p.heal(p.maxHp * SHOP.potionHeal, this); audio.play('heal'); }, sold: false,
     };
     items.push(heal);
     const extras: ShopItem[] = [];
     for (let i = 0; i < 2; i++) {
       const god = gods[i];
       extras.push({
-        opt: { name: `Bienfait ${deName(GODS[god].name)}`, desc: `Choisissez parmi 3 bienfaits ${deName(GODS[god].name)}, ${GODS[god].title}.`, color: GODS[god].color, tag: 'Bienfait', price: 110 },
+        opt: { name: `Bienfait ${deName(GODS[god].name)}`, desc: `Choisissez parmi 3 bienfaits ${deName(GODS[god].name)}, ${GODS[god].title}.`, color: GODS[god].color, tag: 'Bienfait', price: price(SHOP.boon) },
         buy: () => this.offerBoon(god, () => this.reopenShop()), sold: false,
       });
     }
     extras.push({
-      opt: { name: 'Cœur de Titan', desc: '<b>+25</b> PV max.', color: '#ff4a5a', tag: 'Vitalité', price: 75 },
-      buy: () => { p.baseMaxHp += 25; p.recompute(); audio.play('heal'); }, sold: false,
+      opt: { name: 'Cœur de Titan', desc: `<b>+${RUN.maxHpGain}</b> PV max.`, color: '#ff4a5a', tag: 'Vitalité', price: price(SHOP.heart) },
+      buy: () => { p.baseMaxHp += RUN.maxHpGain; p.recompute(); audio.play('heal'); }, sold: false,
     });
     if (p.boons.some((b) => !b.def.unique)) {
       extras.push({
-        opt: { name: 'Fruit d’Éther', desc: 'Renforcez un de vos bienfaits d’un niveau.', color: '#9cff5a', tag: 'Amélioration', price: 95 },
+        opt: { name: 'Fruit d’Éther', desc: 'Renforcez un de vos bienfaits d’un niveau.', color: '#9cff5a', tag: 'Amélioration', price: price(SHOP.fruit) },
         buy: () => {
-          const offers = makeUpgradeOffer(p.boons);
+          const offers = this.gen(() => makeUpgradeOffer(p.boons));
           if (offers.length) { this.openModal(); this.showBoonChoice(offers, () => this.reopenShop(), 'Fruit d’Éther'); }
         }, sold: false,
       });
@@ -768,13 +1057,55 @@ export class Game {
     this.shop = items;
   }
 
+  /** Autel du Pacte: three trade-offs drawn from the list (PACT in balance.ts). */
+  private buildPact() {
+    const p = this.player;
+    const all = [
+      { name: 'Pacte de Sang', desc: `Perdez <b>${PACT.bloodMaxHp}</b> PV max. Recevez un bienfait <b>${RARITY[PACT.bloodMinRarity].name}</b> ou mieux d’un dieu au hasard.`,
+        can: () => p.maxHp > PACT.bloodMaxHp + 10,
+        apply: () => { p.baseMaxHp -= PACT.bloodMaxHp; p.recompute(); this.offerBoon(pick(ELEMENTS), undefined, PACT.bloodMinRarity as Rarity); } },
+      { name: 'Tribut d’Or', desc: `Payez <b>${PACT.goldForLevel}</b> ¤. Renforcez un de vos bienfaits d’un niveau.`,
+        can: () => p.gold >= PACT.goldForLevel && p.boons.some((b) => !b.def.unique),
+        apply: () => { p.gold -= PACT.goldForLevel; this.offerFruit(); } },
+      { name: 'Chair pour l’Or', desc: `Perdez <b>${Math.round(PACT.fleshHpShare * 100)} %</b> de vos PV actuels. Recevez <b>${PACT.fleshGold}</b> ¤.`,
+        can: () => p.hp > 5,
+        apply: () => { p.hp = Math.max(1, Math.round(p.hp * (1 - PACT.fleshHpShare))); const v = this.addGold(PACT.fleshGold); this.fx.text(p.x, p.y - 60, `+${v} ¤`, '#ffcf3a', 22, 1.4); this.closeModal(); } },
+      { name: 'Offrande de Cendres', desc: `Perdez <b>${PACT.ashMaxHp}</b> PV max. Recevez <b>${PACT.ashGain}</b> cendres.`,
+        can: () => p.maxHp > PACT.ashMaxHp + 10 && !this.training,
+        apply: () => { p.baseMaxHp -= PACT.ashMaxHp; p.recompute(); this.addAsh(PACT.ashGain, p.x, p.y - 60); this.closeModal(); } },
+      { name: 'Rite de Guérison', desc: `Payez <b>${PACT.healCost}</b> ¤. Restaurez <b>${Math.round(PACT.healShare * 100)} %</b> de vos PV.`,
+        can: () => p.gold >= PACT.healCost && p.hp < p.maxHp,
+        apply: () => { p.gold -= PACT.healCost; p.heal(p.maxHp * PACT.healShare, this); audio.play('heal'); this.closeModal(); } },
+    ];
+    this.pact = shuffle(all).slice(0, 3);
+  }
+
+  private showPact(it: Interactable) {
+    this.openModal();
+    const opts: ChoiceOption[] = this.pact.map((o) => ({ name: o.name, desc: o.desc + (o.can() ? '' : '<br><i>Impossible pour le moment.</i>'), color: o.can() ? '#c07bff' : '#5a4a60', tag: 'Pacte' }));
+    opts.push({ name: 'Refuser', desc: 'Partir sans rien sceller. L’autel restera disponible.', color: '#8a7a6a' });
+    if (this.roomQuote === undefined) this.roomQuote = this.line('pact:offer');
+    this.ui.choice('Autel du Pacte', `${this.roomQuote ? `« ${this.roomQuote} »<br>` : ''}Un seul pacte peut être scellé.`, '#c07bff', opts, (i) => {
+      const o = this.pact[i];
+      if (!o) { this.closeModal(); return; }
+      if (!o.can()) { audio.play('deny'); return; }
+      it.used = true;
+      audio.play('doom', 0.7);
+      this.fx.burst(it.x, it.y - 30, 40, '#c07bff', 300, 3, 0.8);
+      this.ui.hide();
+      this.state = 'play';
+      o.apply();
+    });
+  }
+
   private reopenShop() {
     this.openModal();
     this.showShop();
   }
 
   private showShop() {
-    this.ui.shop(this.player.gold, this.shop.map((s) => ({ ...s.opt, disabled: s.sold })), (i) => {
+    if (this.roomQuote === undefined) this.roomQuote = this.line('merchant:shop');
+    this.ui.shop(this.roomQuote, this.player.gold, this.shop.map((s) => ({ ...s.opt, disabled: s.sold })), (i) => {
       const it = this.shop[i];
       if (!it || it.sold) { audio.play('deny'); return; }
       if (this.player.gold < (it.opt.price ?? 0)) { audio.play('deny'); return; }
@@ -801,6 +1132,7 @@ export class Game {
       // half of all enemy bullets are reinforced and shrug off melee swings
       hard: o.hard ?? (this.bulletSerial++ % 2 === 1),
       burst: o.burst ? { ...o.burst, dmg: o.burst.dmg * m } : undefined,
+      by: this.curBy || undefined,
     });
   }
 
@@ -831,6 +1163,7 @@ export class Game {
   }): Telegraph {
     const t: Telegraph = { kind, x, y, r, ang: o.ang ?? 0, w: o.w ?? 0, t: 0, max: Math.max(0.05, o.delay), color: o.color ?? '255,70,50', follow: o.follow };
     const dmg = o.dmg * this.dmgMult;
+    const by = o.by ?? (this.curBy || undefined);
     t.onDone = () => {
       if (dmg > 0) {
         const hex = rgbHex(t.color);
@@ -851,7 +1184,7 @@ export class Game {
         } else {
           this.fx.slash(t.x, t.y, t.ang, t.r, t.w, rgba(hex, 0.7), 0.2, 0.2);
         }
-        if (hit) this.damagePlayer(dmg, t.x, t.y, o.by);
+        if (hit) this.damagePlayer(dmg, t.x, t.y, by);
       }
       o.onBoom?.();
     };
@@ -861,7 +1194,7 @@ export class Game {
 
   /** Lingering hazard on the floor. */
   addPool(x: number, y: number, r: number, life: number, dmg: number, color: string, name?: string) {
-    this.pools.push({ x, y, r, life, max: life, dmg: dmg * this.dmgMult, color, name });
+    this.pools.push({ x, y, r, life, max: life, dmg: dmg * this.dmgMult, color, name: name ?? (this.curBy || undefined) });
   }
 
   /** Visual arcing projectile (the damage is a separate zone). h = 0 → straight fall (meteor). */
@@ -884,15 +1217,16 @@ export class Game {
       if (!ok) { x = room.w / 2; y = room.h / 2; }
     }
     const e = createEnemy(kind, x, y, this.mobHpScale(), this.run.biome);
+    e.haste *= 1 + curseValue(this.run.curses, 'haste');
     if (minion) { e.minion = true; e.ash = 0; e.gold = 0; }
     this.enemies.push(e);
     return e;
   }
 
-  /** Room enemies: +10% base HP, then a gentle per-room growth; outside boss fights, MOB_HP_MULT on top. */
+  /** Room enemies: base HP bonus, then a gentle per-room growth; outside boss fights, MOB_HP_MULT on top; Chair de Pierre on everything. */
   private mobHpScale() {
     const roomMul = this.room?.kind === 'boss' ? 1 : MOB_HP_MULT;
-    return 1.1 * roomMul * (1 + Math.max(0, this.run.depth - 1) * 0.04);
+    return MOBS.baseHp * roomMul * (1 + Math.max(0, this.run.depth - 1) * MOBS.hpPerRoom) * (1 + curseValue(this.run.curses, 'hp'));
   }
 
   /**
@@ -912,7 +1246,7 @@ export class Game {
 
   addTelegraph(t: Telegraph) { this.telegraphs.push(t); }
 
-  private castColor() {
+  castColor() {
     const se = this.player.slotElements('cast')[0];
     return se ? GODS[se.el].color : '#ff4a8a';
   }
@@ -920,7 +1254,7 @@ export class Game {
   throwCast(x: number, y: number, ang: number) {
     const c = Math.cos(ang);
     const s = Math.sin(ang);
-    this.projs.push({ kind: 'cast', x: x + c * 20, y: y - 6 + s * 20, vx: c * 950, vy: s * 950, r: 10, dmg: 40, slot: 'cast', pierce: 0, life: 0.5, knock: 220, hit: new Set(), returning: false, travelled: 0, maxDist: 0, dead: false, color: this.castColor() });
+    this.projs.push({ kind: 'cast', x: x + c * 20, y: y - 6 + s * 20, vx: c * CAST.speed, vy: s * CAST.speed, r: 10, dmg: CAST.dmg, slot: 'cast', pierce: 0, life: 0.5, knock: 220, hit: new Set(), returning: false, travelled: 0, maxDist: 0, dead: false, color: this.castColor() });
     audio.play('shoot');
     audio.play('arrow', 0.6);
   }
@@ -940,7 +1274,7 @@ export class Game {
 
   dashBlast(x: number, y: number, el: Element, value: number) {
     const col = GODS[el].color;
-    const R = 135;
+    const R = DASH_BLAST.radius;
     this.fx.ring(x, y, 10, R, col, 0.35, 6);
     this.fx.flash(x, y, R, col + '88', 0.2);
     this.fx.burst(x, y, 18, col, 350, 3, 0.45);
@@ -949,7 +1283,7 @@ export class Game {
       if (!this.targetable(e) || dist(x, y, e.x, e.y) > R + e.r) continue;
       const a = angleTo(x, y, e.x, e.y);
       if (el === 'lightning') this.fx.bolt(x, y - 10, e.x, e.y - 10, col, 3, 0.2);
-      if (el !== 'shadow') this.damageEnemy(e, value, { slot: null, elem: el, knock: el === 'wind' ? 650 : 80, kx: Math.cos(a), ky: Math.sin(a) });
+      if (el !== 'shadow') this.damageEnemy(e, value, { slot: null, elem: el, knock: el === 'wind' ? DASH_BLAST.windKnock : 80, kx: Math.cos(a), ky: Math.sin(a), src: 'Ruée' });
       if (!e.alive) continue;
       if (el === 'fire') this.applyElement(e, 'fire', value * 0.5, Math.cos(a), Math.sin(a));
       else if (el === 'ice') this.applyElement(e, 'ice', 0, 0, 0);
@@ -961,7 +1295,7 @@ export class Game {
   explodeBomber(e: Enemy) {
     if (!e.alive) return;
     e.alive = false;
-    const R = 100;
+    const R = MOBS.bomberRadius;
     this.fx.flash(e.x, e.y, R * 1.3, 'rgba(255,160,60,0.9)', 0.3);
     this.fx.ring(e.x, e.y, 10, R, '#ffb050', 0.35, 8);
     this.fx.burst(e.x, e.y, 30, '#ffa040', 400, 4, 0.6);
@@ -969,8 +1303,8 @@ export class Game {
     audio.play('explode');
     this.shake(7, 0.2);
     const p = this.player;
-    if (dist(e.x, e.y, p.x, p.y) < R + p.r * 0.5) this.damagePlayer(16 + e.tier * 4, e.x, e.y, e.name);
-    for (const o of this.enemies) if (o !== e && this.targetable(o) && dist(e.x, e.y, o.x, o.y) < R + o.r) this.damageEnemy(o, 30, { slot: null, raw: true, color: '#ffb050' });
+    if (dist(e.x, e.y, p.x, p.y) < R + p.r * 0.5) this.damagePlayer(MOBS.bomberDmg + e.tier * MOBS.bomberDmgPerBiome, e.x, e.y, e.name);
+    for (const o of this.enemies) if (o !== e && this.targetable(o) && dist(e.x, e.y, o.x, o.y) < R + o.r) this.damageEnemy(o, MOBS.bomberDmgToEnemies, { slot: null, raw: true, color: '#ffb050', src: 'Explosions ennemies' });
   }
 
   // =====================================================================
@@ -999,6 +1333,8 @@ export class Game {
   }
 
   shake(amt: number, t: number) {
+    amt *= options.shake;
+    if (amt <= 0) return;
     this.shakeAmt = Math.max(this.shakeAmt, amt);
     this.shakeT = Math.max(this.shakeT, t);
   }
@@ -1006,15 +1342,20 @@ export class Game {
   // =====================================================================
   // Damage
   // =====================================================================
-  damageEnemy(e: Enemy, base: number, o: { slot: Slot | null; raw?: boolean; elem?: Element; procOnce?: Set<Enemy>; knock?: number; kx?: number; ky?: number; color?: string; small?: boolean; noFlash?: boolean; heavy?: boolean; noProc?: boolean; fromX?: number; fromY?: number }) {
+  damageEnemy(e: Enemy, base: number, o: { slot: Slot | null; raw?: boolean; elem?: Element; procOnce?: Set<Enemy>; knock?: number; kx?: number; ky?: number; color?: string; small?: boolean; noFlash?: boolean; heavy?: boolean; noProc?: boolean; fromX?: number; fromY?: number; src?: string }) {
     if (!this.targetable(e)) return;
     const s = this.player.stats;
+    const p = this.player;
     let dmg = base;
     let crit = false;
     let blocked = false;
     // elemental damage (boon procs) is reduced by the target's resistance
     if (o.elem) dmg *= 1 - e.resistTo(o.elem);
     if (e.offBalance > 0) dmg *= 1 + OFF_BALANCE_DMG;
+    // Faucheuse and Choc Thermique: on every damage you deal
+    if (s.reaper > 0 && e.hp < e.maxHp * REAPER_THRESHOLD) dmg *= 1 + s.reaper;
+    const thermal = p.passive('duo_fire_ice');
+    if (thermal > 0 && e.burnT > 0 && e.chillT > 0) dmg *= 1 + thermal / 100;
     if (!o.raw) {
       const bf = e.blockFactor(o.fromX ?? this.player.x, o.fromY ?? this.player.y);
       if (bf < 1) { dmg *= bf; blocked = true; }
@@ -1031,9 +1372,13 @@ export class Game {
           if (res > 0) dmg *= (1 + (se.value / 100) * (1 - res)) / (1 + se.value / 100);
         }
       }
-      if (Math.random() < s.crit) { dmg *= 2.5; crit = true; }
+      // Œil du Cyclone: right after a dash
+      if (p.cycloneT > 0) dmg *= 1 + s.cyclone;
+      if (Math.random() < s.crit) { dmg *= PLAYER.critMult; crit = true; }
     }
     dmg = Math.max(1, Math.round(dmg));
+    e.sinceHit = 0;
+    this.log.deal(o.src ?? this.sourceName(o.slot, o.elem), Math.min(dmg, Math.max(0, e.hp) + e.armor), this.run.time);
     let toHp = dmg;
     if (e.armor > 0) {
       const absorb = Math.min(e.armor, dmg);
@@ -1078,16 +1423,23 @@ export class Game {
     if (e.hp <= 0 && e.alive) this.killEnemy(e);
   }
 
-  applyElement(e: Enemy, el: Element, power: number, kx: number, ky: number) {
+  /** Damage log label of a hit. */
+  private sourceName(slot: Slot | null, elem?: Element): string {
+    if (slot && slot !== 'passive') return SLOT_LABEL[slot];
+    if (elem) return ELEM_LABEL[elem];
+    return 'Autre';
+  }
+
+  applyElement(e: Enemy, el: Element, power: number, kx: number, ky: number, stacks = 1) {
     if (!e.alive) return;
     switch (el) {
       case 'fire':
-        e.burnDps = Math.min(e.burnDps + power, Math.max(power * 3, e.burnDps));
-        e.burnT = 3;
+        e.burnDps = Math.min(e.burnDps + power, Math.max(power * BURN.maxStacks, e.burnDps));
+        e.burnT = BURN.duration;
         break;
       case 'ice':
-        e.chill = Math.min(SHATTER_STACKS, e.chill + 1);
-        e.chillT = 3;
+        e.chill = Math.min(SHATTER_STACKS, e.chill + stacks);
+        e.chillT = ICE.duration;
         if (e.chill >= SHATTER_STACKS) this.shatter(e);
         break;
       case 'lightning':
@@ -1127,7 +1479,8 @@ export class Game {
 
   /** A flung enemy (Rafale) slams into a wall or another enemy. */
   private windSlamHit(e: Enemy, x: number, y: number, other?: Enemy) {
-    const dmg = e.windSlamDmg;
+    const p = this.player;
+    const dmg = e.windSlamDmg + p.passive('duo_ice_wind');
     e.windSlam = 0;
     this.fx.burst(x, y, 16, '#8dffb0', 300, 3, 0.4);
     this.fx.text(e.x, e.y - e.r * 2 - 20, 'Impact !', '#8dffb0', 16, 0.8);
@@ -1147,41 +1500,75 @@ export class Game {
         if (other.alive && other.windSlam <= 0) { other.windSlam = 0.35; other.windSlamDmg = dmg * 0.6; }
       }
     }
+    // ---- Alliances triggered by an impact
+    const struck = other ? [e, other] : [e];
+    if (p.passive('duo_ice_wind') > 0) for (const t of struck) this.applyElement(t, 'ice', 0, 0, 0, ICE.blizzardStacks);
+    const doom = p.passive('duo_wind_shadow');
+    if (doom > 0) for (const t of struck) this.applyElement(t, 'shadow', doom, 0, 0);
+    const storm = p.passive('duo_light_wind');
+    if (storm > 0 && e.alive) this.chainLightning(e, storm, 'Alliances');
+    const fire = p.passive('duo_fire_wind');
+    if (fire > 0) {
+      this.fx.flash(x, y, FIRESTORM_RADIUS, 'rgba(255,140,60,0.8)', 0.25);
+      this.fx.ring(x, y, 8, FIRESTORM_RADIUS, '#ff8a3a', 0.3, 5);
+      for (const o of this.enemies) {
+        if (!this.targetable(o) || dist(x, y, o.x, o.y) > FIRESTORM_RADIUS + o.r) continue;
+        this.damageEnemy(o, fire, { slot: null, raw: true, elem: 'fire', color: '#ff9a4a', src: 'Alliances' });
+        this.applyElement(o, 'fire', fire * 0.5, 0, 0);
+      }
+    }
   }
 
   private shatter(e: Enemy) {
     e.chill = 0;
     e.chillT = 0;
-    const R = 120;
-    const dmg = 30 + this.player.stats.shatterBonus;
+    const p = this.player;
+    const R = ICE.shatterRadius + p.stats.shatterRadius;
+    const dmg = ICE.shatterDmg + p.stats.shatterBonus;
+    const doom = p.passive('duo_ice_shadow');
     this.fx.burst(e.x, e.y - e.r, 30, '#bff2ff', 380, 4, 0.6, 'shard');
     this.fx.ring(e.x, e.y, 10, R, '#9fe9ff', 0.35, 6);
     this.fx.text(e.x, e.y - e.r * 2 - 24, 'Éclat !', '#9fe9ff', 18, 0.9);
     audio.play('shatter');
-    for (const o of this.enemies) if (this.targetable(o) && dist(e.x, e.y, o.x, o.y) < R + o.r) this.damageEnemy(o, dmg, { slot: null, raw: true, elem: 'ice', color: '#9fe9ff' });
+    for (const o of this.enemies) {
+      if (!this.targetable(o) || dist(e.x, e.y, o.x, o.y) >= R + o.r) continue;
+      this.damageEnemy(o, dmg, { slot: null, raw: true, elem: 'ice', color: '#9fe9ff' });
+      if (doom > 0) this.applyElement(o, 'shadow', doom, 0, 0);
+    }
   }
 
-  private chainLightning(first: Enemy, dmg: number) {
+  chainLightning(first: Enemy, dmg: number, src = 'Éclair') {
+    const p = this.player;
     const hit = new Set<Enemy>();
     let cur: Enemy | null = first;
     let px = first.x;
     let py = first.y - 300;
+    const plasma = p.passive('duo_fire_light');
+    const supra = p.passive('duo_ice_light');
+    const judge = p.passive('duo_light_shadow');
     audio.play('zap', 0.7);
-    for (let i = 0; i < 3 && cur; i++) {
+    for (let i = 0; i < CHAIN.bounces + p.stats.chainExtra && cur; i++) {
       hit.add(cur);
       this.fx.bolt(px, py, cur.x, cur.y - cur.r * 0.6, '#ffe14a', i === 0 ? 3 : 2.5, 0.2);
       this.fx.flash(cur.x, cur.y - cur.r * 0.6, 50, 'rgba(255,240,120,0.7)');
       const target: Enemy = cur;
       px = target.x;
       py = target.y - target.r * 0.6;
-      this.damageEnemy(target, dmg, { slot: null, raw: true, elem: 'lightning', color: '#ffe14a', small: false, noFlash: false });
-      cur = this.nearestEnemy(px, py, 280, hit);
+      const frozen = target.chillT > 0;
+      this.damageEnemy(target, dmg * (supra > 0 && frozen ? 1 + supra / 100 : 1), { slot: null, raw: true, elem: 'lightning', color: '#ffe14a', small: false, noFlash: false, src });
+      if (target.alive) {
+        if (plasma > 0) this.applyElement(target, 'fire', plasma, 0, 0);
+        if (supra > 0) this.applyElement(target, 'ice', 0, 0, 0, ICE.supraStacks);
+        if (judge > 0 && target.doomT > 0) { target.doomCap += judge; target.doomDmg = Math.min(target.doomCap, target.doomDmg + judge); }
+      }
+      cur = this.nearestEnemy(px, py, CHAIN.range, hit);
     }
   }
 
   /** Fatalité explodes: full damage on the marked enemy (if still alive), a splash around it. */
   detonateDoom(e: Enemy) {
     const dmg = e.doomDmg * this.player.stats.doomMult;
+    const pyre = this.player.passive('duo_fire_shadow');
     e.doomDmg = 0;
     e.doomT = 0;
     e.doomCap = 0;
@@ -1189,10 +1576,14 @@ export class Game {
     this.fx.ring(e.x, e.y - e.r, 5, DOOM_SPLASH_R, '#c07bff', 0.35, 6);
     this.fx.burst(e.x, e.y - e.r, 20, '#b56cff', 300, 3, 0.5);
     audio.play('doom', 0.8);
-    if (e.alive) this.damageEnemy(e, dmg, { slot: null, raw: true, elem: 'shadow', color: '#d0a0ff' });
+    if (e.alive) {
+      this.damageEnemy(e, dmg, { slot: null, raw: true, elem: 'shadow', color: '#d0a0ff' });
+      if (pyre > 0) this.applyElement(e, 'fire', pyre, 0, 0);
+    }
     for (const o of this.enemies) {
       if (o === e || !o.alive || !this.targetable(o) || dist(e.x, e.y, o.x, o.y) > DOOM_SPLASH_R + o.r) continue;
       this.damageEnemy(o, dmg * DOOM_SPLASH, { slot: null, raw: true, elem: 'shadow', color: '#d0a0ff', small: true });
+      if (pyre > 0) this.applyElement(o, 'fire', pyre, 0, 0);
     }
   }
 
@@ -1205,7 +1596,40 @@ export class Game {
     this.fx.burst(e.x, e.y - e.r * 0.5, 22, e.isBoss ? '#ffcf6a' : '#ff8a6a', 320, 3, 0.6);
     this.fx.burst(e.x, e.y, 8, 'rgba(60,40,70,0.8)', 120, 10, 0.8, 'smoke', false);
     audio.play('kill', 0.8);
-    if (e.ash > 0 && !e.isBoss) {
+    // Combustion: a burning enemy explodes
+    if (p.stats.combustion > 0 && e.burnT > 0) {
+      this.fx.flash(e.x, e.y, COMBUSTION_RADIUS, 'rgba(255,120,40,0.8)', 0.25);
+      this.fx.ring(e.x, e.y, 8, COMBUSTION_RADIUS, '#ff7a2e', 0.3, 5);
+      for (const o of this.enemies) {
+        if (o === e || !this.targetable(o) || dist(e.x, e.y, o.x, o.y) > COMBUSTION_RADIUS + o.r) continue;
+        this.damageEnemy(o, p.stats.combustion, { slot: null, raw: true, elem: 'fire', color: '#ff9a4a', src: 'Combustion' });
+      }
+    }
+    // Volatile elite: a ring of bullets on death
+    if (e.affixes.includes('volatile')) {
+      const prevM = this.dmgMult;
+      const prevBy = this.curBy;
+      this.dmgMult = MOB_DMG_MULT;
+      this.curBy = e.fullName;
+      for (let i = 0; i < AFFIX.volatileCount; i++) this.addBullet(e.x, e.y - 10, (i / AFFIX.volatileCount) * TAU, 200, AFFIX.volatileDmg + e.tier * AFFIX.volatileDmgPerBiome, '#ff5aa0', 8, { hard: true });
+      this.dmgMult = prevM;
+      this.curBy = prevBy;
+      audio.play('pop', 0.6);
+    }
+    if (e.champion) {
+      this.log.champions++;
+      if (this.champion === e) this.champion = null;
+      this.showBanner('Champion vaincu', `${e.name} tombe`, '#ffd84a');
+      if (!this.training) {
+        this.addAsh(e.ash, e.x, e.y - 60);
+        const n = Math.round((CHAMPION.gold + CHAMPION.goldPerBiome * this.run.biome) / 2);
+        for (let i = 0; i < n; i++) {
+          const a = rand(0, TAU);
+          this.pickups.push({ kind: 'gold', x: e.x, y: e.y, vx: Math.cos(a) * rand(80, 260), vy: Math.sin(a) * rand(80, 260), value: 2, t: 0, dead: false });
+        }
+        this.grant([unlock(this.meta, 'champion')]);
+      }
+    } else if (e.ash > 0 && !e.isBoss) {
       const a = Math.floor(e.ash * 0.5 + Math.random());
       if (a > 0) this.addAsh(a);
     }
@@ -1216,7 +1640,7 @@ export class Game {
       const a = rand(0, TAU);
       this.pickups.push({ kind: 'gold', x: e.x, y: e.y, vx: Math.cos(a) * rand(80, 220), vy: Math.sin(a) * rand(80, 220), value: randInt(1, 3), t: 0, dead: false });
     }
-    if (chance((e.minion ? 0.015 : 0.045) * HEAL_DROP_MULT)) this.pickups.push({ kind: 'heal', x: e.x, y: e.y, vx: 0, vy: 0, value: 10, t: 0, dead: false });
+    if (chance((e.minion ? RUN.healDropMinion : RUN.healDropKill) * HEAL_DROP_MULT)) this.pickups.push({ kind: 'heal', x: e.x, y: e.y, vx: 0, vy: 0, value: RUN.potionHeal, t: 0, dead: false });
     e.onDeath(this);
     if (e instanceof Boss) this.bossDefeated(e);
   }
@@ -1226,8 +1650,9 @@ export class Game {
     if (this.state !== 'play' || !p.alive || p.invuln > 0 || p.dashing > 0) return;
     if (by) this.lastHitBy = by;
     const d = Math.max(1, Math.round(dmg * this.dmgMult * p.stats.dmgTaken));
+    this.log.take(by ?? 'Inconnu', Math.min(d, Math.max(0, p.hp)));
     p.hp -= d;
-    p.invuln = 0.75;
+    p.invuln = PLAYER.hurtInvuln;
     p.hurtFlash = 0.15;
     this.hurtVig = 1;
     const a = angleTo(sx, sy, p.x, p.y);
@@ -1241,8 +1666,8 @@ export class Game {
     if (p.hp <= 0) {
       if (p.deathDefiance > 0) {
         p.deathDefiance--;
-        p.hp = Math.round(p.maxHp * 0.5);
-        p.invuln = 2.2;
+        p.hp = Math.round(p.maxHp * PLAYER.reviveHp);
+        p.invuln = PLAYER.reviveInvuln;
         const left = p.deathDefiance;
         this.showBanner('Sursis !', left > 0 ? `Vous vous relevez — encore ${left} sursis` : 'Vous vous relevez — c’était votre dernier sursis', '#ffe080');
         this.reviveT = REVIVE_FX_TIME;
@@ -1362,6 +1787,7 @@ export class Game {
     if (this.shakeT <= 0) this.shakeAmt = 0;
     this.hurtVig = Math.max(0, this.hurtVig - dt * 2);
     this.banner.t = Math.max(0, this.banner.t - dt);
+    if (this.speech) { this.speech.t -= dt; if (this.speech.t <= 0) this.speech = null; }
     this.reviveT = Math.max(0, this.reviveT - dt);
     this.hintT = Math.max(0, this.hintT - dt);
 
@@ -1403,7 +1829,10 @@ export class Game {
     // waves
     if (!this.cleared && room.kind === 'combat') {
       const alive = this.enemies.filter((e) => e.alive).length;
-      if (this.waveIdx < this.waves.length) {
+      this.roomTime += dt;
+      this.updateSablier(dt);
+      if (this.roomMode === 'trial') this.updateTrial(dt, alive);
+      else if (this.waveIdx < this.waves.length) {
         if (alive <= (this.waveIdx === 0 ? 0 : 1)) {
           this.waveDelay -= dt;
           if (this.waveDelay <= 0) {
@@ -1417,10 +1846,12 @@ export class Game {
     // enemies
     for (const e of this.enemies) {
       if (!e.alive) continue;
-      this.dmgMult = e.isBoss ? 1.75 : room.kind === 'boss' ? 1 : MOB_DMG_MULT;
+      this.dmgMult = e.isBoss ? BOSS.dmg : room.kind === 'boss' ? 1 : MOB_DMG_MULT;
+      this.curBy = e.fullName;
       e.update(dt, this);
       if (e.alive && e.spawnT <= 0 && !(e instanceof Boss && e.airborne > 0)) this.collideEnemy(e);
       this.dmgMult = 1;
+      this.curBy = '';
     }
     this.separate();
     this.enemies = this.enemies.filter((e) => e.alive);
@@ -1456,6 +1887,42 @@ export class Game {
     else audio.intensity = !this.cleared && this.enemies.length > 0 ? 1 : 0;
   }
 
+  /** Sablier curse: once the room's time limit is over, the player bleeds. */
+  private updateSablier(dt: number) {
+    const rank = curseRank(this.run.curses, 'timer');
+    if (!rank || this.training) return;
+    if (this.roomTime <= TIMER_LIMITS[rank - 1]) return;
+    this.timerTick -= dt;
+    if (this.timerTick > 0) return;
+    this.timerTick = 1;
+    const p = this.player;
+    if (!p.alive) return;
+    // straight off the HP: no invulnerability window, no hit reaction
+    const d = Math.min(TIMER_DPS, Math.max(0, p.hp - 1));
+    if (d <= 0) return;
+    p.hp -= d;
+    this.log.take('le Sablier', d);
+    this.fx.text(p.x, p.y - 50, `-${d} ⧗`, '#ffb347', 16, 0.7);
+  }
+
+  /** Épreuve: endless waves until the timer runs out, then the room is won. */
+  private updateTrial(dt: number, alive: number) {
+    this.trialT -= dt;
+    if (this.trialT <= 0) {
+      for (const e of this.enemies) if (e.alive) { e.alive = false; this.fx.burst(e.x, e.y, 14, '#ffb347', 200, 3, 0.5); }
+      this.enemies = [];
+      this.roomClear();
+      return;
+    }
+    this.waveDelay -= dt;
+    if (this.waveDelay > 0 || alive >= TRIAL.maxAlive) return;
+    const r = this.run.roomInBiome;
+    const wave = this.waveIdx < this.waves.length ? this.waves[this.waveIdx++]
+      : this.makeWave(BIOMES[this.run.biome].pool.filter((p) => p.minDepth <= r), TRIAL.waveBase + r * TRIAL.wavePerRoom + this.run.biome * TRIAL.wavePerBiome, this.eliteChance());
+    this.spawnWave(wave);
+    this.waveDelay = TRIAL.waveEvery;
+  }
+
   private updateCamera(dt: number) {
     const room = this.room;
     if (!room) return;
@@ -1484,6 +1951,17 @@ export class Game {
   }
 
   // ---------------------------------------------------------------------
+  /** Moves the player in small steps, resolving collisions after each: a fast dash on a lag spike can no longer go through a pillar. */
+  movePlayer(dx: number, dy: number) {
+    const p = this.player;
+    const n = Math.max(1, Math.ceil(Math.hypot(dx, dy) / 12));
+    for (let i = 0; i < n; i++) {
+      p.x += dx / n;
+      p.y += dy / n;
+      if (this.room) this.collideCircle(p, true);
+    }
+  }
+
   private collideCircle(c: { x: number; y: number; r: number }, isPlayer: boolean) {
     const room = this.room!;
     for (const s of room.walls) resolveCircleRect(c, s);
@@ -1501,16 +1979,7 @@ export class Game {
    * Returns the inward normal when it had to clamp.
    */
   private keepInside(c: { x: number; y: number; r: number }): { x: number; y: number } | null {
-    const room = this.room!;
-    const x = clamp(c.x, c.r, room.w - c.r);
-    const y = clamp(c.y, c.r, room.h - c.r);
-    if (x === c.x && y === c.y) return null;
-    const nx = Math.sign(x - c.x);
-    const ny = Math.sign(y - c.y);
-    const l = Math.hypot(nx, ny);
-    c.x = x;
-    c.y = y;
-    return { x: nx / l, y: ny / l };
+    return keepInRoom(c, this.room!.w, this.room!.h);
   }
 
   private pushCircle(c: { x: number; y: number; r: number }, ox: number, oy: number, or: number) {
@@ -1644,7 +2113,7 @@ export class Game {
         const a = rand(0, TAU);
         this.pickups.push({ kind: 'gold', x: u.x, y: u.y, vx: Math.cos(a) * 150, vy: Math.sin(a) * 150, value: 1, t: 0, dead: false });
       }
-    } else if (chance(0.06 * HEAL_DROP_MULT)) this.pickups.push({ kind: 'heal', x: u.x, y: u.y, vx: 0, vy: 0, value: 10, t: 0, dead: false });
+    } else if (chance(RUN.healDropUrn * HEAL_DROP_MULT)) this.pickups.push({ kind: 'heal', x: u.x, y: u.y, vx: 0, vy: 0, value: RUN.potionHeal, t: 0, dead: false });
   }
 
   private updateProjectiles(dt: number) {
@@ -1880,8 +2349,8 @@ export class Game {
           break;
         case 'up':
           t.t -= dt;
-          if (p.alive && on(p.x, p.y) && !t.hit.has(p)) { t.hit.add(p); this.lastHitBy = 'un piège à pointes'; this.damagePlayer(8 + Math.round(this.run.biome * 2.5), t.x + 32, t.y + 32); }
-          for (const e of this.enemies) if (this.targetable(e) && !e.isBoss && on(e.x, e.y) && !t.hit.has(e)) { t.hit.add(e); this.damageEnemy(e, 45, { slot: null, raw: true, color: '#ff8080' }); }
+          if (p.alive && on(p.x, p.y) && !t.hit.has(p)) { t.hit.add(p); this.damagePlayer(RUN.trapDmg + Math.round(this.run.biome * RUN.trapDmgPerBiome), t.x + 32, t.y + 32, 'un piège à pointes'); }
+          for (const e of this.enemies) if (this.targetable(e) && !e.isBoss && on(e.x, e.y) && !t.hit.has(e)) { t.hit.add(e); this.damageEnemy(e, RUN.trapDmgToEnemies, { slot: null, raw: true, color: '#ff8080', src: 'Pièges' }); }
           if (t.t <= 0) { t.state = 'cool'; t.t = 1.0; }
           break;
         case 'cool':
@@ -1934,15 +2403,19 @@ export class Game {
       if (dist(p.x, p.y, it.x, it.y) > it.r + 60) continue;
       if (it.kind === 'fountain') {
         if (it.used) { this.prompt = 'La fontaine est tarie.'; continue; }
-        this.prompt = `[F] Boire à la Fontaine de Léthé (+${Math.round(FOUNTAIN_HEAL * 100)}% PV)`;
+        this.prompt = `[${keyLabel('interact')}] Boire à la Fontaine de Léthé (+${Math.round(FOUNTAIN_HEAL * 100)}% PV)`;
         if (this.input.pressed('interact')) {
           it.used = true;
           p.heal(p.maxHp * FOUNTAIN_HEAL, this);
           audio.play('heal');
           this.fx.burst(it.x, it.y - 20, 30, '#7ad7ff', 250, 3, 0.8);
         }
+      } else if (it.kind === 'shrine') {
+        if (it.used) { this.prompt = 'Le pacte est scellé.'; continue; }
+        this.prompt = `[${keyLabel('interact')}] Sceller un pacte à l’Autel`;
+        if (this.input.pressed('interact')) this.showPact(it);
       } else {
-        this.prompt = '[F] Commercer avec le Marchand';
+        this.prompt = `[${keyLabel('interact')}] Commercer avec le Marchand`;
         if (this.input.pressed('interact')) { this.openModal(); this.showShop(); }
       }
     }
@@ -2023,7 +2496,7 @@ export class Game {
     // everything below sits on the text layer, above the floating texts
     hctx.setTransform(this.hdpr, 0, 0, this.hdpr, 0, 0);
     this.drawReviveFx(hctx);
-    this.drawHUD(hctx);
+    drawHUD(this, hctx);
     if (this.state === 'dead') {
       hctx.fillStyle = `rgba(20,0,0,${Math.min(0.75, this.deathT * 0.5)})`;
       hctx.fillRect(0, 0, this.vw, this.vh);
@@ -2602,6 +3075,33 @@ export class Game {
       ctx.beginPath();
       ctx.ellipse(x, y - 46, 14, 6, 0, 0, TAU);
       ctx.fill();
+    } else if (it.kind === 'shrine') {
+      // Autel du Pacte: a dark altar with a violet flame
+      ctx.fillStyle = '#3a2a44';
+      ctx.fillRect(x - 30, y - 34, 60, 44);
+      ctx.fillStyle = '#4e3a5c';
+      ctx.fillRect(x - 36, y - 40, 72, 10);
+      ctx.fillStyle = '#241a2c';
+      ctx.fillRect(x - 30, y + 4, 60, 6);
+      ctx.fillStyle = '#c07bff';
+      ctx.font = 'bold 22px "Segoe UI Symbol", Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('⛧', x, y - 8);
+      if (!it.used) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        const fl = 1 + Math.sin(this.time * 7) * 0.12;
+        const g = ctx.createRadialGradient(x, y - 58, 0, x, y - 58, 70 * fl);
+        g.addColorStop(0, 'rgba(190,120,255,0.55)');
+        g.addColorStop(1, 'rgba(190,120,255,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(x - 80, y - 130, 160, 150);
+        ctx.fillStyle = '#e0b0ff';
+        ctx.beginPath();
+        ctx.ellipse(x, y - 52, 7 * fl, 13 * fl, 0, 0, TAU);
+        ctx.fill();
+        ctx.restore();
+      }
     } else {
       // merchant: table + hooded figure
       ctx.fillStyle = '#4a3020';
@@ -2659,257 +3159,4 @@ export class Game {
     ctx.stroke();
   }
 
-  /** HUD text with a cheap hard drop shadow (shadowBlur is very slow on many GPUs). */
-  private hudText(ctx: CanvasRenderingContext2D, txt: string, x: number, y: number) {
-    const f = ctx.fillStyle;
-    ctx.fillStyle = 'rgba(0,0,0,0.85)';
-    ctx.fillText(txt, x + 1, y + 1.5);
-    ctx.fillStyle = f;
-    ctx.fillText(txt, x, y);
-  }
-
-  private drawHUD(ctx: CanvasRenderingContext2D) {
-    const p = this.player;
-    const font = 'Georgia, "Palatino Linotype", serif';
-    ctx.save();
-    // ---- health
-    const x = 24;
-    const y = 22;
-    const w = 290;
-    const h = 20;
-    ctx.fillStyle = 'rgba(0,0,0,0.65)';
-    ctx.fillRect(x - 3, y - 3, w + 6, h + 6);
-    ctx.fillStyle = '#3a0a10';
-    ctx.fillRect(x, y, w, h);
-    const ratio = clamp(p.hp / p.maxHp, 0, 1);
-    const hg = ctx.createLinearGradient(0, y, 0, y + h);
-    hg.addColorStop(0, '#ff5a5a');
-    hg.addColorStop(1, '#a01020');
-    ctx.fillStyle = hg;
-    ctx.fillRect(x, y, w * ratio, h);
-    ctx.strokeStyle = '#c9a36a';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x - 3, y - 3, w + 6, h + 6);
-    ctx.fillStyle = '#fff';
-    ctx.font = `bold 14px ${font}`;
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    this.hudText(ctx, `${Math.ceil(p.hp)} / ${p.maxHp}`, x + 8, y + h / 2 + 1);
-    // death defiance
-    for (let i = 0; i < p.deathDefiance; i++) {
-      ctx.fillStyle = '#ffe080';
-      ctx.font = `bold 18px ${font}`;
-      this.hudText(ctx, '✚', x + w + 12 + i * 20, y + h / 2 + 1);
-    }
-    // the one just used blinks out
-    if (this.reviveT > 0) {
-      ctx.globalAlpha = Math.min(1, this.reviveT) * (0.5 + 0.5 * Math.sin(this.time * 18));
-      ctx.fillStyle = '#ff6a4a';
-      ctx.font = `bold ${Math.round(18 + (REVIVE_FX_TIME - this.reviveT) * 8)}px ${font}`;
-      this.hudText(ctx, '✚', x + w + 12 + p.deathDefiance * 20, y + h / 2 + 1);
-      ctx.globalAlpha = 1;
-    }
-    // ---- dash pips
-    let yy = y + h + 14;
-    ctx.font = `12px ${font}`;
-    ctx.fillStyle = '#c8c0d8';
-    this.hudText(ctx, 'Ruée', x, yy + 5);
-    for (let i = 0; i < p.stats.dashMax; i++) {
-      ctx.fillStyle = i < p.dashCharges ? '#9fb0ff' : 'rgba(255,255,255,0.15)';
-      ctx.fillRect(x + 42 + i * 22, yy, 18, 10);
-    }
-    // ---- cast ammo
-    ctx.fillStyle = '#c8c0d8';
-    this.hudText(ctx, 'Sort', x + 130, yy + 5);
-    const cc = this.castColor();
-    for (let i = 0; i < p.stats.castMax; i++) {
-      const cx = x + 172 + i * 20;
-      if (i < p.castAmmo) magicOrb(ctx, cx, yy + 5, 6.5, cc, this.time);
-      else {
-        ctx.strokeStyle = 'rgba(255,255,255,0.25)';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(cx, yy + 5, 6, 0, TAU);
-        ctx.stroke();
-      }
-    }
-    // ---- special cooldown (only shown when the special has one)
-    if (p.specialMax > 0.6) {
-      const cx = x + 250;
-      const k = 1 - clamp(p.specialCd / p.specialMax, 0, 1);
-      ctx.fillStyle = '#c8c0d8';
-      this.hudText(ctx, 'Puiss.', cx - 4, yy + 5);
-      ctx.fillStyle = 'rgba(255,255,255,0.15)';
-      ctx.fillRect(cx + 40, yy, 40, 10);
-      ctx.fillStyle = k >= 1 ? '#ffb070' : 'rgba(255,176,112,0.45)';
-      ctx.fillRect(cx + 40, yy, 40 * k, 10);
-    }
-    // ---- currencies
-    yy += 28;
-    ctx.font = `bold 16px ${font}`;
-    ctx.fillStyle = '#ffcf3a';
-    if (this.training) {
-      ctx.font = `bold 14px ${font}`;
-      ctx.fillStyle = '#9ad0ff';
-      this.hudText(ctx, 'Entraînement — aucune récompense', x, yy);
-    } else {
-      this.hudText(ctx, `¤ ${p.gold}`, x, yy);
-      ctx.fillStyle = '#ff9a6a';
-      this.hudText(ctx, `✦ ${this.run.ash}`, x + 90, yy);
-    }
-
-    // ---- location (top right)
-    const B = BIOMES[this.run.biome];
-    {
-      const lg = ctx.createLinearGradient(this.vw - 380, 0, this.vw, 0);
-      lg.addColorStop(0, 'rgba(0,0,0,0)');
-      lg.addColorStop(0.45, 'rgba(0,0,0,0.5)');
-      lg.addColorStop(1, 'rgba(0,0,0,0.6)');
-      ctx.fillStyle = lg;
-      ctx.fillRect(this.vw - 380, 8, 380, this.roomReward && !this.cleared ? 100 : 58);
-    }
-    ctx.textAlign = 'right';
-    ctx.font = `bold 16px ${font}`;
-    ctx.fillStyle = '#e8d8b8';
-    this.hudText(ctx, B.name, this.vw - 24, 30);
-    ctx.font = `14px ${font}`;
-    ctx.fillStyle = '#a89888';
-    this.hudText(ctx, this.training ? `Entraînement · ${B.bossName}` : `${this.roomLabel()} · Profondeur ${this.run.depth}`, this.vw - 24, 52);
-    if (this.roomReward && !this.cleared) {
-      drawRewardIcon(ctx, this.roomReward, this.vw - 40, 86, 15);
-      ctx.fillStyle = '#c8c0d8';
-      ctx.font = `13px ${font}`;
-      this.hudText(ctx, rewardName(this.roomReward), this.vw - 62, 87);
-    }
-
-    // ---- boons (bottom left): one pill per slot, up to SLOT_CAP icons each
-    const slots: Slot[] = ['attack', 'special', 'cast', 'dash'];
-    const labels: Record<string, string> = { attack: 'Att', special: 'Puiss', cast: 'Sort', dash: 'Ruée' };
-    let bx = 24;
-    const by = this.vh - 34;
-    ctx.textAlign = 'center';
-    for (const sl of slots) {
-      const owned = p.inSlot(sl);
-      const pw = 30 * SLOT_CAP + 30;
-      ctx.fillStyle = 'rgba(0,0,0,0.62)';
-      ctx.beginPath();
-      ctx.roundRect(bx, by - 17, pw, 34, 17);
-      ctx.fill();
-      ctx.strokeStyle = owned.length ? 'rgba(201,163,106,0.8)' : 'rgba(255,255,255,0.18)';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      ctx.fillStyle = '#a89888';
-      ctx.font = `bold 10px ${font}`;
-      this.hudText(ctx, labels[sl], bx + 16, by + 1);
-      for (let i = 0; i < SLOT_CAP; i++) {
-        const b = owned[i];
-        const cx = bx + 44 + i * 30;
-        ctx.beginPath();
-        ctx.arc(cx, by, 12, 0, TAU);
-        ctx.fillStyle = b ? GODS[b.def.god].dark : 'rgba(255,255,255,0.05)';
-        ctx.fill();
-        ctx.strokeStyle = b ? GODS[b.def.god].color : 'rgba(255,255,255,0.15)';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        if (b) {
-          ctx.fillStyle = GODS[b.def.god].color;
-          ctx.font = `bold 13px "Segoe UI Symbol", ${font}`;
-          this.hudText(ctx, GODS[b.def.god].symbol, cx, by + 1);
-          if (b.level > 1) { ctx.font = `bold 10px ${font}`; ctx.fillStyle = '#fff'; this.hudText(ctx, `${b.level}`, cx + 10, by + 11); }
-        }
-      }
-      bx += pw + 8;
-    }
-    for (const b of p.boons.filter((o) => o.def.slot === 'passive')) {
-      ctx.fillStyle = 'rgba(0,0,0,0.6)';
-      ctx.beginPath();
-      ctx.arc(bx + 12, by, 12, 0, TAU);
-      ctx.fill();
-      ctx.strokeStyle = GODS[b.def.god].color;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      ctx.fillStyle = GODS[b.def.god].color;
-      ctx.font = `bold 11px "Segoe UI Symbol", ${font}`;
-      this.hudText(ctx, GODS[b.def.god].symbol, bx + 12, by + 1);
-      bx += 28;
-    }
-    if (p.boons.length) {
-      ctx.textAlign = 'left';
-      ctx.font = `12px ${font}`;
-      ctx.fillStyle = 'rgba(216,203,184,0.55)';
-      this.hudText(ctx, 'Tab : détails', 24, by - 30);
-    }
-
-    // ---- boss bar
-    if (this.boss && this.boss.alive && this.boss.spawnT <= 0) {
-      const bw = Math.min(620, this.vw * 0.6);
-      const bxx = this.vw / 2 - bw / 2;
-      const byy = this.vh - 58;
-      ctx.fillStyle = 'rgba(0,0,0,0.7)';
-      ctx.fillRect(bxx - 3, byy - 3, bw + 6, 20);
-      ctx.fillStyle = '#4a0a10';
-      ctx.fillRect(bxx, byy, bw, 14);
-      ctx.fillStyle = this.boss.phase === 2 ? '#ff4040' : '#d02a3a';
-      ctx.fillRect(bxx, byy, bw * clamp(this.boss.hp / this.boss.maxHp, 0, 1), 14);
-      ctx.fillStyle = 'rgba(255,255,255,0.5)';
-      ctx.fillRect(bxx + bw * 0.5 - 1, byy, 2, 14);
-      ctx.strokeStyle = '#c9a36a';
-      ctx.strokeRect(bxx - 3, byy - 3, bw + 6, 20);
-      ctx.textAlign = 'center';
-      ctx.font = `bold 17px ${font}`;
-      ctx.fillStyle = '#ffd0c0';
-      this.hudText(ctx, `${this.boss.name}, ${this.boss.title}`, this.vw / 2, byy - 16);
-    }
-
-    // ---- prompt
-    if (this.prompt && this.state === 'play') {
-      ctx.textAlign = 'center';
-      ctx.font = `bold 17px ${font}`;
-      const tw = ctx.measureText(this.prompt).width;
-      ctx.fillStyle = 'rgba(0,0,0,0.65)';
-      ctx.fillRect(this.vw / 2 - tw / 2 - 14, this.vh * 0.72 - 16, tw + 28, 32);
-      ctx.fillStyle = '#ffe8c0';
-      this.hudText(ctx, this.prompt, this.vw / 2, this.vh * 0.72);
-    }
-
-    // ---- controls hint
-    if (this.hintT > 0 && this.run.depth === 1) {
-      ctx.globalAlpha = Math.min(1, this.hintT);
-      ctx.textAlign = 'center';
-      ctx.font = `14px ${font}`;
-      ctx.fillStyle = '#d8cbb8';
-      const t1 = 'ZQSD/WASD : bouger · Clic gauche : Attaque · Clic droit : Attaque puissante · Espace : Ruée · E : Sort · Tab/Échap : Arsenal';
-      const tw = ctx.measureText(t1).width;
-      ctx.fillStyle = 'rgba(0,0,0,0.6)';
-      ctx.fillRect(this.vw / 2 - tw / 2 - 12, this.vh - 112, tw + 24, 28);
-      ctx.fillStyle = '#e8dcc8';
-      this.hudText(ctx, t1, this.vw / 2, this.vh - 97);
-      ctx.globalAlpha = 1;
-    }
-
-    // ---- banner
-    if (this.banner.t > 0) {
-      const t = this.banner.t;
-      const a = Math.min(1, t * 1.5, (3.4 - t) * 2);
-      ctx.globalAlpha = Math.max(0, a);
-      ctx.textAlign = 'center';
-      const cy = this.vh * 0.24;
-      const lg = ctx.createLinearGradient(this.vw / 2 - 360, 0, this.vw / 2 + 360, 0);
-      lg.addColorStop(0, 'rgba(0,0,0,0)');
-      lg.addColorStop(0.5, 'rgba(0,0,0,0.7)');
-      lg.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = lg;
-      ctx.fillRect(this.vw / 2 - 360, cy - 44, 720, 84);
-      ctx.font = `bold 38px ${font}`;
-      ctx.fillStyle = this.banner.color;
-      this.hudText(ctx, this.banner.title, this.vw / 2, cy - 8);
-      ctx.font = `italic 17px ${font}`;
-      ctx.fillStyle = '#c8b8a8';
-      this.hudText(ctx, this.banner.sub, this.vw / 2, cy + 24);
-      ctx.globalAlpha = 1;
-    }
-    ctx.restore();
-    void FACE;
-    void distToSegment;
-  }
 }

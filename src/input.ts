@@ -1,4 +1,31 @@
+import { options } from './options';
+
 export type Action = 'up' | 'down' | 'left' | 'right' | 'dash' | 'attack' | 'special' | 'cast' | 'interact' | 'pause';
+
+/** Actions the player can rebind, with their names and default key labels. */
+export const ACTIONS: { id: Action; name: string; def: string }[] = [
+  { id: 'up', name: 'Haut', def: 'Z / W' },
+  { id: 'down', name: 'Bas', def: 'S' },
+  { id: 'left', name: 'Gauche', def: 'Q / A' },
+  { id: 'right', name: 'Droite', def: 'D' },
+  { id: 'attack', name: 'Attaque', def: 'J' },
+  { id: 'special', name: 'Attaque puissante', def: 'K' },
+  { id: 'cast', name: 'Sort', def: 'E' },
+  { id: 'dash', name: 'Ruée', def: 'Espace' },
+  { id: 'interact', name: 'Interagir', def: 'F' },
+  { id: 'pause', name: 'Arsenal / Pause', def: 'Échap' },
+];
+
+/** Label of the key currently bound to an action (custom key, or the default one). */
+export function keyLabel(a: Action): string {
+  return options.keys[a]?.label ?? ACTIONS.find((x) => x.id === a)!.def;
+}
+
+/** Movement keys as one label: « ZQSD / WASD » unless the player rebound them. */
+export function moveKeysLabel(): string {
+  const dirs: Action[] = ['up', 'left', 'down', 'right'];
+  return dirs.some((a) => options.keys[a]) ? dirs.map((a) => keyLabel(a)).join(' ') : 'ZQSD / WASD';
+}
 
 // Physical key codes: works for both AZERTY (ZQSD) and QWERTY (WASD).
 const KEYMAP: Record<Action, string[]> = {
@@ -24,6 +51,12 @@ const PADMAP: Partial<Record<Action, number[]>> = {
   pause: [9], // Start
 };
 
+/** Keys of an action: a custom key replaces the default primary key; the others stay. */
+function keysFor(a: Action): string[] {
+  const custom = options.keys[a];
+  return custom ? [custom.code, ...KEYMAP[a].slice(1)] : KEYMAP[a];
+}
+
 export class Input {
   private down = new Set<string>();
   private pressedSet = new Set<string>();
@@ -35,7 +68,8 @@ export class Input {
   padAim = { x: 0, y: 0 };
   private padPrev: boolean[] = [];
   private padNow: boolean[] = [];
-  onAnyKey: ((code: string) => void) | null = null;
+  /** set while rebinding a key: receives the next key pressed */
+  onAnyKey: ((code: string, key: string) => void) | null = null;
 
   constructor(target: HTMLElement) {
     window.addEventListener('keydown', (e) => {
@@ -43,7 +77,7 @@ export class Input {
       if (!this.down.has(e.code)) this.pressedSet.add(e.code);
       this.down.add(e.code);
       this.usingPad = false;
-      this.onAnyKey?.(e.code);
+      this.onAnyKey?.(e.code, e.key);
     });
     window.addEventListener('keyup', (e) => {
       this.down.delete(e.code);
@@ -108,13 +142,13 @@ export class Input {
   }
 
   isDown(a: Action): boolean {
-    return KEYMAP[a].some((c) => this.down.has(c)) || this.padBtn(a, 'down');
+    return keysFor(a).some((c) => this.down.has(c)) || this.padBtn(a, 'down');
   }
   pressed(a: Action): boolean {
-    return KEYMAP[a].some((c) => this.pressedSet.has(c)) || this.padBtn(a, 'pressed');
+    return keysFor(a).some((c) => this.pressedSet.has(c)) || this.padBtn(a, 'pressed');
   }
   released(a: Action): boolean {
-    return KEYMAP[a].some((c) => this.releasedSet.has(c)) || this.padBtn(a, 'released');
+    return keysFor(a).some((c) => this.releasedSet.has(c)) || this.padBtn(a, 'released');
   }
   keyPressed(code: string): boolean {
     return this.pressedSet.has(code);

@@ -1,6 +1,9 @@
 import { audio } from './audio';
+import { BOW, CYCLONE_WINDOW, FORGE_VALUES, META, PLAYER, SPEAR, STORM, SWORD } from './balance';
 import { effectiveValue, type Element, type OwnedBoon, type Slot } from './boons';
+import { curseValue, type CurseRanks } from './curses';
 import { metaLvl, type MetaSave, type WeaponId } from './data';
+import { styleById, type StyleDef } from './styles';
 import { clamp, lerp, TAU } from './math';
 import type { Enemy } from './enemies';
 import type { Game } from './game';
@@ -21,10 +24,10 @@ interface Attack {
 }
 
 /** Sword special: how long the blade orbits, and its angular speed (rad/s). */
-const WHIRL_DUR = 1.25;
-const WHIRL_SPIN = TAU * 2.4;
+const WHIRL_DUR = SWORD.whirlDuration;
+const WHIRL_SPIN = TAU * SWORD.whirlTurns;
 /** Spear special: delay between two thrusts of the flurry. */
-export const FLURRY_GAP = 0.075;
+export const FLURRY_GAP = SPEAR.flurryGap;
 
 /** How many boons can stack in the Attack/Special/Cast/Dash slots. */
 export { SLOT_MAX as SLOT_CAP } from './boons';
@@ -46,17 +49,29 @@ export interface Stats {
   ferveur: number;
   storm: number;
   atkSpeed: number;
+  /** Combustion: blast when a burning enemy dies */
+  combustion: number;
+  /** Éclats Acérés: extra Éclat radius */
+  shatterRadius: number;
+  /** Arc Prolongé: extra chain bounces */
+  chainExtra: number;
+  /** Œil du Cyclone: % bonus after a dash */
+  cyclone: number;
+  /** Faucheuse: % bonus on low-HP enemies */
+  reaper: number;
+  /** soins reçus (Sang Maudit) */
+  healMult: number;
 }
 
 export class Player {
   x = 0;
   y = 0;
-  r = 17;
+  r = PLAYER.radius;
   vx = 0;
   vy = 0;
-  hp = 60;
-  maxHp = 60;
-  baseMaxHp = 60;
+  hp: number = PLAYER.baseHp;
+  maxHp: number = PLAYER.baseHp;
+  baseMaxHp: number = PLAYER.baseHp;
   gold = 0;
   aim = 0;
   facing = 0;
@@ -90,33 +105,49 @@ export class Player {
   trail: { x: number; y: number; a: number; life: number }[] = [];
   walkT = 0;
   stormT = 2.5;
+  /** Œil du Cyclone: time left on the after-dash bonus */
+  cycloneT = 0;
+  style: StyleDef;
   boons: OwnedBoon[] = [];
   forge = new Set<string>();
   stats: Stats = this.emptyStats();
   alive = true;
 
-  constructor(public weapon: WeaponId, private meta: MetaSave) {
+  constructor(public weapon: WeaponId, private meta: MetaSave, styleId?: string, public curses: CurseRanks = {}) {
+    this.style = styleById(styleId, weapon);
     this.recompute();
     this.hp = this.maxHp;
     this.dashCharges = this.stats.dashMax;
     this.castAmmo = this.stats.castMax;
-    this.deathDefiance = metaLvl(meta, 'defy');
-    this.gold = metaLvl(meta, 'greed') * 40;
+    this.deathDefiance = curseValue(curses, 'nodefy') > 0 ? 0 : metaLvl(meta, 'defy');
+    this.gold = metaLvl(meta, 'greed') * META.greedStart;
   }
 
   private emptyStats(): Stats {
-    return { dmg: 1, atkMult: 1, spcMult: 1, castMult: 1, crit: 0.03, speed: 1, dmgTaken: 1, dashMax: 1, castMax: 1, healOnKill: 0, burnMult: 1, shatterBonus: 0, doomMult: 1, ferveur: 0, storm: 0, atkSpeed: 1 };
+    return {
+      dmg: 1, atkMult: 1, spcMult: 1, castMult: 1, crit: PLAYER.critBase, speed: 1, dmgTaken: 1, dashMax: 1, castMax: 1, healOnKill: 0, burnMult: 1, shatterBonus: 0,
+      doomMult: 1, ferveur: 0, storm: 0, atkSpeed: 1, combustion: 0, shatterRadius: 0, chainExtra: 0, cyclone: 0, reaper: 0, healMult: 1,
+    };
   }
 
   recompute() {
     const s = this.emptyStats();
     const m = this.meta;
-    s.dmg = 1 + metaLvl(m, 'might') * 0.06;
+    s.dmg = 1 + metaLvl(m, 'might') * META.mightDmg;
     s.dashMax = 1 + metaLvl(m, 'swift');
     s.castMax = 1 + metaLvl(m, 'crystal');
     const f = this.forge;
-    if (f.has('sword_edge') || f.has('spear_edge')) s.atkMult *= 1.35;
-    if (f.has('sword_fast') || f.has('spear_fast')) s.atkSpeed = 1.3;
+    if (f.has('sword_edge') || f.has('spear_edge')) s.atkMult *= FORGE_VALUES.edgeMult;
+    if (f.has('sword_fast') || f.has('spear_fast')) s.atkSpeed = FORGE_VALUES.fastMult;
+    // weapon style
+    const sm = this.style.mods;
+    s.atkMult *= sm.atkDmg ?? 1;
+    s.atkSpeed *= sm.atkSpeed ?? 1;
+    s.dmgTaken *= sm.dmgTaken ?? 1;
+    s.speed += sm.speed ?? 0;
+    // curses
+    s.dmgTaken *= 1 + curseValue(this.curses, 'dmg');
+    s.healMult = Math.max(0, 1 - curseValue(this.curses, 'heal'));
     for (const b of this.boons) {
       const v = effectiveValue(b, this.boons);
       switch (b.def.id) {
@@ -133,11 +164,16 @@ export class Player {
         case 'wind_p2': s.dashMax += 1; break;
         case 'shadow_p1': s.healOnKill += v; break;
         case 'shadow_p2': s.doomMult += v / 100; break;
+        case 'fire_p3': s.combustion += v; break;
+        case 'ice_p3': s.shatterRadius += v; break;
+        case 'light_p3': s.chainExtra += v; break;
+        case 'wind_p3': s.cyclone += v / 100; break;
+        case 'shadow_p3': s.reaper += v / 100; break;
       }
     }
-    s.dmgTaken = Math.max(0.4, s.dmgTaken);
+    s.dmgTaken = Math.max(PLAYER.dmgTakenFloor, s.dmgTaken);
     this.stats = s;
-    const newMax = this.baseMaxHp + metaLvl(m, 'vigor') * 10;
+    const newMax = this.baseMaxHp + metaLvl(m, 'vigor') * META.vigorHp;
     if (newMax > this.maxHp) this.hp += newMax - this.maxHp;
     this.maxHp = newMax;
     this.hp = Math.min(this.hp, this.maxHp);
@@ -159,6 +195,12 @@ export class Player {
     return this.boons.filter((b) => b.def.slot === slot);
   }
 
+  /** Value of a passive / Alliance boon by id (0 if not owned). */
+  passive(id: string): number {
+    const b = this.boons.find((o) => o.def.id === id);
+    return b ? effectiveValue(b, this.boons) : 0;
+  }
+
   /** All elements granted to a slot (up to SLOT_CAP boons stack). */
   slotElements(slot: Slot): { el: Element; value: number }[] {
     return this.inSlot(slot).map((b) => ({ el: b.def.god, value: effectiveValue(b, this.boons) }));
@@ -166,9 +208,9 @@ export class Player {
 
   heal(n: number, g: Game) {
     const before = this.hp;
-    this.hp = Math.min(this.maxHp, this.hp + n);
+    this.hp = Math.min(this.maxHp, this.hp + n * this.stats.healMult);
     const d = Math.round(this.hp - before);
-    if (d > 0) g.fx.text(this.x, this.y - 40, `+${d}`, '#7dff8a', 20);
+    if (d > 0) { g.fx.text(this.x, this.y - 40, `+${d}`, '#7dff8a', 20); g.log.heal(d); }
   }
 
   get busy() {
@@ -183,25 +225,26 @@ export class Player {
     this.comboWindow = Math.max(0, this.comboWindow - dt);
     this.specialCd = Math.max(0, this.specialCd - dt);
     this.dashEnd = Math.max(0, this.dashEnd - dt);
+    this.cycloneT = Math.max(0, this.cycloneT - dt);
     for (const t of this.trail) t.life -= dt;
     this.trail = this.trail.filter((t) => t.life > 0);
 
     if (this.dashCharges < this.stats.dashMax && this.dashing <= 0) {
       this.dashRegen -= dt;
-      if (this.dashRegen <= 0) { this.dashCharges++; this.dashRegen = 0.42; }
+      if (this.dashRegen <= 0) { this.dashCharges++; this.dashRegen = PLAYER.dash.regen; }
     }
 
     // storm passive
     if (this.stats.storm > 0) {
       this.stormT -= dt;
       if (this.stormT <= 0) {
-        this.stormT = 2.5;
-        const t = g.nearestEnemy(this.x, this.y, 520);
+        this.stormT = STORM.interval;
+        const t = g.nearestEnemy(this.x, this.y, STORM.range);
         if (t) {
           g.fx.bolt(t.x, t.y - 400, t.x, t.y, '#ffe14a', 4, 0.25);
           g.fx.flash(t.x, t.y, 70, 'rgba(255,240,120,0.8)');
           audio.play('zap');
-          g.damageEnemy(t, this.stats.storm, { slot: null, raw: true, elem: 'lightning', color: '#ffe14a' });
+          g.damageEnemy(t, this.stats.storm, { slot: null, raw: true, elem: 'lightning', color: '#ffe14a', src: 'Orage Errant' });
         }
       }
     }
@@ -215,24 +258,22 @@ export class Player {
     // ---------------- dash ----------------
     if (this.dashing > 0) {
       this.dashing -= dt;
-      const sp = 1150;
+      const sp = PLAYER.dash.speed;
       this.vx = this.dashDir.x * sp;
       this.vy = this.dashDir.y * sp;
       if (Math.random() < 0.9) this.trail.push({ x: this.x, y: this.y, a: this.facing, life: 0.22 });
       if (this.dashing <= 0) {
-        this.dashEnd = 0.16;
+        this.dashEnd = PLAYER.dash.strikeWindow;
         this.vx *= 0.15;
         this.vy *= 0.15;
       }
-      this.x += this.vx * dt;
-      this.y += this.vy * dt;
+      g.movePlayer(this.vx * dt, this.vy * dt);
       return;
     }
 
     if (inp.pressed('dash') && this.dashCharges > 0) {
       this.startDash(mv, g);
-      this.x += this.vx * dt;
-      this.y += this.vy * dt;
+      g.movePlayer(this.vx * dt, this.vy * dt);
       return;
     }
 
@@ -240,7 +281,7 @@ export class Player {
     this.handleCombat(dt, g);
 
     // ---------------- movement ----------------
-    let spd = 300 * this.stats.speed;
+    let spd = PLAYER.speed * this.stats.speed;
     if (this.atk) spd *= this.atk.kind === 'cast' ? 0.8 : this.atk.kind === 'spin' ? 0.15 : this.atk.kind === 'flurry' ? 0.2 : 0.3;
     else if (this.whirlT > 0) spd *= 0.8;
     if (this.charging) spd *= 0.55;
@@ -256,8 +297,7 @@ export class Player {
       mx += this.lungeDir.x * 420;
       my += this.lungeDir.y * 420;
     }
-    this.x += mx * dt;
-    this.y += my * dt;
+    g.movePlayer(mx * dt, my * dt);
     if (Math.hypot(mv.x, mv.y) > 0.1) this.walkT += dt * 10;
     const wantFace = this.atk || this.charging || !g.input.usingPad || Math.hypot(mv.x, mv.y) < 0.1 ? this.aim : Math.atan2(mv.y, mv.x);
     this.facing = wantFace;
@@ -269,16 +309,17 @@ export class Player {
     if (Math.hypot(dx, dy) < 0.1) { dx = Math.cos(this.aim); dy = Math.sin(this.aim); }
     const l = Math.hypot(dx, dy);
     this.dashDir = { x: dx / l, y: dy / l };
-    this.dashing = 0.16;
+    this.dashing = PLAYER.dash.duration;
     this.dashCharges--;
-    this.dashRegen = 0.42;
-    this.invuln = Math.max(this.invuln, 0.2);
+    this.dashRegen = PLAYER.dash.regen;
+    this.invuln = Math.max(this.invuln, PLAYER.dash.invuln);
+    if (this.stats.cyclone > 0) this.cycloneT = CYCLONE_WINDOW;
     this.atk = null;
     this.queued = null;
     this.charging = false;
     this.lunge = 0;
-    this.vx = this.dashDir.x * 1150;
-    this.vy = this.dashDir.y * 1150;
+    this.vx = this.dashDir.x * PLAYER.dash.speed;
+    this.vy = this.dashDir.y * PLAYER.dash.speed;
     audio.play('dash');
     g.fx.burst(this.x, this.y + 10, 8, 'rgba(200,200,255,0.6)', 120, 6, 0.4, 'smoke', false);
     // dash boon
@@ -334,9 +375,9 @@ export class Player {
     // bow charging
     if (this.weapon === 'bow') {
       if (this.charging) {
-        const speed = this.forge.has('bow_quick') ? 1.8 : 1;
+        const speed = (this.forge.has('bow_quick') ? FORGE_VALUES.bowQuickMult : 1) * (this.style.mods.chargeSpeed ?? 1);
         this.chargeT += dt * speed;
-        if (this.chargeT >= 0.5 && this.chargeT - dt * speed < 0.5) {
+        if (this.chargeT >= BOW.chargeTime && this.chargeT - dt * speed < BOW.chargeTime) {
           audio.play('perfect', 0.5);
           g.fx.ring(this.x, this.y, 30, 10, '#e4c3ff', 0.2, 3);
         }
@@ -371,7 +412,7 @@ export class Player {
     this.combo = combo;
     this.comboWindow = 0;
     if (this.weapon === 'sword') {
-      const dur = [0.27, 0.27, 0.42][combo];
+      const dur = SWORD.duration[combo];
       const hit = [0.07, 0.07, 0.15][combo];
       this.atk = { kind: 'swing', t: 0, dur, hitAt: hit, fired: false, combo, ang: this.aim };
     } else {
@@ -389,18 +430,18 @@ export class Player {
       this.whirlSweep = 0;
       this.whirlRev = 0;
       this.whirlHit = new Set();
-      this.specialCd = 2;
-      this.specialMax = 2;
+      this.specialCd = SWORD.whirlCooldown * this.cdMult;
+      this.specialMax = this.specialCd;
       audio.play('swingHeavy');
       g.fx.ring(this.x, this.y, 20, this.whirlReach, '#ffcc88', 0.3, 4);
     } else if (this.weapon === 'spear') {
       const total = this.flurryCount;
       this.atk = { kind: 'flurry', t: 0, dur: 0.05 + (total - 1) * FLURRY_GAP + 0.14, hitAt: 0.05, fired: true, combo: 0, ang: this.aim, n: 0 };
-      this.specialCd = 0.85;
-      this.specialMax = 0.85;
+      this.specialCd = SPEAR.flurryCooldown * this.cdMult;
+      this.specialMax = this.specialCd;
     } else {
       this.atk = { kind: 'volley', t: 0, dur: 0.36, hitAt: 0.1, fired: false, combo: 0, ang: this.aim };
-      this.specialCd = 0.55;
+      this.specialCd = BOW.volleyCooldown * this.cdMult;
       this.charging = false;
     }
     void g;
@@ -409,15 +450,16 @@ export class Player {
   private releaseBow(g: Game) {
     this.charging = false;
     const ct = this.chargeT;
-    const frac = clamp(ct / 0.5, 0, 1);
-    const perfect = ct >= 0.5 && ct <= 0.66;
-    let dmg = 10 + 30 * frac;
-    if (perfect) dmg *= 1.6;
-    const n = this.forge.has('bow_triple') && frac >= 1 ? 3 : 1;
+    const frac = clamp(ct / BOW.chargeTime, 0, 1);
+    const sm = this.style.mods;
+    const perfect = ct >= BOW.chargeTime && ct <= BOW.chargeTime + (BOW.perfectEnd - BOW.chargeTime) * (sm.perfectWindow ?? 1);
+    let dmg = BOW.minDmg + (BOW.maxDmg - BOW.minDmg) * frac;
+    if (perfect) dmg *= sm.perfectMult ?? BOW.perfectMult;
+    const n = this.forge.has('bow_triple') && frac >= 1 ? FORGE_VALUES.bowTripleCount : 1;
     for (let i = 0; i < n; i++) {
       const a = this.aim + (i - (n - 1) / 2) * 0.13;
       // Triple Tir: the side arrows hit for half
-      g.shootArrow(this.x, this.y, a, n > 1 && i !== 1 ? dmg * 0.5 : dmg, 'attack', frac >= 1 ? 1 : 0, perfect, 1300 + 500 * frac);
+      g.shootArrow(this.x, this.y, a, n > 1 && i !== (n - 1) / 2 ? dmg * FORGE_VALUES.bowTripleSide : dmg, 'attack', frac >= 1 ? 1 : 0, perfect, 1300 + 500 * frac);
     }
     if (perfect) {
       g.fx.text(this.x, this.y - 44, 'Tir parfait !', '#e4c3ff', 16, 0.6);
@@ -439,9 +481,10 @@ export class Player {
     switch (a.kind) {
       case 'swing': {
         const c = a.combo;
-        const r = [120, 120, 140][c];
+        const fin = c === 2;
+        const r = SWORD.reach[c] * (fin ? this.style.mods.finisherReach ?? 1 : 1);
         const half = [1.2, 1.2, 1.7][c];
-        g.addHitbox(mk({ shape: 'arc', r, half, dmg: [24, 27, 46][c], knock: [160, 160, 480][c], heavy: c === 2 }));
+        g.addHitbox(mk({ shape: 'arc', r, half, dmg: SWORD.combo[c] * (fin ? this.style.mods.finisher ?? 1 : 1), knock: [160, 160, 480][c], heavy: fin }));
         const col = c === 2 ? 'rgba(255,190,110,0.55)' : 'rgba(255,170,90,0.4)';
         g.fx.slash(this.x, this.y, a.ang + (c === 1 ? 0.15 : -0.15), r, half, col, c === 2 ? 0.22 : 0.15);
         audio.play(c === 2 ? 'swingHeavy' : 'swing');
@@ -450,7 +493,7 @@ export class Player {
         break;
       }
       case 'thrust': {
-        g.addHitbox(mk({ shape: 'rect', r: 200, half: 24, dmg: 23, knock: 120 }));
+        g.addHitbox(mk({ shape: 'rect', r: SPEAR.thrustReach, half: 24, dmg: SPEAR.thrust, knock: 120 }));
         g.fx.cone(this.x + ca * 60, this.y + sa * 60, a.ang, 0.12, 6, '#bfe3ff', 600, 2, 0.2);
         audio.play('swing', 0.8);
         lunge(0.04);
@@ -458,15 +501,15 @@ export class Player {
       }
       case 'spin': {
         const big = this.forge.has('spear_spin');
-        const r = big ? 210 : 150;
-        g.addHitbox(mk({ shape: 'circle', r, dmg: big ? 84 : 42, knock: 380, heavy: true }));
+        const r = (big ? FORGE_VALUES.spearSpinReach : SPEAR.spinReach) * (this.style.mods.finisherReach ?? 1);
+        g.addHitbox(mk({ shape: 'circle', r, dmg: (big ? FORGE_VALUES.spearSpinDmg : SPEAR.spin) * (this.style.mods.finisher ?? 1), knock: 380, heavy: true }));
         g.fx.slash(this.x, this.y, a.ang, r, Math.PI, 'rgba(150,210,255,0.35)', 0.3, 0.6);
         g.fx.ring(this.x, this.y, 30, r, '#bfe3ff', 0.3, 5);
         audio.play('swingHeavy');
         break;
       }
       case 'dashStrike': {
-        g.addHitbox(mk({ shape: 'rect', r: 160, half: 30, dmg: 40, knock: 260, heavy: true }));
+        g.addHitbox(mk({ shape: 'rect', r: 160, half: 30, dmg: (this.weapon === 'spear' ? SPEAR.dashStrike : SWORD.dashStrike) * (this.style.mods.dashStrike ?? 1), knock: 260, heavy: true }));
         g.fx.cone(this.x + ca * 40, this.y + sa * 40, a.ang, 0.15, 10, '#ffe0b0', 800, 2.5, 0.25);
         audio.play('swingHeavy');
         lunge(0.1);
@@ -474,11 +517,11 @@ export class Player {
       }
       case 'volley': {
         const big = this.forge.has('bow_volley');
-        const n = big ? 9 : 5;
-        const spread = big ? 0.55 : 0.38;
+        const n = (big ? FORGE_VALUES.bowVolleyCount : BOW.volleyCount) + (this.style.mods.volleyExtra ?? 0);
+        const spread = (big ? 0.55 : 0.38) * (1 + (this.style.mods.volleyExtra ?? 0) * 0.06);
         for (let i = 0; i < n; i++) {
           const ang = a.ang + (i / (n - 1) - 0.5) * 2 * spread;
-          g.shootArrow(this.x, this.y, ang, big ? 13 : 10, 'special', 0, false, 1250);
+          g.shootArrow(this.x, this.y, ang, big ? FORGE_VALUES.bowVolleyDmg : BOW.volleyDmg, 'special', 0, false, 1250);
         }
         audio.play('arrow');
         audio.play('shoot');
@@ -491,11 +534,16 @@ export class Player {
 
   /** Reach of the orbiting sword (distance from the player to the blade tip). */
   get whirlReach() {
-    return this.forge.has('sword_nova') ? 175 : 125;
+    return this.forge.has('sword_nova') ? FORGE_VALUES.novaReach : SWORD.whirlReach;
   }
 
   get flurryCount() {
-    return this.forge.has('spear_multi') ? 8 : 5;
+    return (this.forge.has('spear_multi') ? FORGE_VALUES.spearMultiCount : SPEAR.flurryCount) + (this.style.mods.flurryExtra ?? 0);
+  }
+
+  /** special cooldown multiplier of the weapon style */
+  private get cdMult() {
+    return this.style.mods.specialCd ?? 1;
   }
 
   /** Sword special: the blade orbits the player, hitting each enemy once per revolution. */
@@ -516,7 +564,7 @@ export class Player {
     // the boon element only procs on the first revolution, like a single strike
     g.addHitbox({
       shape: 'arc', x: this.x, y: this.y, ang: from + step / 2, half: step / 2 + 0.12, r,
-      dmg: big ? 24 : 16, knock: 150, slot: 'special', life: 0.001, hit: this.whirlHit, noProc: this.whirlRev > 0,
+      dmg: big ? FORGE_VALUES.novaDmg : SWORD.whirlDmg, knock: 150, slot: 'special', life: 0.001, hit: this.whirlHit, noProc: this.whirlRev > 0,
     });
     const tip = this.whirlAng;
     if (Math.random() < 0.7) {
@@ -536,7 +584,7 @@ export class Player {
     g.addHitbox({
       shape: 'rect', x: this.x, y: this.y, ang: a.ang, half: last ? 32 : 26, r: last ? 215 : 195,
       // the element procs once per enemy, on the first thrust that lands (the next ones feed a Fatalité mark)
-      dmg: last ? 26 : 12, knock: last ? 300 : 40, heavy: last, slot: 'special', life: 0.06, hit: new Set(), procOnce: (a.procHit ??= new Set()),
+      dmg: last ? SPEAR.flurryLast : SPEAR.flurry, knock: last ? 300 : 40, heavy: last, slot: 'special', life: 0.06, hit: new Set(), procOnce: (a.procHit ??= new Set()),
     });
     const jit = (Math.random() - 0.5) * 0.12;
     g.fx.cone(this.x + ca * 70, this.y + sa * 70, a.ang + jit, 0.1, last ? 10 : 5, last ? '#ffffff' : '#bfe3ff', last ? 800 : 650, 2, 0.18);

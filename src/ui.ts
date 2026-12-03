@@ -2,16 +2,129 @@ import { audio } from './audio';
 import { sprites } from './sprites';
 import { ACHIEVEMENTS, CODEX_IDS, type AchievementDef } from './achievements';
 import { BOONS, ELEMENT_INFO, GODS, RARITY, SECOND_EFF, SLOT_MAX, SLOT_NAMES, boonValue, effectiveValue, isSecondary, type BoonDef, type Offer, type OwnedBoon, type Rarity, type Slot } from './boons';
-import { BIOMES, FORGE, META_UPGRADES, WEAPONS, metaLvl, type MetaSave, type WeaponId } from './data';
+import { BIOMES, FORGE, HISTORY_MAX, META_UPGRADES, WEAPONS, metaLvl, type MetaSave, type RunRecord, type WeaponId } from './data';
+import { CURSES, MAX_HEAT, curseRank, heat, heatAshMult, type CurseRanks } from './curses';
+import { STYLES, styleById } from './styles';
+import { ACTIONS, keyLabel, moveKeysLabel, type Action } from './input';
+import { options } from './options';
+import type { LogSummary } from './runlog';
+
+/** Weapon, style and curses chosen before an adventure. */
+export interface PrepConfig { weapon: WeaponId; style: string; curses: CurseRanks }
+
+/** One page of the wiki. */
+export interface WikiSection { id: string; title: string; html: string }
 
 export interface ChoiceOption { name: string; desc: string; color: string; tag?: string; tag2?: string; tag2Color?: string; foot?: string; disabled?: boolean; price?: number }
 
-export interface PauseData { weapon: WeaponId; boons: OwnedBoon[]; forge: { name: string; desc: string }[]; stats: [string, string][]; info: string }
+export interface PauseData { weapon: WeaponId; style?: { name: string; desc: string }; boons: OwnedBoon[]; forge: { name: string; desc: string }[]; stats: [string, string][]; curses: { name: string; icon: string; desc: string }[]; info: string }
 
 /** Training mode set-up (boons are kept in pick order: the first of a slot is the main one). */
-export interface TrainingConfig { weapon: WeaponId; boss: number; boons: string[]; rarity: Rarity; level: number; forge: string[]; altar: boolean; phase2: boolean }
+export interface TrainingConfig { weapon: WeaponId; style: string; boss: number; boons: string[]; rarity: Rarity; level: number; forge: string[]; altar: boolean; phase2: boolean }
 
-export interface RunStats { depth: number; kills: number; time: number; ash: number; biome: number; weapon: WeaponId; boons: OwnedBoon[]; cause?: string }
+export interface RunStats {
+  depth: number; kills: number; time: number; ash: number; biome: number; weapon: WeaponId; boons: OwnedBoon[]; cause?: string;
+  heat: number;
+  daily?: { score: number; best: number; rank: number };
+  log: LogSummary;
+  /** the guardian who won has the last word */
+  quote?: { name: string; text: string; color: string };
+}
+
+const fmtTime = (t: number) => `${Math.floor(t / 60)}:${Math.floor(t % 60).toString().padStart(2, '0')}`;
+const fmtNum = (n: number) => Math.round(n).toLocaleString('fr-FR');
+
+/** Horizontal bars: damage per source. */
+function logBars(rows: [string, number][], total: number, color: string, max = 8) {
+  if (!rows.length) return '<div class="dim">Rien à signaler.</div>';
+  const top = rows[0][1] || 1;
+  return `<div class="lbars">${rows.slice(0, max).map(([k, v]) => `
+    <div class="lbar"><span class="lk">${esc(k)}</span><span class="lt"><i style="width:${Math.max(2, (v / top) * 100)}%;background:${color}"></i></span><span class="lv">${fmtNum(v)} <small>${total ? Math.round((v / total) * 100) : 0} %</small></span></div>`).join('')}</div>`;
+}
+
+/** Damage dealt / taken / guardian times, used by the recap, end and training screens. */
+function logPanel(s: LogSummary, time: number) {
+  const dps = time > 0 ? s.totalDealt / time : 0;
+  return `<div class="logpanel">
+    <div class="lcol">
+      <div class="sect">Dégâts infligés <span class="dim">— ${fmtNum(s.totalDealt)} · ${fmtNum(dps)} /s en moyenne</span></div>
+      ${logBars(s.dealt, s.totalDealt, '#ffb347')}
+      ${s.biggest.value > 0 ? `<div class="lnote">Plus gros coup : <b>${fmtNum(s.biggest.value)}</b> (${esc(s.biggest.source)})</div>` : ''}
+    </div>
+    <div class="lcol">
+      <div class="sect">Dégâts subis <span class="dim">— ${fmtNum(s.totalTaken)} en ${s.hitsTaken} coup${s.hitsTaken > 1 ? 's' : ''} · ${fmtNum(s.healed)} PV soignés</span></div>
+      ${logBars(s.taken, s.totalTaken, '#ff5a6a', 6)}
+      ${s.bosses.length ? `<div class="sect">Gardiens</div><table class="ltimes">${s.bosses.map((b) => `<tr><td>${esc(b.name)}</td><td>${fmtTime(b.time)}</td></tr>`).join('')}</table>` : ''}
+      ${s.champions ? `<div class="lnote">Champions vaincus : <b>${s.champions}</b></div>` : ''}
+    </div>
+  </div>`;
+}
+
+/** History tab: summary of the last adventures, then one folding card per adventure. */
+function historyBody(meta: MetaSave): string {
+  const H = meta.history;
+  if (!H.length) return '<div class="chint">Aucune aventure terminée pour l’instant. Chaque aventure (évasion, mort ou abandon) sera inscrite ici, avec son build et ses chiffres.</div>';
+  const wins = H.filter((r) => r.win);
+  const bestWin = wins.length ? Math.min(...wins.map((r) => r.time)) : 0;
+  // who killed you the most (whole save, not only these adventures)
+  const killers = BIOMES.map((B, i) => ({ name: B.bossName, n: meta.talk.counts[`death:boss${i}`] ?? 0 })).sort((a, b) => b.n - a.n);
+  const causes = new Map<string, number>();
+  for (const r of H) if (!r.win && r.cause && r.cause !== 'Abandon') causes.set(r.cause, (causes.get(r.cause) ?? 0) + 1);
+  const topCause = [...causes.entries()].sort((a, b) => b[1] - a[1])[0];
+  const perWeapon = (Object.keys(WEAPONS) as WeaponId[]).map((w) => {
+    const list = H.filter((r) => r.weapon === w);
+    return `<div><b>${list.filter((r) => r.win).length} / ${list.length}</b><span>${WEAPONS[w].name}</span></div>`;
+  }).join('');
+  const when = (iso: string) => new Date(iso).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const card = (r: RunRecord) => {
+    const B = BIOMES[Math.min(r.biome, BIOMES.length - 1)];
+    const st = styleById(r.style, r.weapon);
+    const boons = r.boons.map((o) => {
+      const def = BOONS.find((b) => b.id === o.id);
+      if (!def) return '';
+      const g = GODS[def.god];
+      const rr = RARITY[o.rarity as Rarity] ?? RARITY[0];
+      return `<span class="chip" style="--c:${g.color}">${g.symbol} ${def.name} <small style="color:${rr.color}">niv. ${o.level}</small></span>`;
+    }).join('');
+    const forge = r.forge.map((id) => FORGE.find((f) => f.id === id)?.name).filter(Boolean).map((n) => `<span class="chip" style="--c:#c8d0e0">⚒ ${n}</span>`).join('');
+    return `<details class="hrun ${r.win ? 'win' : ''}">
+      <summary>
+        <span class="hres">${r.win ? '☀ Évasion' : r.cause === 'Abandon' ? '⚑ Abandon' : `✝ ${esc(r.cause ?? 'Mort')}`}</span>
+        <span class="hw"><img src="${sprites.weaponIcon(r.weapon)}" alt="">${WEAPONS[r.weapon].name}${st.cost ? ` <small>· ${st.name}</small>` : ''}</span>
+        <span class="hwhere">${r.win ? 'Surface' : B.name}<small>profondeur ${r.depth}</small></span>
+        <span class="htime">${fmtTime(r.time)}</span>
+        <span class="htags">${r.heat ? `<span class="htag heat">⚖ ${r.heat}</span>` : ''}${r.daily ? '<span class="htag">☼ Défi</span>' : ''}</span>
+        <span class="hdate">${when(r.date)}</span>
+      </summary>
+      <div class="hbody">
+        <div class="hline"><b>${r.kills}</b> ennemis · <b>✦ ${r.ash}</b> cendres · <b>${fmtNum(r.totalDealt)}</b> dégâts infligés (${fmtNum(r.time > 0 ? r.totalDealt / r.time : 0)}/s) · <b>${fmtNum(r.totalTaken)}</b> subis</div>
+        ${r.bosses.length ? `<div class="hline">Gardiens : ${r.bosses.map((b) => `${esc(b.name)} <b>${fmtTime(b.time)}</b>`).join(' · ')}</div>` : ''}
+        ${r.dealt.length ? `<div class="hline">Sources : ${r.dealt.map(([k, v]) => `${esc(k)} <b>${fmtNum(v)}</b>`).join(' · ')}</div>` : ''}
+        <div class="boonrow">${boons || '<span class="dim">Aucun bienfait</span>'}${forge}</div>
+      </div>
+    </details>`;
+  };
+  return `
+    <div class="endstats hsum">
+      <div><b>${meta.runs}</b><span>aventures</span></div>
+      <div><b>${meta.wins}</b><span>évasions (${meta.runs ? Math.round((meta.wins / meta.runs) * 100) : 0} %)</span></div>
+      ${bestWin ? `<div><b>${fmtTime(bestWin)}</b><span>évasion la plus rapide*</span></div>` : ''}
+      ${meta.bestHeat ? `<div><b>⚖ ${meta.bestHeat}</b><span>Fardeau record</span></div>` : ''}
+      ${killers[0].n ? `<div><b>${killers[0].name}</b><span>votre pire ennemi (${killers[0].n} mort${killers[0].n > 1 ? 's' : ''})</span></div>` : ''}
+      ${topCause ? `<div><b>${esc(topCause[0])}</b><span>cause de mort fréquente*</span></div>` : ''}
+    </div>
+    <div class="endstats hsum small">${perWeapon}</div>
+    <div class="chint">* sur les ${H.length} dernières aventures. Évasions / aventures par arme, sur les mêmes. Cliquez une ligne pour le détail.</div>
+    <div class="hlist">${H.map(card).join('')}</div>`;
+}
+
+/** Readable label of a key from a keydown event. */
+function keyName(code: string, key: string) {
+  const named: Record<string, string> = { Space: 'Espace', Escape: 'Échap', Enter: 'Entrée', Tab: 'Tab', ShiftLeft: 'Maj G', ShiftRight: 'Maj D', ControlLeft: 'Ctrl G', ControlRight: 'Ctrl D', AltLeft: 'Alt', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Backspace: 'Retour arr.', CapsLock: 'Verr. Maj' };
+  if (named[code]) return named[code];
+  if (key && key.length === 1 && key !== ' ') return key.toUpperCase();
+  return code.replace(/^Key|^Digit/, '');
+}
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 
@@ -21,6 +134,8 @@ export class UI {
   /** settings screen: left/right on a focused slider changes its value */
   private adjust: ((el: HTMLElement, dir: number) => void) | null = null;
   private onBack: (() => void) | null = null;
+  /** waiting for a key to rebind: menu navigation is suspended */
+  private capturing = false;
   visible = false;
 
   constructor() {
@@ -57,6 +172,7 @@ export class UI {
   }
 
   navigate(dx: number, dy: number) {
+    if (this.capturing) return;
     const items = this.items();
     if (!items.length) return;
     if (dx !== 0 && this.adjust && items[this.focus]?.dataset.slider) { this.adjust(items[this.focus], dx); return; }
@@ -67,11 +183,13 @@ export class UI {
   }
 
   activate() {
+    if (this.capturing) return;
     const el = this.items()[this.focus];
     if (el) el.click();
   }
 
   back() {
+    if (this.capturing) return;
     if (this.onBack) this.onBack();
   }
 
@@ -85,23 +203,27 @@ export class UI {
   }
 
   // -------------------------------------------------------------------
-  title(meta: MetaSave, h: { play: () => void; altar: () => void; controls: () => void; training: () => void; progress: () => void; settings: () => void }) {
+  title(meta: MetaSave, h: { play: () => void; daily: () => void; altar: () => void; controls: () => void; training: () => void; progress: () => void; settings: () => void; wiki: () => void }) {
     this.show(`
       <div class="title-wrap">
         <div class="logo">CENDRELAME</div>
         <div class="tagline">Fuir les Profondeurs</div>
         <div class="menu">
           <button class="btn big" data-nav id="b-play">Commencer une aventure</button>
+          <button class="btn" data-nav id="b-daily">Défi du jour</button>
           <button class="btn" data-nav id="b-train">Entraînement</button>
           <button class="btn" data-nav id="b-altar">Autel des Cendres <span class="ash">✦ ${meta.ash}</span></button>
           <button class="btn" data-nav id="b-prog">Succès &amp; Codex <span class="ash">${meta.ach.length} / ${ACHIEVEMENTS.length}</span></button>
           <button class="btn" data-nav id="b-set">Paramètres</button>
           <button class="btn" data-nav id="b-ctrl">Commandes</button>
+          <button class="btn" data-nav id="b-wiki">Wiki</button>
         </div>
-        <div class="stats">Tentatives : ${meta.runs} · Évasions : ${meta.wins} · Ennemis vaincus : ${meta.totalKills}</div>
+        <div class="stats">Tentatives : ${meta.runs} · Évasions : ${meta.wins} · Ennemis vaincus : ${meta.totalKills}${meta.bestHeat > 0 ? ` · Fardeau record : ${meta.bestHeat}` : ''}</div>
         <div class="hint">Manette supportée · M : couper le son</div>
       </div>`, 'title');
     this.bind('#b-play', h.play);
+    this.bind('#b-daily', h.daily);
+    this.bind('#b-wiki', h.wiki);
     this.bind('#b-train', h.training);
     this.bind('#b-altar', h.altar);
     this.bind('#b-ctrl', h.controls);
@@ -112,7 +234,7 @@ export class UI {
   // -------------------------------------------------------------------
   // Achievements & codex
   /** Achievements and the codex of boons / forge upgrades already picked. */
-  progress(meta: MetaSave, onBack: () => void, tab: 'ach' | 'codex' = 'ach') {
+  progress(meta: MetaSave, onBack: () => void, tab: 'ach' | 'codex' | 'history' = 'ach', switching = false) {
     const strip = (h: string) => h.replace(/<[^>]+>/g, '');
     const seen = new Set(meta.codex);
     const has = (id: string) => meta.ach.includes(id);
@@ -150,7 +272,10 @@ export class UI {
           ? `<span class="trio">${weapons.map((w) => px(sprites.weaponIcon(w.id))).join('')}</span>`
           : `<span class="wpn">${px(sprites.weaponIcon(id.slice(4)))}</span>`)) +
         group('Autel des Cendres', ids('altar_'), (id) => glyph(A(id).icon)) +
+        group('Défis', ['heat_5', 'heat_12', 'heat_max', 'daily_play', 'daily_win', 'champion'], (id) => glyph(A(id).icon)) +
         group('Collection', ['codex_all'], () => glyph('❖'));
+    } else if (tab === 'history') {
+      body = historyBody(meta);
     } else {
       const slotOrder: Slot[] = ['attack', 'special', 'cast', 'dash', 'passive'];
       const entry = (id: string, slot: string, name: string, desc: string) => {
@@ -159,7 +284,7 @@ export class UI {
           <span class="cxslot">${slot}</span><span class="cxname">${name}</span><span class="cxmark">${ok ? '✔' : ''}</span></div>`;
       };
       const gods = Object.values(GODS).map((g) => {
-        const list = BOONS.filter((b) => b.god === g.id).sort((x, y) => slotOrder.indexOf(x.slot) - slotOrder.indexOf(y.slot));
+        const list = BOONS.filter((b) => b.god === g.id && !b.duo).sort((x, y) => slotOrder.indexOf(x.slot) - slotOrder.indexOf(y.slot));
         const n = list.filter((b) => seen.has(b.id)).length;
         return `<section class="ccol" style="--c:${g.color};--d:${g.dark}">
           <div class="chd"><span class="csym">${g.symbol}</span><div class="cname"><b>${g.name}</b><small>${g.title}</small></div><span class="ccount">${n}/${list.length}</span></div>
@@ -176,9 +301,18 @@ export class UI {
           ${list.map((x) => entry(x.id, 'Forge', x.name, x.desc)).join('')}
         </section>`;
       }).join('');
+      const duos = BOONS.filter((b) => b.duo);
+      const nDuo = duos.filter((b) => seen.has(b.id)).length;
+      const duoCol = `<section class="ccol" style="--c:#e8d27a;--d:#2a2418">
+          <div class="chd"><span class="csym">⚭</span><div class="cname"><b>Alliances</b><small>Offertes quand vous possédez les deux éléments</small></div><span class="ccount">${nDuo}/${duos.length}</span></div>
+          ${bar(pct(nDuo, duos.length))}
+          <div class="cduo">${duos.map((b) => entry(b.id, `${GODS[b.god].symbol}${GODS[b.duo!].symbol}`, b.name, b.desc(Math.round(boonValue(b, 1, 0))))).join('')}</div>
+        </section>`;
       body = `
         <div class="chint">Chaque bienfait ou amélioration choisi au moins une fois en aventure est inscrit ici. Survolez une ligne pour lire son effet.</div>
         <div class="cgrid five">${gods}</div>
+        <div class="csep"><span>Alliances</span></div>
+        <div class="cgrid one">${duoCol}</div>
         <div class="csep"><span>Forge</span></div>
         <div class="cgrid three">${forges}</div>`;
     }
@@ -191,24 +325,33 @@ export class UI {
         <div class="ctabs">
           <button class="ctab ${tab === 'ach' ? 'sel' : ''}" data-nav id="b-tab-ach"><b>Succès</b><span>${nAch} / ${ACHIEVEMENTS.length}</span>${bar(pct(nAch, ACHIEVEMENTS.length))}</button>
           <button class="ctab ${tab === 'codex' ? 'sel' : ''}" data-nav id="b-tab-codex"><b>Codex</b><span>${nSeen} / ${CODEX_IDS.length}</span>${bar(pct(nSeen, CODEX_IDS.length))}</button>
+          <button class="ctab ${tab === 'history' ? 'sel' : ''}" data-nav id="b-tab-hist"><b>Historique</b><span>${meta.history.length} aventure${meta.history.length > 1 ? 's' : ''}</span>${bar(pct(meta.history.length, HISTORY_MAX))}</button>
         </div>
         <div class="cbody">${body}</div>
       </div>
-      <div class="menu row"><button class="btn" data-nav id="b-back">Retour</button></div>`, 'progress');
-    this.bind('#b-tab-ach', () => { audio.play('select', 0.6); this.progress(meta, onBack, 'ach'); });
-    this.bind('#b-tab-codex', () => { audio.play('select', 0.6); this.progress(meta, onBack, 'codex'); this.focus = 1; this.paintFocus(); });
+      <div class="menu row"><button class="btn" data-nav id="b-back">Retour</button></div>`, switching ? 'progress noanim' : 'progress');
+    this.bind('#b-tab-ach', () => { audio.play('select', 0.6); this.progress(meta, onBack, 'ach', true); });
+    this.bind('#b-tab-codex', () => { audio.play('select', 0.6); this.progress(meta, onBack, 'codex', true); this.focus = 1; this.paintFocus(); });
+    this.bind('#b-tab-hist', () => { audio.play('select', 0.6); this.progress(meta, onBack, 'history', true); this.focus = 2; this.paintFocus(); });
     this.bind('#b-back', onBack);
     this.onBack = onBack;
   }
 
   // -------------------------------------------------------------------
   // Settings
-  settings(onBack: () => void) {
+  settings(onBack: () => void, capture: (cb: (code: string, key: string) => void) => void, onChange: () => void) {
     // let the player hear the music while setting its volume
     const preview = !audio.musicPlaying;
+    const toggle = (id: 'reducedFx' | 'colorblind' | 'dpsMeter', icon: string, label: string, help: string) => `
+      <button class="srow stoggle ${options[id] ? 'on' : ''}" data-nav data-opt="${id}">
+        <div class="sicon">${icon}</div>
+        <div class="slab"><b>${label}</b><small>${help}</small></div>
+        <span class="switch"><i></i></span>
+        <span class="sval">${options[id] ? 'Activé' : 'Désactivé'}</span>
+      </button>`;
     if (preview) { audio.ensure(); audio.startMusic(0); }
     const leave = () => { if (preview) audio.stopMusic(); onBack(); };
-    const row = (id: 'music' | 'sfx', icon: string, label: string, help: string, v: number) => `
+    const row = (id: 'music' | 'sfx' | 'shake', icon: string, label: string, help: string, v: number) => `
       <div class="srow" data-nav data-slider="${id}">
         <div class="sicon">${icon}</div>
         <div class="slab"><b>${label}</b><small>${help}</small></div>
@@ -230,6 +373,19 @@ export class UI {
             <span class="switch"><i></i></span>
             <span class="sval">${audio.muted ? 'Coupé' : 'Activé'}</span>
           </button>
+          <div class="ssect">Confort &amp; accessibilité</div>
+          ${row('shake', '≋', 'Tremblements de l’écran', '0 % : aucun tremblement', options.shake)}
+          ${toggle('reducedFx', '✧', 'Effets réduits', 'Moins de particules, aucun flash plein écran')}
+          ${toggle('colorblind', '◐', 'Mode daltonien', 'Symboles sur les altérations (brûlure, gel…) et les variantes d’élite')}
+          ${toggle('dpsMeter', '⌁', 'Compteur de DPS', 'Dégâts par seconde en aventure (toujours affiché à l’entraînement)')}
+          <div class="ssect">Clavier <span class="dim">— cliquez puis appuyez sur une touche (Échap : annuler). La souris et la manette ne changent pas.</span></div>
+          ${ACTIONS.map((a) => `
+          <button class="srow skey" data-nav data-key="${a.id}">
+            <div class="sicon">⌨</div>
+            <div class="slab"><b>${a.name}</b><small>Par défaut : ${a.def}</small></div>
+            <span class="sval kcap">${esc(keyLabel(a.id))}</span>
+          </button>`).join('')}
+          <button class="srow" data-nav id="b-keyreset"><div class="sicon">↺</div><div class="slab"><b>Touches par défaut</b><small>Annule toutes les modifications du clavier</small></div></button>
         </div>
       </div>
       <div class="menu row"><button class="btn" data-nav id="b-back">Retour</button></div>`, 'progress settings');
@@ -240,6 +396,7 @@ export class UI {
       input.value = String(v);
       input.style.setProperty('--v', v + '%');
       rowEl.querySelector('.sval')!.textContent = v + ' %';
+      if (rowEl.dataset.slider === 'shake') { options.shake = v / 100; onChange(); return; }
       audio.setVolumes(Number(get('music').value) / 100, Number(get('sfx').value) / 100);
       if (sound && rowEl.dataset.slider === 'sfx') audio.play('coin', 0.8);
     };
@@ -259,6 +416,40 @@ export class UI {
       btn.querySelector('.sicon')!.textContent = audio.muted ? '✕' : '♪';
       btn.querySelector('.sval')!.textContent = audio.muted ? 'Coupé' : 'Activé';
       if (!audio.muted) audio.play('select');
+    });
+    this.bind('[data-opt]', (el) => {
+      const k = el.dataset.opt as 'reducedFx' | 'colorblind' | 'dpsMeter';
+      options[k] = !options[k];
+      el.classList.toggle('on', options[k]);
+      el.querySelector('.sval')!.textContent = options[k] ? 'Activé' : 'Désactivé';
+      onChange();
+      audio.play('select', 0.6);
+    });
+    const paintKeys = () => this.root.querySelectorAll<HTMLElement>('[data-key]').forEach((el) => {
+      el.classList.remove('wait');
+      el.querySelector('.sval')!.textContent = keyLabel(el.dataset.key as Action);
+    });
+    this.bind('[data-key]', (el) => {
+      const a = el.dataset.key as Action;
+      el.classList.add('wait');
+      el.querySelector('.sval')!.textContent = 'Appuyez sur une touche…';
+      this.capturing = true;
+      capture((code, key) => {
+        // the key also reaches the menu on the next frame: keep the menu deaf a little longer
+        setTimeout(() => { this.capturing = false; }, 120);
+        if (code === 'Escape' && a !== 'pause') { paintKeys(); return; }
+        for (const other of ACTIONS) if (other.id !== a && options.keys[other.id]?.code === code) delete options.keys[other.id];
+        options.keys[a] = { code, label: keyName(code, key) };
+        onChange();
+        audio.play('select');
+        paintKeys();
+      });
+    });
+    this.bind('#b-keyreset', () => {
+      for (const a of ACTIONS) delete options.keys[a.id];
+      onChange();
+      audio.play('select');
+      paintKeys();
     });
     this.bind('#b-back', leave);
     this.onBack = leave;
@@ -336,15 +527,16 @@ export class UI {
       <h1>Commandes</h1>
       <table class="ctrl">
         <tr><th></th><th>Clavier / Souris</th><th>Manette</th></tr>
-        <tr><td>Se déplacer</td><td>ZQSD / WASD / Flèches</td><td>Stick gauche</td></tr>
+        <tr><td>Se déplacer</td><td>${esc(moveKeysLabel())} / Flèches</td><td>Stick gauche</td></tr>
         <tr><td>Viser</td><td>Souris</td><td>Stick droit</td></tr>
-        <tr><td>Attaque</td><td>Clic gauche / J</td><td>X / RT</td></tr>
-        <tr><td>Attaque puissante</td><td>Clic droit / K</td><td>Y</td></tr>
-        <tr><td>Sort (orbe de magie)</td><td>E / L</td><td>RB / LB</td></tr>
-        <tr><td>Ruée</td><td>Espace / Maj</td><td>A / LT</td></tr>
-        <tr><td>Interagir</td><td>F / Entrée</td><td>B</td></tr>
-        <tr><td>Arsenal / Pause</td><td>Tab / Échap / P</td><td>Start</td></tr>
+        <tr><td>Attaque</td><td>Clic gauche / ${esc(keyLabel('attack'))}</td><td>X / RT</td></tr>
+        <tr><td>Attaque puissante</td><td>Clic droit / ${esc(keyLabel('special'))}</td><td>Y</td></tr>
+        <tr><td>Sort (orbe de magie)</td><td>${esc(keyLabel('cast'))} / L</td><td>RB / LB</td></tr>
+        <tr><td>Ruée</td><td>${esc(keyLabel('dash'))} / Maj</td><td>A / LT</td></tr>
+        <tr><td>Interagir</td><td>${esc(keyLabel('interact'))} / Entrée</td><td>B</td></tr>
+        <tr><td>Arsenal / Pause</td><td>${esc(keyLabel('pause'))} / P / Tab</td><td>Start</td></tr>
       </table>
+      <div class="sub tips">Les touches se modifient dans les <b>Paramètres</b>.</div>
       <div class="sub tips">
         La Ruée rend invulnérable. Attaquer juste après une Ruée déclenche une <b>Frappe éclair</b>.<br>
         Le Sort lance un orbe de magie : ramassez-le (ou attendez qu'il revienne) pour le relancer.<br>
@@ -356,12 +548,12 @@ export class UI {
     this.onBack = onBack;
   }
 
-  boonChoice(offers: Offer[], owned: OwnedBoon[], onPick: (o: Offer) => void, title?: string) {
+  boonChoice(offers: Offer[], owned: OwnedBoon[], onPick: (o: Offer) => void, title?: string, quote?: string | null) {
     const god = GODS[offers[0].def.god];
     const head = title ?? `${god.name}, ${god.title}`;
     this.show(`
       <h1 style="color:${offers[0].upgrade ? '#9cff5a' : god.color}">${head}</h1>
-      <div class="sub">${offers[0].upgrade ? 'Choisissez un bienfait à renforcer.' : '« Accepte mon présent, fugitif. »'}</div>
+      <div class="sub">${quote ? `« ${esc(quote)} »` : offers[0].upgrade ? 'Choisissez un bienfait à renforcer.' : '« Accepte mon présent, fugitif. »'}</div>
       <div class="cards">
         ${offers.map((o, i) => {
           const g = GODS[o.def.god];
@@ -450,10 +642,10 @@ export class UI {
     this.bind('.card', (_el, i) => onPick(i));
   }
 
-  shop(gold: number, items: ChoiceOption[], onBuy: (i: number) => void, onClose: () => void) {
+  shop(quote: string | null | undefined, gold: number, items: ChoiceOption[], onBuy: (i: number) => void, onClose: () => void) {
     this.show(`
       <h1 style="color:#ffd27a">Le Marchand Sans Visage</h1>
-      <div class="sub">« Tout a un prix, même l'espoir. »</div>
+      <div class="sub">« ${esc(quote ?? 'Tout a un prix, même l’espoir.')} »</div>
       <div class="gold-big">¤ ${gold} or</div>
       <div class="cards shop">
         ${items.map((o, i) => `
@@ -471,7 +663,7 @@ export class UI {
     this.onBack = onClose;
   }
 
-  pause(d: PauseData, onResume: () => void, onQuit: () => void, onRestart?: () => void, onSettings?: () => void) {
+  pause(d: PauseData, onResume: () => void, onQuit: () => void, onRestart?: () => void, onSettings?: () => void, onRecap?: () => void) {
     const w = WEAPONS[d.weapon];
     const tip = (b: OwnedBoon) => {
       const g = GODS[b.def.god];
@@ -506,7 +698,8 @@ export class UI {
             <div class="wicon w-${w.id}"><img src="${sprites.weaponIcon(w.id)}" alt=""></div>
             <div><div class="wn">${w.name}</div>
             <div class="line"><span class="tag">Attaque</span> ${w.attack}</div>
-            <div class="line"><span class="tag">Attaque puissante</span> ${w.special}</div></div>
+            <div class="line"><span class="tag">Attaque puissante</span> ${w.special}</div>
+            ${d.style ? `<div class="line"><span class="tag style">Style · ${esc(d.style.name)}</span> ${d.style.desc}</div>` : ''}</div>
           </div>
           <div class="slots">
             ${slots.map((sl) => {
@@ -523,6 +716,10 @@ export class UI {
             <div class="sbox forge" data-nav style="--c:#c8d0e0;--d:#2a3040"><span class="gs">⚒</span><div><div class="sn">${esc(f.name)}</div></div>
               <div class="tip" style="--c:#c8d0e0"><div class="tip-h">⚒ ${esc(f.name)}</div><div class="tip-d">${f.desc}</div></div>
             </div>`).join('')}</div>` : ''}
+          ${d.curses.length ? `<div class="sect">Malédictions</div><div class="chips">${d.curses.map((c) => `
+            <div class="sbox curse" data-nav style="--c:#c07bff;--d:#2a1a34"><span class="gs">${c.icon}</span><div><div class="sn">${esc(c.name)}</div></div>
+              <div class="tip" style="--c:#c07bff"><div class="tip-h">${c.icon} ${esc(c.name)}</div><div class="tip-d">${c.desc}</div></div>
+            </div>`).join('')}</div>` : ''}
         </div>
         <div class="ars-stats">
           <div class="sect">Statistiques</div>
@@ -533,17 +730,20 @@ export class UI {
       <div class="menu row">
         <button class="btn" data-nav id="b-resume">Reprendre (Échap)</button>
         ${onRestart ? '<button class="btn" data-nav id="b-restart">Recommencer</button>' : ''}
+        ${onRecap ? '<button class="btn" data-nav id="b-recap">Récapitulatif</button>' : ''}
         ${onSettings ? '<button class="btn" data-nav id="b-settings">Paramètres</button>' : ''}
         <button class="btn" data-nav id="b-quit">${onRestart ? 'Quitter l’entraînement' : 'Abandonner l’aventure'}</button>
       </div>`, 'pause');
     this.bind('#b-resume', onResume);
     if (onSettings) this.bind('#b-settings', onSettings);
+    if (onRecap) this.bind('#b-recap', onRecap);
     if (onRestart) {
       this.bind('#b-restart', onRestart);
       this.bind('#b-quit', onQuit);
-    } else this.bind('#b-quit', () => this.confirmQuit(() => this.pause(d, onResume, onQuit), onQuit));
+    } else this.bind('#b-quit', () => this.confirmQuit(() => this.pause(d, onResume, onQuit, onRestart, onSettings, onRecap), onQuit));
     this.onBack = onResume;
-    this.focusLast(2);
+    this.focus = Math.max(0, this.items().findIndex((el) => el.id === 'b-resume'));
+    this.paintFocus();
   }
 
   private confirmQuit(onNo: () => void, onYes: () => void) {
@@ -575,6 +775,7 @@ export class UI {
   endScreen(win: boolean, s: RunStats, onContinue: () => void) {
     const mm = Math.floor(s.time / 60);
     const ss = Math.floor(s.time % 60).toString().padStart(2, '0');
+    const daily = s.daily ? `<div class="dailyres">Défi du jour : <b>${fmtNum(s.daily.score)}</b> points · ${s.daily.rank === 1 ? '<span class="pill">Nouveau record du jour</span>' : `${s.daily.rank}e meilleur essai (record : ${fmtNum(s.daily.best)})`}</div>` : '';
     this.show(`
       <h1 class="${win ? 'win' : 'lose'}">${win ? 'Évasion réussie !' : 'Vous êtes tombé…'}</h1>
       <div class="sub">${win ? 'La lumière du jour vous accueille enfin. Mais les Profondeurs vous rappelleront…' : (s.cause ? `Vaincu par : ${esc(s.cause)}. ` : '') + 'Les cendres de votre échec nourriront votre prochaine tentative.'}</div>
@@ -583,10 +784,154 @@ export class UI {
         <div><b>${s.kills}</b><span>ennemis vaincus</span></div>
         <div><b>${mm}:${ss}</b><span>durée</span></div>
         <div><b>✦ ${s.ash}</b><span>cendres récoltées</span></div>
+        ${s.heat > 0 ? `<div><b>⚖ ${s.heat}</b><span>Fardeau</span></div>` : ''}
       </div>
+      ${s.quote ? `<div class="lastword" style="--c:${s.quote.color}"><b>${esc(s.quote.name)}</b> « ${esc(s.quote.text)} »</div>` : ''}
+      ${daily}
       <div class="boonrow">${s.boons.map((b) => `<span class="chip" style="--c:${GODS[b.def.god].color}">${GODS[b.def.god].symbol} ${b.def.name}</span>`).join('')}</div>
-      <button class="btn big" data-nav id="b-cont">Continuer</button>`, win ? 'end win' : 'end');
+      ${logPanel(s.log, s.time)}
+      <button class="btn big" data-nav id="b-cont">Continuer</button>`, win ? 'end win wide' : 'end wide');
     this.bind('#b-cont', onContinue);
+  }
+
+  // -------------------------------------------------------------------
+  // Adventure preparation: weapon, style, curses
+  prep(meta: MetaSave, cfg: PrepConfig, onStart: () => void, onBack: () => void, onBuyStyle: (id: string) => void, onWeapon: (w: WeaponId) => void) {
+    const render = (keepFocus: number) => {
+      const h = heat(cfg.curses);
+      const styles = STYLES.filter((s) => s.weapon === cfg.weapon);
+      const curseRow = (id: string) => {
+        const c = CURSES.find((x) => x.id === id)!;
+        const r = curseRank(cfg.curses, c.id);
+        return `<div class="crow ${r > 0 ? 'on' : ''}">
+          <span class="cicon">${c.icon}</span>
+          <div class="ctxt"><b>${c.name}</b> <span class="pips">${'◆'.repeat(r)}${'◇'.repeat(c.max - r)}</span><small>${c.desc(Math.max(1, r))}</small></div>
+          <span class="cpts">${c.points} pt${c.points > 1 ? 's' : ''} / rang</span>
+          <button class="tchip small" data-nav data-curse="${c.id}" data-d="-1" ${r === 0 ? 'disabled' : ''}>−</button>
+          <button class="tchip small" data-nav data-curse="${c.id}" data-d="1" ${r >= c.max ? 'disabled' : ''}>+</button>
+        </div>`;
+      };
+      this.show(`
+        <h1>Préparer l’aventure</h1>
+        <div class="sub">Choisissez votre arme, son style, et — si vous l’osez — des malédictions qui augmentent les cendres récoltées.</div>
+        <div class="prep">
+          <div class="tcol">
+            <div class="sect">Arme</div>
+            <div class="tgrid three">${Object.values(WEAPONS).map((w) => `
+              <button class="tchip pw ${cfg.weapon === w.id ? 'on' : ''}" data-nav data-weapon="${w.id}" style="--c:${w.color}"><img src="${sprites.weaponIcon(w.id)}" alt=""><b>${w.name}</b></button>`).join('')}</div>
+            <div class="pdesc">${WEAPONS[cfg.weapon].desc}</div>
+            <div class="sect">Style <span class="dim">— achetés avec des cendres (✦ ${meta.ash})</span></div>
+            <div class="pstyles">${styles.map((s) => {
+              const own = s.cost === 0 || meta.styles.includes(s.id);
+              const sel = cfg.style === s.id;
+              return `<button class="pstyle ${sel ? 'on' : ''} ${own ? '' : 'locked'} ${!own && meta.ash < s.cost ? 'poor' : ''}" data-nav data-style="${s.id}">
+                <div class="pst"><b>${s.name}</b>${sel ? '<span class="pill">Équipé</span>' : own ? '' : `<span class="pcost">✦ ${s.cost}</span>`}</div>
+                <div class="psd">${s.desc}</div>
+              </button>`;
+            }).join('')}</div>
+          </div>
+          <div class="tcol wide">
+            <div class="sect">Malédictions <span class="dim">— chaque point de Fardeau : +${Math.round((heatAshMult({ hp: 1 }) - 1) * 100)} % de cendres</span></div>
+            <div class="heatbar"><span>Fardeau <b>${h}</b> / ${MAX_HEAT}</span><div class="pbar"><i style="width:${(h / MAX_HEAT) * 100}%"></i></div><span>Cendres ×${heatAshMult(cfg.curses).toFixed(2).replace('.', ',')}</span>${meta.bestHeat > 0 ? `<span class="dim">Record : ${meta.bestHeat}</span>` : ''}</div>
+            <div class="curses">${CURSES.map((c) => curseRow(c.id)).join('')}</div>
+            <div class="menu row tactions">
+              <button class="btn big" data-nav id="b-go">Partir</button>
+              <button class="btn small" data-nav id="b-nocurse">Aucune malédiction</button>
+              <button class="btn small" data-nav id="b-back">Retour</button>
+            </div>
+          </div>
+        </div>`, 'training prep-screen');
+      this.focus = Math.min(keepFocus, this.items().length - 1);
+      this.paintFocus();
+      const again = (el: HTMLElement) => { audio.play('select', 0.6); render(Math.max(0, this.items().indexOf(el))); };
+      this.bind('[data-weapon]', (el) => { onWeapon(el.dataset.weapon as WeaponId); again(el); });
+      this.bind('[data-style]', (el) => {
+        const id = el.dataset.style!;
+        const s = STYLES.find((x) => x.id === id)!;
+        if (s.cost === 0 || meta.styles.includes(id)) { cfg.style = id; again(el); return; }
+        if (meta.ash < s.cost) { audio.play('deny'); return; }
+        this.confirm(`Acheter « ${s.name} » ?`, `${s.desc}<br><br>Coût : <b>✦ ${s.cost}</b> cendres (vous en avez ${meta.ash}).`, 'Acheter', () => onBuyStyle(id), () => render(0), 'Annuler');
+      });
+      this.bind('[data-curse]', (el) => {
+        const c = CURSES.find((x) => x.id === el.dataset.curse)!;
+        const r = Math.max(0, Math.min(c.max, curseRank(cfg.curses, c.id) + Number(el.dataset.d)));
+        if (r > 0) cfg.curses[c.id] = r; else delete cfg.curses[c.id];
+        again(el);
+      });
+      this.bind('#b-nocurse', (el) => { for (const k of Object.keys(cfg.curses)) delete cfg.curses[k as keyof CurseRanks]; again(el); });
+      this.bind('#b-go', () => { audio.play('select'); onStart(); });
+      this.bind('#b-back', onBack);
+      this.onBack = onBack;
+    };
+    render(0);
+  }
+
+  // -------------------------------------------------------------------
+  // Défi du jour
+  daily(meta: MetaSave, date: string, cfg: PrepConfig, onStart: () => void, onBack: () => void) {
+    const st = styleById(cfg.style, cfg.weapon);
+    const w = WEAPONS[cfg.weapon];
+    const today = meta.daily[date] ?? [];
+    const past = Object.keys(meta.daily).filter((d) => d !== date).sort().reverse().slice(0, 7);
+    const nice = (d: string) => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+    const curses = CURSES.filter((c) => curseRank(cfg.curses, c.id) > 0);
+    this.show(`
+      <h1>Défi du jour</h1>
+      <div class="sub">${nice(date)} — la même aventure pour tout le monde : mêmes salles, mêmes récompenses, même équipement imposé.<br>L’Autel des Cendres s’applique. Score : salles, ennemis, gardiens, et un bonus d’évasion selon le temps.</div>
+      <div class="daily">
+        <div class="tcol">
+          <div class="sect">Équipement imposé</div>
+          <div class="weap" style="--c:${w.color}">
+            <div class="wicon w-${w.id}"><img src="${sprites.weaponIcon(w.id)}" alt=""></div>
+            <div><div class="wn">${w.name}</div><div class="line"><span class="tag style">Style · ${st.name}</span> ${st.desc}</div></div>
+          </div>
+          <div class="sect">Malédictions <span class="dim">— Fardeau ${heat(cfg.curses)}</span></div>
+          ${curses.map((c) => `<div class="crow on"><span class="cicon">${c.icon}</span><div class="ctxt"><b>${c.name}</b> <span class="pips">${'◆'.repeat(curseRank(cfg.curses, c.id))}</span><small>${c.desc(curseRank(cfg.curses, c.id))}</small></div></div>`).join('')}
+        </div>
+        <div class="tcol">
+          <div class="sect">Vos essais du jour</div>
+          ${today.length ? `<table class="board"><tr><th>#</th><th>Score</th><th>Salles</th><th>Temps</th><th></th></tr>${today.map((r, i) => `<tr class="${r.win ? 'win' : ''}"><td>${i + 1}</td><td><b>${fmtNum(r.score)}</b></td><td>${r.depth}</td><td>${fmtTime(r.time)}</td><td>${r.win ? '☀ Évasion' : ''}</td></tr>`).join('')}</table>` : '<div class="dim">Aucun essai pour l’instant.</div>'}
+          ${past.length ? `<div class="sect">Jours précédents</div><table class="board">${past.map((d) => { const b = meta.daily[d][0]; return `<tr class="${b.win ? 'win' : ''}"><td>${nice(d)}</td><td><b>${fmtNum(b.score)}</b></td><td>${b.win ? '☀' : `${b.depth} salles`}</td></tr>`; }).join('')}</table>` : ''}
+        </div>
+      </div>
+      <div class="menu row">
+        <button class="btn big" data-nav id="b-go">Relever le défi</button>
+        <button class="btn small" data-nav id="b-back">Retour</button>
+      </div>`, 'training');
+    this.bind('#b-go', () => { audio.play('select'); onStart(); });
+    this.bind('#b-back', onBack);
+    this.onBack = onBack;
+  }
+
+  // -------------------------------------------------------------------
+  // Wiki: generated from the game data (see wiki.ts)
+  wiki(sections: WikiSection[], onBack: () => void, tab = 0) {
+    const cur = sections[Math.max(0, Math.min(sections.length - 1, tab))];
+    this.show(`
+      <div class="cpanel wpanel">
+        <div class="chead"><div class="ctitle"><h1>Wiki</h1><div class="csub">Toutes les mécaniques et les chiffres exacts, lus directement dans le code du jeu</div></div></div>
+        <div class="wbody">
+          <nav class="wnav">${sections.map((s, i) => `<button class="wtab ${s === cur ? 'sel' : ''}" data-nav data-tab="${i}">${s.title}</button>`).join('')}
+            <button class="wtab back" data-nav id="b-back">← Retour</button></nav>
+          <article class="wart" id="wart"><h2>${cur.title}</h2>${cur.html}</article>
+        </div>
+      </div>`, 'progress wiki');
+    this.focus = sections.indexOf(cur);
+    this.paintFocus();
+    this.bind('[data-tab]', (el) => { audio.play('select', 0.5); this.wiki(sections, onBack, Number(el.dataset.tab)); });
+    this.bind('#b-back', onBack);
+    this.onBack = onBack;
+  }
+
+  /** Damage dealt / taken during the current adventure (from the pause menu). */
+  recap(s: LogSummary, time: number, title: string, onBack: () => void) {
+    this.show(`
+      <h1>${esc(title)}</h1>
+      <div class="sub">Durée : ${fmtTime(time)}</div>
+      ${logPanel(s, time)}
+      <button class="btn" data-nav id="b-back">Retour</button>`, 'end wide');
+    this.bind('#b-back', onBack);
+    this.onBack = onBack;
   }
 
   // -------------------------------------------------------------------
@@ -619,6 +964,9 @@ export class UI {
             <div class="sect">Arme</div>
             <div class="tgrid three">${Object.values(WEAPONS).map((w) => `
               <button class="tchip ${cfg.weapon === w.id ? 'on' : ''}" data-nav data-weapon="${w.id}" style="--c:${w.color}">${w.name}</button>`).join('')}</div>
+            <div class="sect">Style <span class="dim">— tous disponibles ici, même ceux pas encore achetés</span></div>
+            <div class="tgrid three">${STYLES.filter((s) => s.weapon === cfg.weapon).map((s) => `
+              <button class="tchip ${cfg.style === s.id ? 'on' : ''}" data-nav data-style="${s.id}" style="--c:#e8d27a" title="${esc(strip(s.desc))}">${s.name}</button>`).join('')}</div>
             <div class="sect">Forge</div>
             <div class="tgrid two">${forge.map((f) => `
               <button class="tchip ${cfg.forge.includes(f.id) ? 'on' : ''}" data-nav data-forge="${f.id}" style="--c:#c8d0e0" title="${esc(strip(f.desc))}">⚒ ${f.name}</button>`).join('')}</div>
@@ -651,6 +999,7 @@ export class UI {
       this.bind('[data-boss]', (el) => { cfg.boss = Number(el.dataset.boss); again(el); });
       this.bind('[data-weapon]', (el) => {
         cfg.weapon = el.dataset.weapon as WeaponId;
+        cfg.style = styleById(cfg.style, cfg.weapon).id;
         cfg.forge = cfg.forge.filter((id) => FORGE.find((f) => f.id === id)?.weapon === cfg.weapon);
         again(el);
       });
@@ -659,6 +1008,7 @@ export class UI {
         cfg.forge = cfg.forge.includes(id) ? cfg.forge.filter((x) => x !== id) : [...cfg.forge, id];
         again(el);
       });
+      this.bind('[data-style]', (el) => { cfg.style = el.dataset.style!; again(el); });
       this.bind('[data-rarity]', (el) => { cfg.rarity = Number(el.dataset.rarity) as Rarity; again(el); });
       this.bind('[data-lvl]', (el) => { cfg.level = Math.max(1, Math.min(5, cfg.level + Number(el.dataset.lvl))); again(el); });
       this.bind('[data-opt]', (el) => {
@@ -686,7 +1036,7 @@ export class UI {
     render(0);
   }
 
-  trainingResult(win: boolean, r: { boss: string; time: number; bossHp: number; cause?: string }, onRetry: () => void, onEdit: () => void, onMenu: () => void) {
+  trainingResult(win: boolean, r: { boss: string; time: number; bossHp: number; cause?: string; log: LogSummary }, onRetry: () => void, onEdit: () => void, onMenu: () => void) {
     const mm = Math.floor(r.time / 60);
     const ss = Math.floor(r.time % 60).toString().padStart(2, '0');
     this.show(`
@@ -695,12 +1045,14 @@ export class UI {
       <div class="endstats">
         <div><b>${mm}:${ss}</b><span>durée du combat</span></div>
         ${win ? '' : `<div><b>${Math.round(r.bossHp * 100)} %</b><span>PV restants du gardien</span></div>`}
+        <div><b>${fmtNum(r.time > 0 ? r.log.totalDealt / r.time : 0)}</b><span>dégâts par seconde</span></div>
       </div>
+      ${logPanel(r.log, r.time)}
       <div class="menu row">
         <button class="btn big" data-nav id="b-retry">Recommencer</button>
         <button class="btn" data-nav id="b-edit">Modifier</button>
         <button class="btn" data-nav id="b-menu">Menu principal</button>
-      </div>`, win ? 'end win' : 'end');
+      </div>`, win ? 'end win wide' : 'end wide');
     this.bind('#b-retry', onRetry);
     this.bind('#b-edit', onEdit);
     this.bind('#b-menu', onMenu);

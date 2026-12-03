@@ -12,6 +12,12 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   { id: 'altar_all', name: 'Autel accompli', desc: 'Porter toutes les améliorations de l’Autel des Cendres à leur niveau maximal.', icon: '✦' },
   ...WEAPON_IDS.map((w) => ({ id: `win_${w}`, name: ({ sword: 'Maître de la Lame', spear: 'Maître de la Lance', bow: 'Maître de l’Arc' } as Record<string, string>)[w] ?? WEAPONS[w].name, desc: `Finir le jeu avec ${WEAPONS[w].name}.`, icon: '♛' })),
   { id: 'win_all', name: 'Maître d’armes', desc: 'Finir le jeu avec chacune des armes.', icon: '♚' },
+  { id: 'heat_5', name: 'Fardeau assumé', desc: 'S’évader avec un Fardeau d’au moins 5.', icon: '⚖' },
+  { id: 'heat_12', name: 'Fardeau écrasant', desc: 'S’évader avec un Fardeau d’au moins 12.', icon: '⚖' },
+  { id: 'heat_max', name: 'Toutes les malédictions', desc: 'S’évader avec chaque malédiction à son rang maximal.', icon: '☠' },
+  { id: 'daily_play', name: 'Rendez-vous quotidien', desc: 'Terminer un Défi du jour.', icon: '☼' },
+  { id: 'daily_win', name: 'Maître du jour', desc: 'S’évader lors d’un Défi du jour.', icon: '☀' },
+  { id: 'champion', name: 'Tueur de champions', desc: 'Vaincre un Champion au cours d’une aventure.', icon: '♜' },
   { id: 'codex_all', name: 'Codex complet', desc: 'Choisir au moins une fois chaque bienfait et chaque amélioration de la Forge.', icon: '❖' },
 ];
 

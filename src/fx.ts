@@ -1,4 +1,9 @@
 import { TAU, rand } from './math';
+import { options } from './options';
+
+/** Effets réduits: share of particles kept. */
+const REDUCED = 0.35;
+const count = (n: number) => (options.reducedFx ? Math.ceil(n * REDUCED) : n);
 
 export type PKind = 'dot' | 'spark' | 'smoke' | 'ember' | 'shard';
 
@@ -35,6 +40,7 @@ export class Fx {
   }
 
   burst(x: number, y: number, n: number, color: string, speed = 200, size = 3, life = 0.5, kind: PKind = 'spark', glow = true) {
+    n = count(n);
     for (let i = 0; i < n; i++) {
       const a = Math.random() * TAU;
       const s = speed * rand(0.3, 1);
@@ -44,6 +50,7 @@ export class Fx {
   }
 
   cone(x: number, y: number, ang: number, spread: number, n: number, color: string, speed = 300, size = 3, life = 0.4, kind: PKind = 'spark') {
+    n = count(n);
     for (let i = 0; i < n; i++) {
       const a = ang + rand(-spread, spread);
       const s = speed * rand(0.4, 1);
@@ -53,6 +60,7 @@ export class Fx {
   }
 
   particle(p: Partial<Particle> & { x: number; y: number }) {
+    if (options.reducedFx && Math.random() > REDUCED) return;
     const life = p.life ?? 0.6;
     this.parts.push({
       vx: 0, vy: 0, size: 3, color: '#fff', drag: 2, grav: 0, kind: 'dot', glow: true,
@@ -73,6 +81,7 @@ export class Fx {
   }
 
   flash(x: number, y: number, r: number, color: string, life = 0.15) {
+    if (options.reducedFx) return;
     this.flashes.push({ x, y, r, color, life, max: life });
   }
 
