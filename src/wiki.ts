@@ -287,6 +287,7 @@ function run(): string {
       ['Or', `${RUN.goldRewardMin} à ${RUN.goldRewardMax} + ${RUN.goldRewardPerRoom} par salle traversée.`],
       ['Cendres', `${RUN.ashRewardBase} + ${RUN.ashRewardPerRoom} par salle traversée.`],
       ['Dieu sans rien à offrir', `${RUN.noBoonGold} pièces d’or à la place.`],
+      ['Rien à améliorer', `Un Fruit d’Éther sans bienfait à renforcer donne ${RUN.noFruitGold} pièces d’or ; un Marteau de la Forge sans amélioration restante, ${RUN.noForgeGold}.`],
       ['Gains', `Tout l’or est multiplié par ${n(RUN.resourceMult)}, toutes les cendres par ${n(RUN.resourceMult * RUN.ashMult)} (arrondi aléatoire). Avarice : +${pct(META.greedGold)} d’or par niveau, et +${META.greedStart} or de départ.`],
       ['Ennemis', `Chaque ennemi lâche ses pièces (plus ${MOBS.bonusCoins[0]} à ${MOBS.bonusCoins[1]} avec ${pct(MOBS.bonusCoinChance)} de chances), chacune de ${MOBS.coinValue[0]} à ${MOBS.coinValue[1]} ¤, et ${pct(MOBS.ashDrop)} de ses cendres (en moyenne).`],
       ['Urnes', `${pct(RUN.urnGoldChance)} de chances de contenir ${RUN.urnCoins[0]} à ${RUN.urnCoins[1]} pièces ; sinon, peut-être une potion.`],

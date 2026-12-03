@@ -1,13 +1,18 @@
 // Unit tests: `npm test` (built with Vite in SSR mode, then run with Node).
 // The game modules are pure data + logic at import time; only drawing touches the DOM.
 import assert from 'node:assert/strict';
-import { BOSS, CYCLONE_WINDOW, ICE, MOB_ATK, PLAYER, ROOMS, STYLE_DPS_RANGE, SURVIVOR } from '../src/balance';
+import { readFileSync } from 'node:fs';
+import { BOSS, BURN, CHAIN, COMBUSTION_RADIUS, CYCLONE_WINDOW, ICE, MOB_ATK, PLAYER, ROOMS, STYLE_DPS_RANGE, SURVIVOR } from '../src/balance';
 import { ACHIEVEMENTS } from '../src/achievements';
-import { BOONS, SLOT_MAX, boonValue, makeOffer, rarityChances, type OwnedBoon } from '../src/boons';
+import { BOONS, DOOM_CAP, DOOM_SPLASH, DOOM_SPLASH_R, DOOM_STACK, SECOND_EFF, SLOT_MAX, boonValue, makeOffer, rarityChances, type OwnedBoon } from '../src/boons';
 import { CURSES, HEAT_ASH, MAX_HEAT, cleanCurses, heat, heatAshMult } from '../src/curses';
 import { BIOMES, CIRCLES, META_UPGRADES, WEAPONS, biomesOfCircle, type RunRecord, type WeaponId } from '../src/data';
 import { createBoss } from '../src/boss';
-import { createEnemy } from '../src/enemies';
+import { createEnemy, type Enemy } from '../src/enemies';
+import { applyElement, chainLightning, damageEnemy, hitDamage, killEffects, type CombatHost } from '../src/combat';
+import { Fx } from '../src/fx';
+import { Player } from '../src/player';
+import { RunLog } from '../src/runlog';
 import { GUARDIAN, NO_BOONS, TYPICAL_BOONS, dpsTable, vsBase } from '../src/dps';
 import { historyStats } from '../src/runlog';
 import { hashString, random, resolveCircleRect, seededRandom, withRandom } from '../src/math';
@@ -15,7 +20,7 @@ import { Room, keepInRoom } from '../src/room';
 import { STYLES, styleById } from '../src/styles';
 import { renderWiki } from '../src/wiki';
 import { lineCount, recall, remember, say, type TalkCtx, type TalkKey } from '../src/dialogue';
-import { loadMeta } from '../src/data';
+import { SAVE_VERSION, loadMeta, migrateSave, newMeta, parseMeta } from '../src/data';
 
 let failed = 0;
 let passed = 0;
@@ -170,6 +175,155 @@ test('the survival arena is open and has no trap', () => {
   assert.ok(r.w > 2000 && r.h > 1500);
   assert.ok(r.isFree(r.entrance.x, r.entrance.y, 20));
   assert.equal(r.traps.length, 0);
+});
+
+console.log('Combat');
+/** A player with these boons (Commun, level 1), no crit, and enemies to hit: combat.ts without the game. */
+function arena(boons: string[] = []) {
+  const player = new Player('sword', newMeta());
+  for (const id of boons) player.addBoon({ def: BOONS.find((b) => b.id === id)!, level: 1, rarity: 0 });
+  player.recompute();
+  player.stats.crit = 0;
+  const h: CombatHost = {
+    player, enemies: [], fx: new Fx(), log: new RunLog(), run: { time: 0 }, hitstopT: 0,
+    shake() { /* no screen */ },
+    killEnemy(e) { killEffects(h, e); },
+  };
+  return h;
+}
+/** A plain enemy of the first region, ready to be hit, with a lot of HP so it survives. */
+function mob(h: CombatHost, x: number, y = 0, hp = 10000) {
+  const e = createEnemy(BIOMES[0].pool[0].kind, x, y, 1, 0);
+  e.spawnT = 0;
+  e.maxHp = e.hp = hp;
+  e.armor = e.maxArmor = 0;
+  h.enemies.push(e);
+  return e;
+}
+const lost = (e: { maxHp: number; hp: number }) => e.maxHp - e.hp;
+const owned = (id: string) => ({ def: BOONS.find((b) => b.id === id)!, level: 1, rarity: 0 as const });
+test('a slot hit is multiplied by the player stats; an effect (raw) is not', () => {
+  const h = arena();
+  h.player.stats.dmg = 2;
+  h.player.stats.atkMult = 1.5;
+  const e = mob(h, 50);
+  assert.equal(hitDamage(h, e, 10, { slot: 'attack' }).dmg, 30);
+  assert.equal(hitDamage(h, e, 10, { slot: null, raw: true }).dmg, 10);
+});
+test('guardians resist elemental damage by BOSS.elemResist', () => {
+  const h = arena();
+  const b = createBoss(0, 0, 0, 1, 0);
+  assert.equal(hitDamage(h, b, 100, { slot: null, raw: true, elem: 'fire' }).dmg, Math.round(100 * (1 - BOSS.elemResist)));
+  assert.equal(hitDamage(h, b, 100, { slot: null, raw: true }).dmg, 100);
+});
+test('the second boon of a slot works at SECOND_EFF of its value, the first at 100%', () => {
+  const h = arena(['fire_atk', 'light_atk']);
+  const [first, second] = h.player.slotElements('attack');
+  assert.deepEqual(first, { el: 'fire', value: boonValue(owned('fire_atk').def, 1, 0) });
+  assert.deepEqual(second, { el: 'lightning', value: Math.round(boonValue(owned('light_atk').def, 1, 0) * SECOND_EFF) });
+});
+test('armour absorbs damage before HP', () => {
+  const h = arena();
+  const e = mob(h, 50);
+  e.armor = e.maxArmor = 30;
+  damageEnemy(h, e, 50, { slot: null, raw: true });
+  assert.equal(e.armor, 0);
+  assert.equal(lost(e), 20);
+});
+test('a slot boon procs its element once per enemy for a multi-hit attack', () => {
+  const h = arena(['fire_atk']);
+  const e = mob(h, 50);
+  const once = new Set<Enemy>();
+  const v = boonValue(owned('fire_atk').def, 1, 0);
+  damageEnemy(h, e, 1, { slot: 'attack', procOnce: once });
+  damageEnemy(h, e, 1, { slot: 'attack', procOnce: once });
+  assert.equal(e.burnDps, v);
+  assert.equal(e.burnT, BURN.duration);
+});
+test('Gel: ICE.stacks stacks shatter the enemy and hurt everything around it', () => {
+  const h = arena();
+  const e = mob(h, 0);
+  const near = mob(h, ICE.shatterRadius / 2);
+  const far = mob(h, ICE.shatterRadius * 3);
+  for (let i = 0; i < ICE.stacks - 1; i++) applyElement(h, e, 'ice', 0, 0, 0);
+  assert.equal(lost(near), 0);
+  applyElement(h, e, 'ice', 0, 0, 0);
+  assert.equal(e.chill, 0);
+  assert.equal(lost(near), ICE.shatterDmg);
+  assert.equal(lost(e), ICE.shatterDmg);
+  assert.equal(lost(far), 0);
+});
+test('Éclair: the chain jumps CHAIN.bounces times, only within CHAIN.range', () => {
+  const h = arena();
+  const line = Array.from({ length: CHAIN.bounces + 2 }, (_, i) => mob(h, i * CHAIN.range * 0.8));
+  const alone = mob(h, 0, CHAIN.range * 10);
+  chainLightning(h, line[0], 10);
+  assert.equal(line.filter((e) => lost(e) > 0).length, CHAIN.bounces);
+  assert.equal(lost(alone), 0);
+});
+test('Fatalité: hits feed the mark up to DOOM_CAP; it goes off on death and splashes DOOM_SPLASH around', () => {
+  const h = arena();
+  const marked = mob(h, 0, 0, 1);
+  const near = mob(h, DOOM_SPLASH_R / 2);
+  const far = mob(h, DOOM_SPLASH_R * 3);
+  applyElement(h, marked, 'shadow', 20, 0, 0);
+  assert.equal(marked.doomDmg, 20);
+  applyElement(h, marked, 'shadow', 20, 0, 0);
+  assert.equal(marked.doomDmg, 20 + 20 * DOOM_STACK);
+  for (let i = 0; i < 50; i++) applyElement(h, marked, 'shadow', 20, 0, 0);
+  assert.equal(marked.doomDmg, 20 * DOOM_CAP);
+  // the marked enemy dies from another hit: its mark goes off on the corpse
+  damageEnemy(h, marked, 5, { slot: null, raw: true });
+  assert.equal(marked.alive, false);
+  assert.equal(lost(near), Math.round(20 * DOOM_CAP * h.player.stats.doomMult * DOOM_SPLASH));
+  assert.equal(lost(far), 0);
+});
+test('Combustion: a burning enemy that dies hurts the enemies around it', () => {
+  const h = arena();
+  h.player.stats.combustion = 30;
+  const burning = mob(h, 0, 0, 1);
+  const near = mob(h, COMBUSTION_RADIUS / 2);
+  applyElement(h, burning, 'fire', 5, 0, 0);
+  damageEnemy(h, burning, 5, { slot: null, raw: true });
+  assert.equal(lost(near), 30);
+  // not burning: no explosion
+  const cold = mob(h, 0, 0, 1);
+  const near2 = mob(h, 0, COMBUSTION_RADIUS / 2);
+  damageEnemy(h, cold, 5, { slot: null, raw: true });
+  assert.equal(lost(near2), 0);
+});
+
+console.log('README');
+test('the README names every weapon, style, region and guardian', () => {
+  const flat = (s: string) => s.replace(/[’']/g, "'");
+  const readme = flat(readFileSync('README.md', 'utf8'));
+  const names = [
+    ...Object.values(WEAPONS).map((w) => w.name),
+    ...STYLES.map((s) => s.name),
+    ...BIOMES.flatMap((b, i) => [b.name, createBoss(i, 0, 0, 1, b.circle).name]),
+  ];
+  const missing = names.filter((n) => !readme.includes(flat(n)));
+  assert.deepEqual(missing, [], `missing from README.md: ${missing.join(', ')}`);
+});
+
+console.log('Sauvegarde');
+test('a save without version is migrated and keeps its progress', () => {
+  const old = { ash: 120, up: { might: 2 }, runs: 7, wins: 1, ach: ['win_sword', 3], history: [{ date: '2026-01-01' }, null] };
+  const m = parseMeta(JSON.stringify(old));
+  assert.equal(m.ash, 120);
+  assert.equal(m.up.might, 2);
+  assert.equal(m.runs, 7);
+  assert.deepEqual(m.ach, ['win_sword']);
+  assert.equal(m.history.length, 1);
+  assert.equal(m.survivorBest, 0);
+  assert.equal(migrateSave({}).v, SAVE_VERSION);
+});
+test('a corrupt or foreign save gives a fresh one', () => {
+  for (const raw of [null, '', '{', '[]', '42', 'null', '{"ash":"beaucoup"}']) {
+    const m = parseMeta(raw);
+    assert.equal(m.ash, 0, String(raw));
+    assert.deepEqual(m.up, {});
+  }
 });
 
 console.log('Dialogues & historique');

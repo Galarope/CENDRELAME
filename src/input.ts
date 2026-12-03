@@ -57,31 +57,39 @@ function keysFor(a: Action): string[] {
   return custom ? [custom.code, ...KEYMAP[a].slice(1)] : KEYMAP[a];
 }
 
+/**
+ * Two kinds of key edges: the frame ones (keyPressed: menus, shortcuts), cleared after every
+ * displayed frame, and the step ones (pressed / released: game actions), kept until a game step
+ * reads them. The game runs at a fixed step: a frame can hold several steps, or none.
+ */
 export class Input {
   private down = new Set<string>();
   private pressedSet = new Set<string>();
-  private releasedSet = new Set<string>();
+  private stepPressed = new Set<string>();
+  private stepReleased = new Set<string>();
   mouseX = 0;
   mouseY = 0;
   usingPad = false;
   padMove = { x: 0, y: 0 };
   padAim = { x: 0, y: 0 };
-  private padPrev: boolean[] = [];
   private padNow: boolean[] = [];
+  /** gamepad buttons pressed / released since the last game step */
+  private padStepPressed = new Set<number>();
+  private padStepReleased = new Set<number>();
   /** set while rebinding a key: receives the next key pressed */
   onAnyKey: ((code: string, key: string) => void) | null = null;
 
   constructor(target: HTMLElement) {
     window.addEventListener('keydown', (e) => {
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab', 'F3'].includes(e.code)) e.preventDefault();
-      if (!this.down.has(e.code)) this.pressedSet.add(e.code);
+      if (!this.down.has(e.code)) { this.pressedSet.add(e.code); this.stepPressed.add(e.code); }
       this.down.add(e.code);
       this.usingPad = false;
       this.onAnyKey?.(e.code, e.key);
     });
     window.addEventListener('keyup', (e) => {
       this.down.delete(e.code);
-      this.releasedSet.add(e.code);
+      this.stepReleased.add(e.code);
     });
     target.addEventListener('mousemove', (e) => {
       this.mouseX = e.clientX;
@@ -90,19 +98,19 @@ export class Input {
     });
     target.addEventListener('mousedown', (e) => {
       const c = 'Mouse' + e.button;
-      if (!this.down.has(c)) this.pressedSet.add(c);
+      if (!this.down.has(c)) { this.pressedSet.add(c); this.stepPressed.add(c); }
       this.down.add(c);
       this.usingPad = false;
     });
     window.addEventListener('mouseup', (e) => {
       const c = 'Mouse' + e.button;
       this.down.delete(c);
-      this.releasedSet.add(c);
+      this.stepReleased.add(c);
     });
     // no browser menu on a right click anywhere (game, or a choice that popped up under the cursor)
     window.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('blur', () => {
-      for (const c of this.down) this.releasedSet.add(c);
+      for (const c of this.down) this.stepReleased.add(c);
       this.down.clear();
     });
   }
@@ -111,10 +119,14 @@ export class Input {
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     let pad: Gamepad | null = null;
     for (const p of pads) if (p && p.connected) { pad = p; break; }
-    this.padPrev = this.padNow;
+    const prev = this.padNow;
     this.padNow = [];
+    if (pad) for (let i = 0; i < pad.buttons.length; i++) this.padNow[i] = pad.buttons[i].pressed;
+    for (let i = 0; i < Math.max(prev.length, this.padNow.length); i++) {
+      if (this.padNow[i] && !prev[i]) this.padStepPressed.add(i);
+      if (!this.padNow[i] && prev[i]) this.padStepReleased.add(i);
+    }
     if (!pad) { this.padMove.x = this.padMove.y = 0; return; }
-    for (let i = 0; i < pad.buttons.length; i++) this.padNow[i] = pad.buttons[i].pressed;
     const dz = (v: number) => (Math.abs(v) < 0.2 ? 0 : v);
     this.padMove.x = dz(pad.axes[0] ?? 0);
     this.padMove.y = dz(pad.axes[1] ?? 0);
@@ -133,11 +145,9 @@ export class Input {
     const btns = PADMAP[a];
     if (!btns) return false;
     for (const b of btns) {
-      const now = !!this.padNow[b];
-      const prev = !!this.padPrev[b];
-      if (mode === 'down' && now) return true;
-      if (mode === 'pressed' && now && !prev) return true;
-      if (mode === 'released' && !now && prev) return true;
+      if (mode === 'down' && this.padNow[b]) return true;
+      if (mode === 'pressed' && this.padStepPressed.has(b)) return true;
+      if (mode === 'released' && this.padStepReleased.has(b)) return true;
     }
     return false;
   }
@@ -145,12 +155,14 @@ export class Input {
   isDown(a: Action): boolean {
     return keysFor(a).some((c) => this.down.has(c)) || this.padBtn(a, 'down');
   }
+  /** Game action: pressed since the last game step. */
   pressed(a: Action): boolean {
-    return keysFor(a).some((c) => this.pressedSet.has(c)) || this.padBtn(a, 'pressed');
+    return keysFor(a).some((c) => this.stepPressed.has(c)) || this.padBtn(a, 'pressed');
   }
   released(a: Action): boolean {
-    return keysFor(a).some((c) => this.releasedSet.has(c)) || this.padBtn(a, 'released');
+    return keysFor(a).some((c) => this.stepReleased.has(c)) || this.padBtn(a, 'released');
   }
+  /** Menus and shortcuts: pressed during this displayed frame. */
   keyPressed(code: string): boolean {
     return this.pressedSet.has(code);
   }
@@ -169,8 +181,16 @@ export class Input {
     return { x, y };
   }
 
+  /** After a game step: its actions are used. */
+  endStep() {
+    this.stepPressed.clear();
+    this.stepReleased.clear();
+    this.padStepPressed.clear();
+    this.padStepReleased.clear();
+  }
+
+  /** After a displayed frame. */
   endFrame() {
     this.pressedSet.clear();
-    this.releasedSet.clear();
   }
 }

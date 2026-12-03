@@ -10,6 +10,7 @@ import { SLOT_CAP } from './player';
 import { keyLabel, moveKeysLabel } from './input';
 import { options } from './options';
 import type { Game } from './game';
+import { xpNeed } from './survivor';
 
 /** Duration of the full-screen effect when a Sursis is used (same as game.ts). */
 export const REVIVE_FX_TIME = 2.4;
@@ -281,7 +282,7 @@ export function drawHUD(g: Game, ctx: CanvasRenderingContext2D) {
     ctx.fillStyle = '#0c3a30';
     ctx.fillRect(bx, y, bw, 10);
     ctx.fillStyle = '#6affc8';
-    ctx.fillRect(bx, y, bw * clamp(sv.xp / g.xpNeed(sv.level), 0, 1), 10);
+    ctx.fillRect(bx, y, bw * clamp(sv.xp / xpNeed(sv.level), 0, 1), 10);
     ctx.strokeStyle = '#3aa888';
     ctx.lineWidth = 2;
     ctx.strokeRect(bx - 3, y - 3, bw + 6, 16);

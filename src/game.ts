@@ -1,28 +1,30 @@
 import { audio } from './audio';
-import { checkDerived, hasAch, record, unlock, type AchievementDef } from './achievements';
-import { perkRank, randomPerk, type PerkDef } from './perks';
-import { AFFIX, AXE, BOSS, BOSS_AI, BOW, BULLETS, BURN, CAST, CHAIN, CHAMPION, COMBUSTION_RADIUS, DAILY, DASH_BLAST, ELITE, ELITE_ROOM, ENDLESS, SURVIVOR, FIRESTORM_BURN, FIRESTORM_RADIUS, FORGE_VALUES, HIT_GRACE, ICE, META, MOBS, PACT, PLAYER, REAPER_THRESHOLD, ROOMS, RUN, SHOP, TRIAL } from './balance';
+import { checkDerived, record, unlock, type AchievementDef } from './achievements';
+import { perkRank, type PerkDef } from './perks';
+import { AFFIX, AXE, BOSS, BOSS_AI, BOW, BULLETS, CAST, CHAMPION, DAILY, ELITE, ELITE_ROOM, ENDLESS, SURVIVOR, FORGE_VALUES, HIT_GRACE, META, MOBS, PACT, PLAYER, ROOMS, RUN, SHOP, TRIAL } from './balance';
 import { CURSES, CURSE_PHASE2, TIMER_DPS, TIMER_LIMITS, curseRank, curseValue, heat, heatAshMult, type CurseRanks } from './curses';
 import { RunLog } from './runlog';
 import { options, saveOptions } from './options';
 import { STYLES, styleById } from './styles';
-import { REVIVE_FX_TIME as HUD_REVIVE_FX_TIME, drawHUD } from './hud';
+import { REVIVE_FX_TIME as HUD_REVIVE_FX_TIME } from './hud';
 import { renderWiki } from './wiki';
 import { recall, remember, say, type TalkCtx, type TalkKey } from './dialogue';
 import {
-  BOONS, DOOM_CAP, DOOM_SPLASH, FEAST_SURVIVOR_EVERY, DOOM_SPLASH_R, DOOM_STACK, ELEMENTS, GODS, OFF_BALANCE_DMG, OFF_BALANCE_HEAVY, OFF_BALANCE_TIME,
-  RARITY, deName, makeOffer, makeUpgradeOffer, windImpact, WIND_CARRY, WIND_CHAIN_DMG, WIND_CHAIN_WINDOW, WIND_KEEP, WIND_KNOCK, WIND_WINDOW, type Element, type Offer, type OwnedBoon, type Rarity, type Slot,
+  BOONS, FEAST_SURVIVOR_EVERY, ELEMENTS, GODS,
+  RARITY, deName, makeOffer, makeUpgradeOffer, type Element, type Offer, type OwnedBoon, type Rarity, type Slot,
 } from './boons';
 import { Boss, createBoss } from './boss';
 import { BIOMES, CIRCLES, biomesOfCircle, SUPPORT_KINDS, COMBAT_ROOMS_PER_BIOME, FORGE, HISTORY_MAX, META_UPGRADES, WEAPONS, loadMeta, metaLvl, saveMeta, type EnemyKind, type MetaSave, type WeaponId } from './data';
-import { AFFIXES, DOOM_TIME, Enemy, createEnemy, type Affix } from './enemies';
+import { AFFIXES, Enemy, createEnemy, type Affix } from './enemies';
 import { Fx } from './fx';
+import { drawGame } from './render';
+import { endSurvivor, gainXp, newSurvivorState, survivorBossDown, updateSurvivor, type SurvivorState } from './survivor';
+import { applyElement, chainLightning, damageEnemy, dashBlast, detonateDoom, killEffects, nearestEnemy, targetable, windSlamHit, type HitOpts } from './combat';
 import { Input, keyLabel } from './input';
 import { TAU, angleDiff, angleTo, chance, clamp, dist, distToSegment, hashString, lerp, pick, rand, randInt, resolveCircleRect, seededRandom, segmentHitsRect, shuffle, weightedPick, withRandom } from './math';
 import { Player, SLOT_CAP } from './player';
-import { INK, glow, glowTexture, magicOrb, rgba, shade, softShadow } from './art';
-import { sprites } from './sprites';
-import { FACE, Room, WALL, drawRewardIcon, keepInRoom, rewardColor, rewardName } from './room';
+import { rgba, shade } from './art';
+import { Room, WALL, keepInRoom, rewardColor, rewardName } from './room';
 import type { Bullet, BulletOpts, Hitbox, Interactable, Lob, Pickup, PlayerProj, Pool, Reward, Telegraph } from './types';
 import { UI, type ChoiceOption, type TrainingConfig } from './ui';
 
@@ -31,13 +33,9 @@ const RESOURCE_MULT = RUN.resourceMult;
 const HEAL_DROP_MULT = RUN.healDropMult;
 const MOB_HP_MULT = MOBS.roomHp;
 const MOB_DMG_MULT = MOBS.roomDmg;
-const SHATTER_STACKS = ICE.stacks;
 const FOUNTAIN_HEAL = RUN.fountainHeal;
-/** Damage log labels. */
 /** Enemies that keep their distance: a wave places them farther from the player. */
 const RANGED_KINDS: EnemyKind[] = ['archer', 'seraph', 'prism', 'siren', 'wisp', 'sentinel', 'gardener', 'sapper', 'crossbow', 'plaguedoc', 'witch', 'ranger', 'dryad', 'astromancer'];
-const SLOT_LABEL: Record<Exclude<Slot, 'passive'>, string> = { attack: 'Attaque', special: 'Attaque puissante', cast: 'Sort', dash: 'Ruée' };
-const ELEM_LABEL: Record<Element, string> = { fire: 'Brûlure', ice: 'Éclat de Gel', lightning: 'Éclair', wind: 'Rafale (impacts)', shadow: 'Fatalité' };
 
 const TRAIN_KEY = 'cendrelame.training';
 function loadTraining(): TrainingConfig {
@@ -61,19 +59,6 @@ function saveTraining(c: TrainingConfig) {
 }
 
 type GState = 'title' | 'play' | 'modal' | 'paused' | 'dead' | 'end';
-
-/** Mode survie: time, level and experience, what comes next. */
-interface SurvivorState {
-  level: number;
-  xp: number;
-  /** level-ups waiting for their choice */
-  pending: number;
-  spawnT: number;
-  bossT: number;
-  bosses: number;
-  /** kills toward the next heal of Festin des Ombres */
-  feast: number;
-}
 
 interface RunState {
   /** BIOMES index of the current biome */
@@ -121,6 +106,12 @@ const today = () => {
 interface ShopItem { opt: ChoiceOption; buy: () => void; sold: boolean }
 
 const VIEW_H = 800;
+/** Fixed game step (s): the game plays the same whatever the screen's frame rate. */
+const STEP = 1 / 120;
+/** Game time one displayed frame can hold at most: after a long hitch the game slows down instead of jumping ahead. */
+const MAX_FRAME = 0.05;
+/** Farther than this in one step is a jump (teleport, new room), not a move: drawn without interpolation. */
+const MAX_STEP_MOVE = 150;
 /** Duration of the full-screen effect when a Sursis (death defiance) is used. */
 const REVIVE_FX_TIME = HUD_REVIVE_FX_TIME;
 const rgbHex = (c: string) => '#' + c.split(',').slice(0, 3).map((v) => Math.max(0, Math.min(255, parseInt(v, 10) || 0)).toString(16).padStart(2, '0')).join('');
@@ -143,24 +134,24 @@ export class Game {
   interactables: Interactable[] = [];
   pools: Pool[] = [];
   lobs: Lob[] = [];
-  private motes: { x: number; y: number; vx: number; vy: number; life: number; max: number; s: number }[] = [];
+  motes: { x: number; y: number; vx: number; vy: number; life: number; max: number; s: number }[] = [];
   run!: RunState;
   time = 0;
   aimAngle = 0;
   cam = { x: 0, y: 0 };
-  private shakeAmt = 0;
+  shakeAmt = 0;
   private shakeT = 0;
-  private hitstopT = 0;
-  private hurtVig = 0;
-  private dpr = 1;
+  hitstopT = 0;
+  hurtVig = 0;
+  dpr = 1;
   /** lowered automatically when frames take too long (weak GPUs, very high resolutions) */
   private renderScale = 1;
   private perfAcc = 0;
   private perfN = 0;
   private slowStreak = 0;
-  private fps = 0;
-  private showFps = false;
-  private scale = 1;
+  fps = 0;
+  showFps = false;
+  scale = 1;
   vw = 1;
   vh = 1;
   roomReward: Reward | null = null;
@@ -184,8 +175,8 @@ export class Game {
   private pact: { name: string; desc: string; can: () => boolean; apply: () => void }[] = [];
   private waveIdx = 0;
   private waveDelay = 0;
-  private fade = 0;
-  private fadeDir = 0;
+  fade = 0;
+  fadeDir = 0;
   private pendingReward: Reward | null = null;
   banner = { title: '', sub: '', t: 0, color: '#fff' };
   /** a character's line, shown in a box at the bottom of the screen */
@@ -195,7 +186,7 @@ export class Game {
   /** merchant / Pact altar line, said once per room */
   private roomQuote: string | null | undefined;
   boss: Boss | null = null;
-  private deathT = 0;
+  deathT = 0;
   private lastHitBy = '';
   /** damage multiplier for hazards created right now (bosses hit 15% harder) */
   private dmgMult = 1;
@@ -210,13 +201,17 @@ export class Game {
   private trainTime = 0;
   hintT = 0;
   prompt = '';
-  private titleEmbers: { x: number; y: number; v: number; s: number }[] = [];
+
   /** text layer (HUD, damage numbers): never downscaled, so text stays sharp */
-  private hud: HTMLCanvasElement;
-  private hctx: CanvasRenderingContext2D;
-  private hdpr = 1;
+  hud: HTMLCanvasElement;
+  hctx: CanvasRenderingContext2D;
+  hdpr = 1;
   /** Sursis (death defiance) just used: time left on its screen effect */
   reviveT = 0;
+  /** game time not simulated yet (less than a step) */
+  private stepAcc = 0;
+  /** positions before the last step (see drawBetweenSteps) */
+  private prevPos = new Map<{ x: number; y: number }, [number, number]>();
 
   constructor(public canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
@@ -227,7 +222,6 @@ export class Game {
     this.input = new Input(canvas);
     this.resize();
     window.addEventListener('resize', () => this.resize());
-    for (let i = 0; i < 90; i++) this.titleEmbers.push({ x: Math.random(), y: Math.random(), v: rand(0.02, 0.08), s: rand(1, 3) });
     // saves from before achievements existed: unlock what they already earned
     this.grant(checkDerived(this.meta));
     this.goTitle();
@@ -370,7 +364,7 @@ export class Game {
   }
 
   /** Saves and announces newly unlocked achievements (also those that follow from them). */
-  private grant(list: (AchievementDef | null)[]) {
+  grant(list: (AchievementDef | null)[]) {
     const got = list.filter((a): a is AchievementDef => !!a);
     if (got.length) got.push(...checkDerived(this.meta));
     if (!got.length) return;
@@ -504,11 +498,10 @@ export class Game {
     this.log = new RunLog();
     this.genRng = Math.random;
     const biome = randInt(0, BIOMES.length - 1);
-    const S = SURVIVOR;
     this.run = {
       biome, circle: 0, endless: false, endlessRooms: 0, roomInBiome: 0, depth: 0, kills: 0, time: 0, ash: 0, forgeTaken: true, shopSeen: true,
       weapon, style, curses: {}, daily: null, guardians: 0, specialSeen: [], rerolls: metaLvl(this.meta, 'reroll') * META.rerollsPerLevel,
-      surv: { level: 1, xp: 0, pending: 0, spawnT: S.spawnEvery[0], bossT: S.bossEvery, bosses: 0, feast: 0 },
+      surv: newSurvivorState(),
     };
     this.state = 'play';
     this.deathT = 0;
@@ -528,7 +521,7 @@ export class Game {
     return this.genRng === Math.random ? fn() : withRandom(this.genRng, fn);
   }
 
-  private showBanner(title: string, sub: string, color: string) {
+  showBanner(title: string, sub: string, color: string) {
     this.banner = { title, sub, t: 3.4, color };
   }
 
@@ -561,8 +554,8 @@ export class Game {
     this.speech = { name, text, color, t: max, max };
   }
 
-  private openModal() { this.state = 'modal'; }
-  private closeModal() { this.ui.hide(); if (this.state === 'modal') this.state = 'play'; }
+  openModal() { this.state = 'modal'; }
+  closeModal() { this.ui.hide(); if (this.state === 'modal') this.state = 'play'; }
 
   private openPause() {
     this.state = 'paused';
@@ -662,7 +655,7 @@ export class Game {
     this.state = 'end';
     const m = this.meta;
     const r = this.run;
-    if (r.surv) { this.endSurvivor(cause); return; }
+    if (r.surv) { endSurvivor(this, cause); return; }
     m.runs++;
     const h = heat(r.curses);
     // a death in the mode sans fin still ends an escape
@@ -703,23 +696,6 @@ export class Game {
     this.ui.endScreen(win, {
       depth: r.depth, kills: r.kills, time: r.time, ash: r.ash, biome: r.biome, endless: r.endless ? r.circle + 1 : undefined,
       weapon: r.weapon, boons: this.player.boons, cause, heat: h, daily, log, quote,
-    }, () => this.goTitle());
-  }
-
-  /** Mode survie over: the best time is kept, nothing else. */
-  private endSurvivor(cause?: string) {
-    const m = this.meta;
-    const r = this.run;
-    const sv = r.surv!;
-    const record = r.time > m.survivorBest;
-    if (record) m.survivorBest = Math.round(r.time);
-    m.survivorLevel = Math.max(m.survivorLevel, sv.level);
-    m.totalKills += r.kills;
-    saveMeta(m);
-    audio.intensity = 0;
-    this.ui.endScreen(false, {
-      depth: r.depth, kills: r.kills, time: r.time, ash: 0, biome: r.biome, weapon: r.weapon, boons: this.player.boons, cause, heat: 0,
-      log: this.log.summary(), survivor: { level: sv.level, best: m.survivorBest, record, bosses: sv.bosses },
     }, () => this.goTitle());
   }
 
@@ -858,7 +834,6 @@ export class Game {
   /** Chance of an elite in the current room. */
   private eliteChance() {
     const run = this.run;
-    const r = run.roomInBiome;
     if (run.circle < ELITE.fromBiome) return 0;
     if (this.roomMode === 'elite') return ELITE_ROOM.eliteChance;
     const base = ELITE.chanceBase + run.circle * ELITE.chancePerBiome;
@@ -1019,7 +994,6 @@ export class Game {
   }
 
   private bossDefeated(b: Boss) {
-    const room = this.room!;
     for (const e of this.enemies) if (e !== b && e.alive) { e.alive = false; this.fx.burst(e.x, e.y, 14, '#c080ff', 200, 3, 0.5); }
     this.bullets = [];
     this.telegraphs = [];
@@ -1040,7 +1014,7 @@ export class Game {
       this.trainEndT = 2.6;
       return;
     }
-    if (this.run.surv) { this.survivorBossDown(b); return; }
+    if (this.run.surv) { survivorBossDown(this, b); return; }
     this.log.bosses.push({ name: b.name, time: this.run.time - this.log.bossStart });
     this.run.guardians++;
     this.speak(b.name, this.line(`boss${b.biome}:defeat`), '#ffcf6a');
@@ -1060,7 +1034,7 @@ export class Game {
   private greed() { return 1 + metaLvl(this.meta, 'greed') * META.greedGold; }
 
   /** Scales a resource gain by RESOURCE_MULT; random rounding keeps a single coin worth 0.8 on average. */
-  private scaleGain(n: number) {
+  scaleGain(n: number) {
     return Math.floor(n * RESOURCE_MULT + Math.random());
   }
 
@@ -1122,8 +1096,8 @@ export class Game {
   }
 
   /** remake draws a new offer of the same kind (Fil du Destin) */
-  /** `perks` (mode survie): aptitudes shown with the boons; a reroll takes the new ones from this.levelPerks. */
-  private showBoonChoice(offers: Offer[], remake: () => Offer[], after?: () => void, title?: string, perks?: PerkDef[]) {
+  /** `perks` (mode survie): aptitudes shown with the boons; a reroll takes the new ones from run.surv.perks. */
+  showBoonChoice(offers: Offer[], remake: () => Offer[], after?: () => void, title?: string, perks?: PerkDef[]) {
     const reroll = this.run.rerolls > 0 ? {
       left: this.run.rerolls,
       go: () => {
@@ -1131,7 +1105,7 @@ export class Game {
         if (next.length === 0) return;
         this.run.rerolls--;
         audio.play('boon');
-        this.showBoonChoice(next, remake, after, title, perks ? this.levelPerks : undefined);
+        this.showBoonChoice(next, remake, after, title, perks ? this.run.surv?.perks : undefined);
       },
     } : undefined;
     const pk = perks ?? [];
@@ -1180,17 +1154,17 @@ export class Game {
 
   private offerFruit(after?: () => void) {
     const offers = this.gen(() => makeUpgradeOffer(this.player.boons));
-    if (offers.length === 0) { this.addGold(50); return; }
+    if (offers.length === 0) { this.addGold(RUN.noFruitGold); return; }
     this.openModal();
     this.showBoonChoice(offers, () => makeUpgradeOffer(this.player.boons), after, 'Fruit d’Éther');
   }
 
   /** Three upgrades of your weapon; false when none is left. */
-  private offerForge(title = 'Marteau de la Forge') {
+  offerForge(title = 'Marteau de la Forge') {
     const p = this.player;
     this.run.forgeTaken = true;
     const opts = this.gen(() => shuffle(FORGE.filter((f) => f.weapon === p.weapon && !p.forge.has(f.id))).slice(0, 3));
-    if (opts.length === 0) { this.addGold(80); return false; }
+    if (opts.length === 0) { this.addGold(RUN.noForgeGold); return false; }
     this.openModal();
     this.ui.choice(title, `Modifiez durablement votre ${WEAPONS[p.weapon].name}.`, '#c8d0e0',
       opts.map((f) => ({ name: f.name, desc: f.desc, color: '#c8d0e0', tag: 'Arme' })),
@@ -1414,20 +1388,20 @@ export class Game {
   }
 
   /** Room enemies: base HP bonus, then a gentle per-room growth; outside boss fights, MOB_HP_MULT on top; Chair de Pierre on everything. */
-  private mobHpScale() {
+  mobHpScale() {
     const roomMul = this.room?.kind === 'boss' ? 1 : MOB_HP_MULT;
     return MOBS.baseHp * roomMul * (1 + Math.max(0, this.run.depth - 1) * MOBS.hpPerRoom) * (1 + curseValue(this.run.curses, 'hp')) * this.dangerHp();
   }
 
   /** Mode sans fin (per room) and mode survie (per minute): enemies get tougher… */
-  private dangerHp() {
+  dangerHp() {
     const r = this.run;
     if (r.surv) return 1 + (r.time / 60) * SURVIVOR.hpPerMinute;
     return r.endless ? 1 + r.endlessRooms * ENDLESS.hpPerRoom : 1;
   }
 
   /** …and hit harder. */
-  private dangerDmg() {
+  dangerDmg() {
     const r = this.run;
     if (r.surv) return SURVIVOR.dmgStart + (r.time / 60) * SURVIVOR.dmgPerMinute;
     return r.endless ? 1 + r.endlessRooms * ENDLESS.dmgPerRoom : 1;
@@ -1558,26 +1532,6 @@ export class Game {
     this.projs.push({ kind: 'wave', x: x + c * 40, y: y + s * 40, vx: c * F.waveSpeed, vy: s * F.waveSpeed, r: F.waveR, dmg: F.waveDmg, slot: 'attack', pierce: Infinity, life: F.waveLife, knock: F.waveKnock, hit: new Set(), returning: false, travelled: 0, maxDist: 0, dead: false, color: '#ffb070' });
   }
 
-  dashBlast(x: number, y: number, el: Element, value: number) {
-    const col = GODS[el].color;
-    const R = DASH_BLAST.radius;
-    this.fx.ring(x, y, 10, R, col, 0.35, 6);
-    this.fx.flash(x, y, R, col + '88', 0.2);
-    this.fx.burst(x, y, 18, col, 350, 3, 0.45);
-    audio.play(el === 'fire' ? 'burn' : el === 'ice' ? 'freeze' : el === 'lightning' ? 'zap' : el === 'wind' ? 'wind' : 'doom', 0.7);
-    for (const e of this.enemies) {
-      if (!this.targetable(e) || dist(x, y, e.x, e.y) > R + e.r) continue;
-      const a = angleTo(x, y, e.x, e.y);
-      if (el === 'lightning') this.fx.bolt(x, y - 10, e.x, e.y - 10, col, 3, 0.2);
-      if (el !== 'shadow') this.damageEnemy(e, value, { slot: null, elem: el, knock: el === 'wind' ? DASH_BLAST.windKnock : DASH_BLAST.knock, kx: Math.cos(a), ky: Math.sin(a), src: 'Ruée' });
-      if (!e.alive) continue;
-      if (el === 'fire') this.applyElement(e, 'fire', value * DASH_BLAST.fireBurn, Math.cos(a), Math.sin(a));
-      else if (el === 'ice') this.applyElement(e, 'ice', 0, 0, 0);
-      else if (el === 'wind') this.windHit(e, value);
-      else if (el === 'shadow') this.applyElement(e, 'shadow', value, 0, 0);
-    }
-  }
-
   explodeBomber(e: Enemy) {
     if (!e.alive) return;
     e.alive = false;
@@ -1596,21 +1550,10 @@ export class Game {
   // =====================================================================
   // Queries
   // =====================================================================
-  targetable(e: Enemy): boolean {
-    if (!e.active) return false;
-    if (e.untargetable) return false;
-    return true;
-  }
+  targetable(e: Enemy): boolean { return targetable(e); }
 
   nearestEnemy(x: number, y: number, maxD: number, exclude?: Set<Enemy>): Enemy | null {
-    let best: Enemy | null = null;
-    let bd = maxD;
-    for (const e of this.enemies) {
-      if (!this.targetable(e) || exclude?.has(e)) continue;
-      const d = dist(x, y, e.x, e.y);
-      if (d < bd) { bd = d; best = e; }
-    }
-    return best;
+    return nearestEnemy(this.enemies, x, y, maxD, exclude);
   }
 
   lineOfSight(x1: number, y1: number, x2: number, y2: number): boolean {
@@ -1628,269 +1571,20 @@ export class Game {
   // =====================================================================
   // Damage
   // =====================================================================
-  damageEnemy(e: Enemy, base: number, o: { slot: Slot | null; raw?: boolean; elem?: Element; procOnce?: Set<Enemy>; knock?: number; kx?: number; ky?: number; color?: string; small?: boolean; noFlash?: boolean; heavy?: boolean; noProc?: boolean; fromX?: number; fromY?: number; src?: string }) {
-    if (!this.targetable(e)) return;
-    const s = this.player.stats;
-    const p = this.player;
-    let dmg = base;
-    let crit = false;
-    let blocked = false;
-    // elemental damage (boon procs) is reduced by the target's resistance
-    if (o.elem) dmg *= 1 - e.resistTo(o.elem);
-    if (e.offBalance > 0) dmg *= 1 + OFF_BALANCE_DMG;
-    // Faucheuse and Choc Thermique: on every damage you deal
-    if (s.reaper > 0 && e.hp < e.maxHp * REAPER_THRESHOLD) dmg *= 1 + s.reaper;
-    const thermal = p.passive('duo_fire_ice');
-    if (thermal > 0 && e.burnT > 0 && e.chillT > 0) dmg *= 1 + thermal / 100;
-    if (!o.raw) {
-      const bf = e.blockFactor(o.fromX ?? this.player.x, o.fromY ?? this.player.y);
-      if (bf < 1) { dmg *= bf; blocked = true; }
-      dmg *= s.dmg;
-      if (o.slot === 'attack') dmg *= s.atkMult;
-      else if (o.slot === 'special') dmg *= s.spcMult;
-      else if (o.slot === 'cast') dmg *= s.castMult;
-      if (e.burnT > 0 && s.ferveur > 0) dmg *= 1 + s.ferveur * (1 - e.resistTo('fire'));
-      // the % bonus of Glacies / Zéphyra slot boons is elemental too: shrink it by the resistance
-      if (o.slot && o.slot !== 'dash' && o.slot !== 'passive') {
-        for (const se of this.player.slotElements(o.slot)) {
-          if (se.el !== 'ice' && se.el !== 'wind') continue;
-          const res = e.resistTo(se.el);
-          if (res > 0) dmg *= (1 + (se.value / 100) * (1 - res)) / (1 + se.value / 100);
-        }
-      }
-      // Œil du Cyclone: right after a dash
-      if (p.cycloneT > 0) dmg *= 1 + s.cyclone;
-      if (Math.random() < s.crit) { dmg *= PLAYER.critMult; crit = true; }
-    }
-    dmg = Math.max(1, Math.round(dmg));
-    e.sinceHit = 0;
-    this.log.deal(o.src ?? this.sourceName(o.slot, o.elem), Math.min(dmg, Math.max(0, e.hp) + e.armor), this.run.time);
-    let toHp = dmg;
-    if (e.armor > 0) {
-      const absorb = Math.min(e.armor, dmg);
-      e.armor -= absorb;
-      toHp -= absorb;
-      if (e.armor <= 0) {
-        this.fx.text(e.x, e.y - e.r * 2 - 20, 'Armure brisée !', '#e0e0f0', 16, 1);
-        this.fx.burst(e.x, e.y - e.r, 20, '#d0d0e0', 300, 3, 0.5, 'shard');
-        audio.play('armor');
-      }
-    }
-    e.hp -= toHp;
-    if (!o.noFlash) e.flash = 0.1;
-    if (blocked) {
-      this.fx.text(e.x, e.y - e.r * 2 - 22, 'Bloqué', '#c8d0e0', 15, 0.6);
-      this.fx.burst(e.x + (o.kx ?? 0) * -e.r, e.y - e.r * 0.6 + (o.ky ?? 0) * -e.r, 10, '#e8f0ff', 280, 2, 0.25);
-      audio.play('armor', 0.7);
-    }
-    const col = crit ? '#ffe14a' : o.color ?? (e.armor > 0 ? '#d0d0e0' : '#ffffff');
-    this.fx.text(e.x, e.y - e.r * 2 - 4, crit ? `${dmg}!` : `${dmg}`, col, o.small ? 14 : crit ? 26 : 18, o.small ? 0.6 : 0.8);
-    if (o.knock && (o.kx || o.ky)) {
-      const k = o.knock * (1 - e.heavy) * (blocked ? MOBS.knightBlockKnock : 1);
-      e.kvx += (o.kx ?? 0) * k;
-      e.kvy += (o.ky ?? 0) * k;
-    }
-    if (!o.small) {
-      this.fx.burst(e.x, e.y - e.r * 0.6, crit ? 14 : 7, crit ? '#ffe14a' : '#ffd0b0', 260, 2.5, 0.3);
-      if (!blocked) audio.play(crit ? 'crit' : e.armor > 0 ? 'armor' : 'hit', 0.8);
-      if (o.heavy) { this.hitstopT = Math.max(this.hitstopT, 0.055); this.shake(4, 0.1); }
-    }
-    // element from the slot boon
-    if (o.slot && o.slot !== 'dash' && o.slot !== 'passive' && e.alive && !blocked) {
-      const proc = !o.noProc && !o.procOnce?.has(e);
-      if (proc) {
-        o.procOnce?.add(e);
-        for (const se of this.player.slotElements(o.slot)) this.applyElement(e, se.el, se.value, o.kx ?? 0, o.ky ?? 0);
-      } else if (e.doomT > 0) {
-        // multi-hit attacks proc once, but every hit still feeds a Fatalité mark
-        for (const se of this.player.slotElements(o.slot)) if (se.el === 'shadow') this.applyElement(e, 'shadow', se.value, 0, 0);
-      }
-    }
-    if (e.hp <= 0 && e.alive) this.killEnemy(e);
-  }
+  // the damage rules live in combat.ts; these are what the entities call
+  damageEnemy(e: Enemy, base: number, o: HitOpts) { damageEnemy(this, e, base, o); }
+  applyElement(e: Enemy, el: Element, power: number, kx: number, ky: number, stacks = 1) { applyElement(this, e, el, power, kx, ky, stacks); }
+  chainLightning(first: Enemy, dmg: number, src?: string) { chainLightning(this, first, dmg, src); }
+  detonateDoom(e: Enemy) { detonateDoom(this, e); }
+  dashBlast(x: number, y: number, el: Element, value: number) { dashBlast(this, x, y, el, value); }
 
-  /** Damage log label of a hit. */
-  private sourceName(slot: Slot | null, elem?: Element): string {
-    if (slot && slot !== 'passive') return SLOT_LABEL[slot];
-    if (elem) return ELEM_LABEL[elem];
-    return 'Autre';
-  }
-
-  applyElement(e: Enemy, el: Element, power: number, kx: number, ky: number, stacks = 1) {
-    if (!e.alive) return;
-    switch (el) {
-      case 'fire':
-        e.burnDps = Math.min(e.burnDps + power, Math.max(power * BURN.maxStacks, e.burnDps));
-        e.burnT = BURN.duration;
-        break;
-      case 'ice':
-        e.chill = Math.min(SHATTER_STACKS, e.chill + stacks);
-        e.chillT = ICE.duration;
-        if (e.chill >= SHATTER_STACKS) this.shatter(e);
-        break;
-      case 'lightning':
-        this.chainLightning(e, power);
-        break;
-      case 'wind':
-        if (kx || ky) { e.kvx += kx * WIND_KNOCK * (1 - e.heavy); e.kvy += ky * WIND_KNOCK * (1 - e.heavy); }
-        this.windHit(e, power);
-        break;
-      case 'shadow':
-        if (e.doomT <= 0) {
-          e.doomT = DOOM_TIME;
-          e.doomDmg = power;
-          e.doomCap = power * DOOM_CAP;
-        } else {
-          // hits on a marked enemy feed the explosion (the timer is not reset)
-          e.doomCap = Math.max(e.doomCap, power * DOOM_CAP);
-          e.doomDmg = Math.min(e.doomCap, e.doomDmg + power * DOOM_STACK);
-        }
-        break;
-    }
-  }
-
-  /** Rafale: opens the impact window; heavy enemies are knocked off balance instead. */
-  private windHit(e: Enemy, power: number) {
-    const prev = e.windSlam > 0 ? e.windSlamDmg : 0;
-    e.windSlam = WIND_WINDOW;
-    e.windSlamDmg = Math.max(prev, windImpact(power));
-    if (e.heavy >= OFF_BALANCE_HEAVY) {
-      if (e.offBalance <= 0) {
-        this.fx.text(e.x, e.y - e.r * 2 - 26, 'Déséquilibre !', '#8dffb0', 16, 0.9);
-        this.fx.ring(e.x, e.y, 6, e.r * 2, '#8dffb0', 0.3, 4);
-      }
-      e.offBalance = OFF_BALANCE_TIME;
-    }
-  }
-
-  /** A flung enemy (Rafale) slams into a wall or another enemy. */
-  private windSlamHit(e: Enemy, x: number, y: number, other?: Enemy) {
-    const p = this.player;
-    const dmg = e.windSlamDmg + p.passive('duo_ice_wind');
-    e.windSlam = 0;
-    this.fx.burst(x, y, 16, '#8dffb0', 300, 3, 0.4);
-    this.fx.text(e.x, e.y - e.r * 2 - 20, 'Impact !', '#8dffb0', 16, 0.8);
-    audio.play('slam', 0.5);
-    this.damageEnemy(e, dmg, { slot: null, raw: true, elem: 'wind', color: '#8dffb0' });
-    if (other) {
-      this.damageEnemy(other, dmg, { slot: null, raw: true, elem: 'wind', color: '#8dffb0' });
-      // pass part of the momentum on: bowling
-      const sp = Math.hypot(e.kvx, e.kvy);
-      if (sp > 1) {
-        const k = WIND_CARRY * (1 - other.heavy);
-        other.kvx += e.kvx * k;
-        other.kvy += e.kvy * k;
-        e.kvx *= WIND_KEEP;
-        e.kvy *= WIND_KEEP;
-        // the struck enemy can carry on into a third one, for less
-        if (other.alive && other.windSlam <= 0) { other.windSlam = WIND_CHAIN_WINDOW; other.windSlamDmg = dmg * WIND_CHAIN_DMG; }
-      }
-    }
-    // ---- Alliances triggered by an impact
-    const struck = other ? [e, other] : [e];
-    if (p.passive('duo_ice_wind') > 0) for (const t of struck) this.applyElement(t, 'ice', 0, 0, 0, ICE.blizzardStacks);
-    const doom = p.passive('duo_wind_shadow');
-    if (doom > 0) for (const t of struck) this.applyElement(t, 'shadow', doom, 0, 0);
-    const storm = p.passive('duo_light_wind');
-    if (storm > 0 && e.alive) this.chainLightning(e, storm, 'Alliances');
-    const fire = p.passive('duo_fire_wind');
-    if (fire > 0) {
-      this.fx.flash(x, y, FIRESTORM_RADIUS, 'rgba(255,140,60,0.8)', 0.25);
-      this.fx.ring(x, y, 8, FIRESTORM_RADIUS, '#ff8a3a', 0.3, 5);
-      for (const o of this.enemies) {
-        if (!this.targetable(o) || dist(x, y, o.x, o.y) > FIRESTORM_RADIUS + o.r) continue;
-        this.damageEnemy(o, fire, { slot: null, raw: true, elem: 'fire', color: '#ff9a4a', src: 'Alliances' });
-        this.applyElement(o, 'fire', fire * FIRESTORM_BURN, 0, 0);
-      }
-    }
-  }
-
-  private shatter(e: Enemy) {
-    e.chill = 0;
-    e.chillT = 0;
-    const p = this.player;
-    const R = ICE.shatterRadius + p.stats.shatterRadius;
-    const dmg = ICE.shatterDmg + p.stats.shatterBonus;
-    const doom = p.passive('duo_ice_shadow');
-    this.fx.burst(e.x, e.y - e.r, 30, '#bff2ff', 380, 4, 0.6, 'shard');
-    this.fx.ring(e.x, e.y, 10, R, '#9fe9ff', 0.35, 6);
-    this.fx.text(e.x, e.y - e.r * 2 - 24, 'Éclat !', '#9fe9ff', 18, 0.9);
-    audio.play('shatter');
-    for (const o of this.enemies) {
-      if (!this.targetable(o) || dist(e.x, e.y, o.x, o.y) >= R + o.r) continue;
-      this.damageEnemy(o, dmg, { slot: null, raw: true, elem: 'ice', color: '#9fe9ff' });
-      if (doom > 0) this.applyElement(o, 'shadow', doom, 0, 0);
-    }
-  }
-
-  chainLightning(first: Enemy, dmg: number, src = 'Éclair') {
-    const p = this.player;
-    const hit = new Set<Enemy>();
-    let cur: Enemy | null = first;
-    let px = first.x;
-    let py = first.y - 300;
-    const plasma = p.passive('duo_fire_light');
-    const supra = p.passive('duo_ice_light');
-    const judge = p.passive('duo_light_shadow');
-    audio.play('zap', 0.7);
-    for (let i = 0; i < CHAIN.bounces + p.stats.chainExtra && cur; i++) {
-      hit.add(cur);
-      this.fx.bolt(px, py, cur.x, cur.y - cur.r * 0.6, '#ffe14a', i === 0 ? 3 : 2.5, 0.2);
-      this.fx.flash(cur.x, cur.y - cur.r * 0.6, 50, 'rgba(255,240,120,0.7)');
-      const target: Enemy = cur;
-      px = target.x;
-      py = target.y - target.r * 0.6;
-      const frozen = target.chillT > 0;
-      this.damageEnemy(target, dmg * (supra > 0 && frozen ? 1 + supra / 100 : 1), { slot: null, raw: true, elem: 'lightning', color: '#ffe14a', small: false, noFlash: false, src });
-      if (target.alive) {
-        if (plasma > 0) this.applyElement(target, 'fire', plasma, 0, 0);
-        if (supra > 0) this.applyElement(target, 'ice', 0, 0, 0, ICE.supraStacks);
-        if (judge > 0 && target.doomT > 0) { target.doomCap += judge; target.doomDmg = Math.min(target.doomCap, target.doomDmg + judge); }
-      }
-      cur = this.nearestEnemy(px, py, CHAIN.range, hit);
-    }
-  }
-
-  /** Fatalité explodes: full damage on the marked enemy (if still alive), a splash around it. */
-  detonateDoom(e: Enemy) {
-    const dmg = e.doomDmg * this.player.stats.doomMult;
-    const pyre = this.player.passive('duo_fire_shadow');
-    e.doomDmg = 0;
-    e.doomT = 0;
-    e.doomCap = 0;
-    this.fx.flash(e.x, e.y - e.r, 90, 'rgba(180,100,255,0.9)', 0.3);
-    this.fx.ring(e.x, e.y - e.r, 5, DOOM_SPLASH_R, '#c07bff', 0.35, 6);
-    this.fx.burst(e.x, e.y - e.r, 20, '#b56cff', 300, 3, 0.5);
-    audio.play('doom', 0.8);
-    if (e.alive) {
-      this.damageEnemy(e, dmg, { slot: null, raw: true, elem: 'shadow', color: '#d0a0ff' });
-      if (pyre > 0) this.applyElement(e, 'fire', pyre, 0, 0);
-    }
-    for (const o of this.enemies) {
-      if (o === e || !o.alive || !this.targetable(o) || dist(e.x, e.y, o.x, o.y) > DOOM_SPLASH_R + o.r) continue;
-      this.damageEnemy(o, dmg * DOOM_SPLASH, { slot: null, raw: true, elem: 'shadow', color: '#d0a0ff', small: true });
-      if (pyre > 0) this.applyElement(o, 'fire', pyre, 0, 0);
-    }
-  }
-
-  private killEnemy(e: Enemy) {
-    e.alive = false;
-    // a mark is never wasted: it goes off on the corpse
-    if (e.doomDmg > 0) this.detonateDoom(e);
+  killEnemy(e: Enemy) {
+    killEffects(this, e);
     this.run.kills++;
     const p = this.player;
     this.fx.burst(e.x, e.y - e.r * 0.5, 22, e.isBoss ? '#ffcf6a' : '#ff8a6a', 320, 3, 0.6);
     this.fx.burst(e.x, e.y, 8, 'rgba(60,40,70,0.8)', 120, 10, 0.8, 'smoke', false);
     audio.play('kill', 0.8);
-    // Combustion: a burning enemy explodes
-    if (p.stats.combustion > 0 && e.burnT > 0) {
-      this.fx.flash(e.x, e.y, COMBUSTION_RADIUS, 'rgba(255,120,40,0.8)', 0.25);
-      this.fx.ring(e.x, e.y, 8, COMBUSTION_RADIUS, '#ff7a2e', 0.3, 5);
-      for (const o of this.enemies) {
-        if (o === e || !this.targetable(o) || dist(e.x, e.y, o.x, o.y) > COMBUSTION_RADIUS + o.r) continue;
-        this.damageEnemy(o, p.stats.combustion, { slot: null, raw: true, elem: 'fire', color: '#ff9a4a', src: 'Combustion' });
-      }
-    }
     // Volatile elite: a ring of bullets on death
     if (e.affixes.includes('volatile')) {
       const prevM = this.dmgMult;
@@ -1942,134 +1636,6 @@ export class Game {
     if (chance((e.minion ? RUN.healDropMinion : RUN.healDropKill) * HEAL_DROP_MULT)) this.pickups.push({ kind: 'heal', x: e.x, y: e.y, vx: 0, vy: 0, value: RUN.potionHeal, t: 0, dead: false });
     e.onDeath(this);
     if (e instanceof Boss) this.bossDefeated(e);
-  }
-
-  // =====================================================================
-  // Mode survie
-  // =====================================================================
-  /** A SURVIVOR ramp: from r[0] to r[1] over `over` seconds of survival. */
-  private ramp(r: readonly [number, number], over: number) {
-    return r[0] + (r[1] - r[0]) * Math.min(1, this.run.time / over);
-  }
-
-  /** Experience needed to go from `level` to the next. */
-  xpNeed(level: number) {
-    return Math.round(SURVIVOR.xpBase * Math.pow(SURVIVOR.xpGrowth, level - 1));
-  }
-
-  private updateSurvivor(dt: number) {
-    const S = SURVIVOR;
-    const sv = this.run.surv!;
-    const room = this.room!;
-    // a level-up pauses the game for its choice
-    if (sv.pending > 0 && this.state === 'play' && !this.ui.visible) { sv.pending--; this.offerLevel(); return; }
-    // the enemies come from the circles reached so far, and hit as hard as there
-    for (const t of S.achieveAt) if (this.run.time >= t && !hasAch(this.meta, `surv_${t}`)) this.grant([unlock(this.meta, `surv_${t}`)]);
-    const tier = Math.min(CIRCLES - 1, Math.floor(this.run.time / S.tierEvery));
-    this.run.circle = tier;
-    const bossAlive = !!this.boss && this.boss.alive;
-    sv.spawnT -= dt * (bossAlive ? S.bossSpawnMult : 1);
-    if (sv.spawnT <= 0) {
-      sv.spawnT = this.ramp(S.spawnEvery, S.spawnRamp);
-      const alive = this.enemies.filter((e) => e.alive && !e.isBoss).length;
-      const n = Math.min(Math.round(this.ramp(S.maxAlive, S.maxRamp)) - alive, Math.round(this.ramp(S.spawnGroup, S.spawnRamp)));
-      const pool = BIOMES.filter((b) => b.circle <= tier).flatMap((b) => b.pool);
-      for (let i = 0; i < n; i++) {
-        const def = weightedPick(pool.map((q) => ({ item: q, w: q.w })));
-        const spot = this.survivorSpot();
-        if (!spot) continue;
-        const e = createEnemy(def.kind, spot.x, spot.y, this.mobHpScale(), tier);
-        if (def.kind !== 'bomber' && chance(this.ramp(S.eliteChance, S.eliteRamp))) e.makeElite(shuffle(AFFIXES.map((a) => a.id)).slice(0, 1) as Affix[]);
-        this.enemies.push(e);
-      }
-      if (n > 0) audio.play('spawn', 0.4);
-    }
-    sv.bossT -= dt;
-    if (sv.bossT <= 0 && !bossAlive) {
-      sv.bossT = S.bossEvery;
-      const biome = pick(BIOMES.map((b, i) => ({ b, i })).filter(({ b }) => b.circle <= tier).map(({ i }) => i));
-      const spot = this.survivorSpot() ?? { x: room.w / 2, y: room.h / 2 };
-      const b = createBoss(biome, spot.x, spot.y, S.bossHp * this.dangerHp(), tier);
-      this.boss = b;
-      this.enemies.push(b);
-      this.log.bossStart = this.run.time;
-      audio.play('roar');
-      audio.intensity = 2;
-      this.showBanner(BIOMES[biome].bossName, BIOMES[biome].bossTitle, '#ff6a5a');
-    }
-  }
-
-  /** A free spot off screen, around the player. */
-  private survivorSpot() {
-    const room = this.room!;
-    const p = this.player;
-    const S = SURVIVOR;
-    for (let i = 0; i < 12; i++) {
-      const a = rand(0, TAU);
-      const d = rand(...S.spawnDist);
-      const x = clamp(p.x + Math.cos(a) * d, 80, room.w - 80);
-      const y = clamp(p.y + Math.sin(a) * d, 110, room.h - 110);
-      if (dist(x, y, p.x, p.y) < S.spawnDist[0] / 2) continue;
-      if (room.isFree(x, y, 30)) return { x, y };
-    }
-    return null;
-  }
-
-  private survivorBossDown(b: Boss) {
-    this.log.bosses.push({ name: b.name, time: this.run.time - this.log.bossStart });
-    this.run.surv!.bosses++;
-    this.run.guardians++;
-    this.boss = null;
-    this.player.heal(this.player.maxHp * BOSS.victoryHeal, this);
-    this.showBanner(`${b.name} est vaincu${b.feminine ? 'e' : ''}`, 'La horde revient…', '#ffcf6a');
-  }
-
-  private gainXp(v: number) {
-    const sv = this.run.surv;
-    if (!sv) return;
-    sv.xp += v;
-    while (sv.xp >= this.xpNeed(sv.level)) {
-      sv.xp -= this.xpNeed(sv.level);
-      sv.level++;
-      sv.pending++;
-      this.fx.text(this.player.x, this.player.y - 80, `Niveau ${sv.level} !`, '#6affc8', 24, 1.4);
-      this.fx.ring(this.player.x, this.player.y, 10, 120, '#6affc8', 0.6, 6);
-      audio.play('boon');
-    }
-  }
-
-  /** Level-up: a new boon or an upgrade of one you hold; every SURVIVOR.forgeEvery levels, a Forge upgrade. */
-  private offerLevel() {
-    const sv = this.run.surv!;
-    const level = sv.level - sv.pending;
-    // the choice ignores input for a moment: no pick by accident in the middle of a fight
-    if (level % SURVIVOR.forgeEvery === 0 && this.offerForge(`Niveau ${level} — Marteau de la Forge`)) { this.ui.lockInput(SURVIVOR.choiceLock); return; }
-    const offers = this.levelOffers();
-    if (!offers.length && !this.levelPerks.length) { this.player.heal(this.player.maxHp * SHOP.potionHeal, this); return; }
-    this.openModal();
-    this.showBoonChoice(offers, () => this.levelOffers(), undefined, `Niveau ${level}`, this.levelPerks);
-    this.ui.lockInput(SURVIVOR.choiceLock);
-  }
-
-  /** Aptitudes of the current level-up choice (set by levelOffers). */
-  private levelPerks: PerkDef[] = [];
-
-  /** Two new boons of different gods and one upgrade (three new boons when nothing can be upgraded);
-   *  with SURVIVOR.perkChance, an aptitude takes the place of a new boon. */
-  private levelOffers(): Offer[] {
-    const owned = this.player.boons;
-    const luck = metaLvl(this.meta, 'favor');
-    const perk = chance(SURVIVOR.perkChance) ? randomPerk(this.player.perks) : null;
-    this.levelPerks = perk ? [perk] : [];
-    const cards = 3 - this.levelPerks.length;
-    const ups = makeUpgradeOffer(owned);
-    const fresh: Offer[] = [];
-    for (const god of shuffle([...ELEMENTS])) {
-      if (fresh.length >= (ups.length ? cards - 1 : cards)) break;
-      const o = makeOffer(god, owned, luck).find((x) => !x.upgrade && !fresh.some((f) => f.def.id === x.def.id));
-      if (o) fresh.push(o);
-    }
-    return shuffle([...fresh, ...ups.slice(0, cards - fresh.length)]);
   }
 
   /** `unparryable`: pools, traps (Contre-Lame cannot parry the ground). */
@@ -2127,21 +1693,40 @@ export class Game {
   // =====================================================================
   // Main loop
   // =====================================================================
-  frame(dt: number, rawMs = dt * 1000) {
+  /** One displayed frame; `elapsed`: seconds since the previous one. */
+  frame(elapsed: number) {
     const inp = this.input;
     inp.pollGamepad();
-    this.trackPerf(rawMs);
+    this.trackPerf(elapsed * 1000);
     if (inp.keyPressed('F3')) this.showFps = !this.showFps;
     if (inp.keyPressed('KeyM')) {
       const m = audio.toggleMute();
       if (this.state === 'play') this.fx.text(this.player.x, this.player.y - 60, m ? 'Son coupé' : 'Son activé', '#fff', 16);
     }
     const uiWasVisible = this.ui.visible;
-    if (uiWasVisible) this.menuInput();
+    if (uiWasVisible) {
+      this.menuInput();
+      inp.endStep(); // the key that closed a menu must not also act in-game
+    } else if (this.state === 'play' && inp.pressed('pause')) {
+      this.openPause();
+      inp.endStep();
+    }
+    // the game runs at a fixed step: as many as the elapsed time holds (none on a very fast screen)
+    this.stepAcc += Math.min(elapsed, MAX_FRAME);
+    while (this.stepAcc >= STEP) {
+      this.stepAcc -= STEP;
+      this.keepPositions();
+      this.step(STEP, uiWasVisible);
+      inp.endStep();
+    }
+    this.drawBetweenSteps(this.stepAcc / STEP);
+    inp.endFrame();
+  }
+
+  private step(dt: number, uiWasVisible: boolean) {
     switch (this.state) {
       case 'play':
-        if (uiWasVisible) break; // the key that closed a menu must not also act in-game
-        if (inp.pressed('pause')) { this.openPause(); break; }
+        if (uiWasVisible || this.ui.visible) break;
         this.update(dt);
         break;
       case 'dead':
@@ -2160,8 +1745,52 @@ export class Game {
       default:
         break;
     }
-    this.draw();
-    inp.endFrame();
+  }
+
+  /** Positions before a step, so a frame can be drawn between two steps. */
+  private keepPositions() {
+    const m = this.prevPos;
+    m.clear();
+    if ((this.state !== 'play' && this.state !== 'dead') || !this.room) return;
+    const keep = (o: { x: number; y: number }) => m.set(o, [o.x, o.y]);
+    keep(this.cam);
+    keep(this.player);
+    for (const e of this.enemies) keep(e);
+    for (const o of this.projs) keep(o);
+    for (const o of this.bullets) keep(o);
+    for (const o of this.pickups) keep(o);
+  }
+
+  /**
+   * Draws the moving things where they are `a` (0..1) of the way through the step in progress:
+   * on a screen faster than the step (144 Hz…), they still move every frame. A jump (teleport,
+   * new room) is drawn at once.
+   */
+  private drawBetweenSteps(a: number) {
+    const moved: [{ x: number; y: number }, number, number][] = [];
+    for (const [o, [x0, y0]] of this.prevPos) {
+      const x = o.x;
+      const y = o.y;
+      if (Math.abs(x - x0) + Math.abs(y - y0) > MAX_STEP_MOVE) continue;
+      moved.push([o, x, y]);
+      o.x = x0 + (x - x0) * a;
+      o.y = y0 + (y - y0) * a;
+    }
+    try {
+      drawGame(this);
+    } finally {
+      for (const [o, x, y] of moved) { o.x = x; o.y = y; }
+    }
+  }
+
+  /** Back to the title screen after an error (the adventure in progress is lost, the save is kept). */
+  recover() {
+    this.ui.hide();
+    this.training = null;
+    this.prevPos.clear();
+    this.stepAcc = 0;
+    audio.stopMusic();
+    this.goTitle();
   }
 
   private menuInput() {
@@ -2255,7 +1884,7 @@ export class Game {
     p.update(dt, this);
     this.collideCircle(p, true);
 
-    if (this.run.surv) this.updateSurvivor(dt);
+    if (this.run.surv) updateSurvivor(this, dt);
 
     // waves
     if (!this.cleared && room.kind === 'combat') {
@@ -2440,7 +2069,7 @@ export class Game {
       e.hitWall = true;
       e.wallN = { x: nx, y: ny };
       const sp = Math.hypot(e.kvx, e.kvy);
-      if (e.windSlam > 0 && sp > 180) this.windSlamHit(e, e.x - nx * e.r, e.y - ny * e.r);
+      if (e.windSlam > 0 && sp > 180) windSlamHit(this, e, e.x - nx * e.r, e.y - ny * e.r);
       // cancel the velocity component going into the wall
       const dot = e.kvx * nx + e.kvy * ny;
       if (dot < 0) { e.kvx -= dot * nx; e.kvy -= dot * ny; }
@@ -2464,7 +2093,7 @@ export class Game {
           // Rafale: a flung enemy bowls into the other one
           for (const [m, o] of [[a, b], [b, a]] as const) {
             if (m.windSlam > 0 && m.alive && o.alive && Math.hypot(m.kvx, m.kvy) > 180 && this.targetable(o)) {
-              this.windSlamHit(m, (a.x + b.x) / 2, (a.y + b.y) / 2, o);
+              windSlamHit(this, m, (a.x + b.x) / 2, (a.y + b.y) / 2, o);
               break;
             }
           }
@@ -2825,7 +2454,7 @@ export class Game {
         if (k.kind === 'gold') { const v = this.addGold(k.value); audio.play('coin', 0.6); if (v > 0) this.fx.text(p.x, p.y - 40, `+${v} ¤`, '#ffcf3a', 14, 0.6); }
         else if (k.kind === 'heal') { p.heal(k.value, this); audio.play('heal', 0.6); }
         else if (k.kind === 'crystal') { p.castAmmo = Math.min(p.stats.castMax, p.castAmmo + 1); audio.play('select'); }
-        else if (k.kind === 'xp') this.gainXp(k.value);
+        else if (k.kind === 'xp') gainXp(this, k.value);
       }
     }
     this.pickups = this.pickups.filter((k) => !k.dead);
@@ -2857,765 +2486,4 @@ export class Game {
     const rw = this.pickups.find((k) => k.kind === 'reward' && dist(p.x, p.y, k.x, k.y) < 160);
     if (rw && !this.prompt) this.prompt = rewardName(rw.reward!);
   }
-
-  // =====================================================================
-  // Rendering
-  // =====================================================================
-  private draw() {
-    const ctx = this.ctx;
-    const hctx = this.hctx;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = '#07050a';
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-    hctx.setTransform(1, 0, 0, 1, 0, 0);
-    hctx.clearRect(0, 0, this.hud.width, this.hud.height);
-    if (this.state === 'title' || !this.room) { this.drawTitleBg(); return; }
-    const room = this.room;
-    const B = room.B;
-    const s = this.scale * this.dpr;
-    let sx = 0;
-    let sy = 0;
-    if (this.shakeAmt > 0) { sx = rand(-1, 1) * this.shakeAmt; sy = rand(-1, 1) * this.shakeAmt; }
-    ctx.setTransform(s, 0, 0, s, (this.vw / 2 + sx) * this.dpr - this.cam.x * s, (this.vh / 2 + sy) * this.dpr - this.cam.y * s);
-    ctx.imageSmoothingEnabled = true;
-
-    room.drawBase(ctx);
-    this.drawTraps(ctx);
-    room.drawDoors(ctx, this.time);
-    this.drawTorches(ctx);
-    this.drawPools(ctx);
-    this.drawTelegraphs(ctx);
-    this.drawLobShadows(ctx);
-
-    // y-sorted drawables
-    const list: { y: number; d: () => void }[] = [];
-    if (this.player.alive || this.state !== 'dead') list.push({ y: this.player.y, d: () => sprites.drawPlayer(ctx, this.player, this) });
-    for (const e of this.enemies) list.push({ y: e.y, d: () => e.draw(ctx, this) });
-    for (const o of room.obstacles) list.push({ y: o.y + o.h, d: () => room.drawPillar(ctx, o) });
-    for (const u of room.urns) if (u.alive) list.push({ y: u.y, d: () => room.drawUrn(ctx, u) });
-    for (const k of this.pickups) list.push({ y: k.y, d: () => this.drawPickup(ctx, k) });
-    for (const it of this.interactables) list.push({ y: it.y, d: () => this.drawInteractable(ctx, it) });
-    list.sort((a, b) => a.y - b.y);
-    for (const it of list) it.d();
-
-    this.drawProjectiles(ctx);
-    this.drawBullets(ctx);
-    this.drawLobs(ctx);
-    this.fx.draw(ctx);
-    this.drawMotes(ctx);
-    room.drawOverlay(ctx);
-    this.drawLights(ctx);
-
-    // floating texts: same world transform, on the full-resolution text layer
-    const hs = this.scale * this.hdpr;
-    hctx.setTransform(hs, 0, 0, hs, (this.vw / 2 + sx) * this.hdpr - this.cam.x * hs, (this.vh / 2 + sy) * this.hdpr - this.cam.y * hs);
-    this.fx.drawTexts(hctx);
-
-    // ---------- screen space ----------
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    const pp = this.worldToScreen(this.player.x, this.player.y);
-    const vg = ctx.createRadialGradient(pp.x, pp.y, 140 * this.scale, pp.x, pp.y, Math.max(this.vw, this.vh) * 0.78);
-    vg.addColorStop(0, B.ambient + '0)');
-    vg.addColorStop(1, B.ambient + '0.7)');
-    ctx.fillStyle = vg;
-    ctx.fillRect(0, 0, this.vw, this.vh);
-    if (this.hurtVig > 0 || (this.player.hp / this.player.maxHp < 0.25 && this.player.alive)) {
-      const low = this.player.hp / this.player.maxHp < 0.25 ? 0.25 + Math.sin(this.time * 5) * 0.1 : 0;
-      const a = Math.max(this.hurtVig * 0.55, low);
-      const rg = ctx.createRadialGradient(this.vw / 2, this.vh / 2, Math.min(this.vw, this.vh) * 0.35, this.vw / 2, this.vh / 2, Math.max(this.vw, this.vh) * 0.7);
-      rg.addColorStop(0, 'rgba(180,0,0,0)');
-      rg.addColorStop(1, `rgba(180,0,0,${a})`);
-      ctx.fillStyle = rg;
-      ctx.fillRect(0, 0, this.vw, this.vh);
-    }
-    // everything below sits on the text layer, above the floating texts
-    hctx.setTransform(this.hdpr, 0, 0, this.hdpr, 0, 0);
-    this.drawReviveFx(hctx);
-    drawHUD(this, hctx);
-    if (this.state === 'dead') {
-      hctx.fillStyle = `rgba(20,0,0,${Math.min(0.75, this.deathT * 0.5)})`;
-      hctx.fillRect(0, 0, this.vw, this.vh);
-    }
-    if (this.fade > 0) {
-      hctx.fillStyle = `rgba(0,0,0,${this.fade})`;
-      hctx.fillRect(0, 0, this.vw, this.vh);
-    }
-    if (this.state === 'play' && !this.input.usingPad) this.drawCrosshair(hctx);
-    if (this.showFps) {
-      hctx.font = 'bold 13px monospace';
-      hctx.textAlign = 'left';
-      hctx.fillStyle = 'rgba(0,0,0,0.7)';
-      hctx.fillRect(this.vw / 2 - 90, 4, 180, 20);
-      hctx.fillStyle = this.fps < 45 ? '#ff7a6a' : '#9cff5a';
-      hctx.fillText(`${Math.round(this.fps)} FPS · rendu ${Math.round(this.dpr * 100)} %`, this.vw / 2 - 82, 18);
-    }
-  }
-
-  /** Sursis used: golden flash, glowing edges and the lost ✚ shattering big in the middle of the screen. */
-  private drawReviveFx(ctx: CanvasRenderingContext2D) {
-    if (this.reviveT <= 0) return;
-    const t = REVIVE_FX_TIME - this.reviveT; // time since the revive
-    const w = this.vw;
-    const h = this.vh;
-    ctx.save();
-    // white-gold flash
-    const flash = Math.max(0, 1 - t / 0.45);
-    if (flash > 0) {
-      ctx.fillStyle = `rgba(255,236,170,${0.7 * flash})`;
-      ctx.fillRect(0, 0, w, h);
-    }
-    // pulsing golden edges for the whole effect
-    const edge = Math.min(1, this.reviveT / 0.6) * (0.55 + Math.sin(t * 9) * 0.15);
-    const rg = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.3, w / 2, h / 2, Math.max(w, h) * 0.72);
-    rg.addColorStop(0, 'rgba(255,200,80,0)');
-    rg.addColorStop(1, `rgba(255,200,80,${edge})`);
-    ctx.fillStyle = rg;
-    ctx.fillRect(0, 0, w, h);
-    // the lost ✚: pops in, then cracks and fades
-    const cx = w / 2;
-    const cy = h * 0.42;
-    const pop = Math.min(1, t / 0.18);
-    const fade = Math.min(1, this.reviveT / 0.5);
-    const size = 120 * (0.6 + 0.4 * pop) * (1 + Math.max(0, t - 1.2) * 0.25);
-    ctx.globalAlpha = fade;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = `bold ${Math.round(size)}px Georgia, serif`;
-    ctx.shadowColor = '#ffcf6a';
-    ctx.shadowBlur = 40;
-    const split = Math.max(0, t - 0.7) * 60; // the cross breaks in two
-    ctx.fillStyle = '#ffe080';
-    for (const side of [-1, 1]) {
-      ctx.save();
-      ctx.beginPath();
-      if (side < 0) ctx.rect(0, 0, cx, h); else ctx.rect(cx, 0, w - cx, h);
-      ctx.clip();
-      ctx.translate(cx + side * split, cy + split * 0.4);
-      ctx.rotate(side * split * 0.004);
-      ctx.fillText('✚', 0, 0);
-      ctx.restore();
-    }
-    ctx.restore();
-  }
-
-  private worldToScreen(x: number, y: number) {
-    return { x: (x - this.cam.x) * this.scale + this.vw / 2, y: (y - this.cam.y) * this.scale + this.vh / 2 };
-  }
-
-  private drawTitleBg() {
-    const ctx = this.ctx;
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    const w = this.vw;
-    const h = this.vh;
-    const g = ctx.createRadialGradient(w / 2, h * 1.1, 50, w / 2, h * 0.9, Math.max(w, h));
-    g.addColorStop(0, '#5a1a0a');
-    g.addColorStop(0.35, '#1e0a10');
-    g.addColorStop(1, '#050308');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, w, h);
-    ctx.globalCompositeOperation = 'lighter';
-    for (const e of this.titleEmbers) {
-      e.y -= e.v * 0.016;
-      e.x += Math.sin(this.time + e.v * 100) * 0.0004;
-      if (e.y < -0.05) { e.y = 1.05; e.x = Math.random(); }
-      const a = 0.4 + Math.sin(this.time * 3 + e.v * 50) * 0.3;
-      ctx.fillStyle = `rgba(255,${120 + Math.floor(e.v * 1000) % 80},40,${a})`;
-      ctx.beginPath();
-      ctx.arc(e.x * w, e.y * h, e.s, 0, TAU);
-      ctx.fill();
-    }
-    ctx.globalCompositeOperation = 'source-over';
-  }
-
-  private drawTorches(ctx: CanvasRenderingContext2D) {
-    const room = this.room!;
-    for (const t of room.torches) {
-      if (room.doors.some((d) => Math.abs(d.x - t.x) < 80)) continue;
-      ctx.fillStyle = '#3a2a1a';
-      ctx.fillRect(t.x - 4, t.y, 8, 18);
-      ctx.fillStyle = '#5a4030';
-      ctx.fillRect(t.x - 9, t.y - 2, 18, 5);
-      const f = Math.sin(this.time * 13 + t.x) * 2 + Math.sin(this.time * 7.3 + t.x * 0.3) * 1.5;
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.fillStyle = BIOMES[room.biome].flame;
-      ctx.beginPath();
-      ctx.ellipse(t.x, t.y - 10, 6, 13 + f, 0, 0, TAU);
-      ctx.fill();
-      ctx.fillStyle = '#fff2b0';
-      ctx.beginPath();
-      ctx.ellipse(t.x, t.y - 6, 3, 7, 0, 0, TAU);
-      ctx.fill();
-      ctx.restore();
-      if (Math.random() < 0.05) this.fx.particle({ x: t.x + rand(-3, 3), y: t.y - 18, vy: -50, vx: rand(-15, 15), color: '#ffb050', size: 1.5, life: 0.8, kind: 'ember', drag: 0.5 });
-    }
-  }
-
-  private drawLights(ctx: CanvasRenderingContext2D) {
-    const room = this.room!;
-    const B = room.B;
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    for (const t of room.torches) {
-      if (room.doors.some((d) => Math.abs(d.x - t.x) < 80)) continue;
-      const fl = 0.9 + Math.sin(this.time * 9 + t.x) * 0.05 + Math.sin(this.time * 23 + t.x) * 0.04;
-      const R = 230 * fl;
-      ctx.globalAlpha = 0.28;
-      ctx.drawImage(glowTexture(B.light), t.x - R, t.y - R, R * 2, R * 2);
-    }
-    // player light
-    const p = this.player;
-    ctx.globalAlpha = 0.1;
-    ctx.drawImage(glowTexture('rgba(255,200,150,'), p.x - 200, p.y - 210, 400, 400);
-    ctx.restore();
-  }
-
-  private drawTraps(ctx: CanvasRenderingContext2D) {
-    for (const t of this.room!.traps) sprites.drawTrap(ctx, t, this.time);
-  }
-
-  private drawTelegraphs(ctx: CanvasRenderingContext2D) {
-    ctx.save();
-    for (const t of this.telegraphs) {
-      const p = clamp(t.t / t.max, 0, 1);
-      const c = t.color;
-      if (t.kind === 'circle' || t.kind === 'ring') {
-        ctx.fillStyle = `rgba(${c},${0.16 + p * 0.14})`;
-        ctx.beginPath();
-        ctx.arc(t.x, t.y, t.r, 0, TAU);
-        ctx.fill();
-        ctx.fillStyle = `rgba(${c},${0.3 + p * 0.25})`;
-        ctx.beginPath();
-        ctx.arc(t.x, t.y, t.r * p, 0, TAU);
-        ctx.fill();
-        ctx.strokeStyle = `rgba(${c},0.95)`;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(t.x, t.y, t.r, 0, TAU);
-        ctx.stroke();
-      } else if (t.kind === 'rays') {
-        // every lane, faint, then filling outward; the gaps between them read as safe wedges
-        const r0 = t.inner ?? 0;
-        ctx.lineCap = 'round';
-        ctx.lineWidth = t.w * 2;
-        ctx.strokeStyle = `rgba(${c},${0.14 + p * 0.1})`;
-        ctx.beginPath();
-        for (const a of t.angs ?? []) { ctx.moveTo(t.x + Math.cos(a) * r0, t.y + Math.sin(a) * r0); ctx.lineTo(t.x + Math.cos(a) * t.r, t.y + Math.sin(a) * t.r); }
-        ctx.stroke();
-        const r1 = r0 + (t.r - r0) * p;
-        ctx.strokeStyle = `rgba(${c},${0.35 + p * 0.4})`;
-        ctx.beginPath();
-        for (const a of t.angs ?? []) { ctx.moveTo(t.x + Math.cos(a) * r0, t.y + Math.sin(a) * r0); ctx.lineTo(t.x + Math.cos(a) * r1, t.y + Math.sin(a) * r1); }
-        ctx.stroke();
-        ctx.lineCap = 'butt';
-        ctx.strokeStyle = `rgba(${c},${0.5 + p * 0.45})`;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(t.x, t.y, r0, 0, TAU);
-        ctx.stroke();
-      } else if (t.kind === 'cone') {
-        ctx.save();
-        ctx.translate(t.x, t.y);
-        ctx.fillStyle = `rgba(${c},${0.14 + p * 0.12})`;
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.arc(0, 0, t.r, t.ang - t.w, t.ang + t.w);
-        ctx.closePath();
-        ctx.fill();
-        ctx.fillStyle = `rgba(${c},${0.3 + p * 0.28})`;
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.arc(0, 0, t.r * p, t.ang - t.w, t.ang + t.w);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = `rgba(${c},0.95)`;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.arc(0, 0, t.r, t.ang - t.w, t.ang + t.w);
-        ctx.closePath();
-        ctx.stroke();
-        ctx.restore();
-      } else {
-        ctx.save();
-        ctx.translate(t.x, t.y);
-        ctx.rotate(t.ang);
-        const w = Math.max(3, t.w);
-        if (t.w >= 6) {
-          ctx.strokeStyle = `rgba(${c},0.85)`;
-          ctx.lineWidth = 2;
-          ctx.strokeRect(0, -w, t.r, w * 2);
-        }
-        ctx.fillStyle = `rgba(${c},${0.16 + p * 0.12})`;
-        ctx.fillRect(0, -w, t.r, w * 2);
-        ctx.fillStyle = `rgba(${c},${0.32 + p * 0.3})`;
-        ctx.fillRect(0, -w, t.r * p, w * 2);
-        ctx.restore();
-      }
-    }
-    ctx.restore();
-  }
-
-  private drawProjectiles(ctx: CanvasRenderingContext2D) {
-    for (const pr of this.projs) {
-      const a = Math.atan2(pr.vy, pr.vx);
-      ctx.save();
-      ctx.translate(pr.x, pr.y);
-      if (pr.kind === 'arrow') {
-        ctx.rotate(a);
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.strokeStyle = pr.color;
-        ctx.lineWidth = pr.perfect ? 4 : 2.5;
-        ctx.beginPath();
-        ctx.moveTo(-26, 0);
-        ctx.lineTo(8, 0);
-        ctx.stroke();
-        ctx.fillStyle = '#fff';
-        ctx.beginPath();
-        ctx.moveTo(14, 0);
-        ctx.lineTo(4, -5);
-        ctx.lineTo(4, 5);
-        ctx.fill();
-      } else if (pr.kind === 'cast') {
-        magicOrb(ctx, 0, 0, 11, pr.color, this.time, pr.vx * 0.02, pr.vy * 0.02);
-      } else if (pr.kind === 'axe') {
-        sprites.drawAxe(ctx, 0, 0, this.time * 22);
-      } else {
-        ctx.rotate(a);
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = Math.min(1, pr.life * 4);
-        ctx.strokeStyle = '#ffb070';
-        ctx.lineWidth = 6;
-        ctx.beginPath();
-        ctx.arc(-20, 0, 40, -1.1, 1.1);
-        ctx.stroke();
-        ctx.strokeStyle = '#fff';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-  }
-
-  private drawBullets(ctx: CanvasRenderingContext2D) {
-    ctx.save();
-    // dark rims first so bullets stay readable on light floors
-    ctx.fillStyle = 'rgba(20,0,10,0.6)';
-    for (const b of this.bullets) {
-      if (b.shape === 'blade' || b.shape === 'shard') continue;
-      ctx.beginPath();
-      ctx.arc(b.x, b.y, b.r + 3, 0, TAU);
-      ctx.fill();
-    }
-    // ice shards: inked diamonds pointing where they fly
-    for (const b of this.bullets) {
-      if (b.shape !== 'shard') continue;
-      const hex = b.color.length === 7 ? b.color : '#cfeeff';
-      const ang = Math.atan2(b.vy, b.vx);
-      ctx.save();
-      ctx.translate(b.x, b.y);
-      ctx.rotate(ang);
-      const L = b.r * 1.9;
-      ctx.beginPath();
-      ctx.moveTo(L, 0);
-      ctx.lineTo(0, -b.r * 0.7);
-      ctx.lineTo(-L * 0.8, 0);
-      ctx.lineTo(0, b.r * 0.7);
-      ctx.closePath();
-      ctx.fillStyle = hex;
-      ctx.fill();
-      ctx.strokeStyle = '#1a3050';
-      ctx.lineWidth = 2.2;
-      ctx.stroke();
-      ctx.fillStyle = 'rgba(255,255,255,0.85)';
-      ctx.beginPath();
-      ctx.moveTo(L * 0.7, 0);
-      ctx.lineTo(0, -b.r * 0.35);
-      ctx.lineTo(-L * 0.2, 0);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-    }
-    for (const b of this.bullets) {
-      const hex = b.color.length === 7 ? b.color : '#ff6060';
-      const ang = b.delay !== undefined && b.delay > 0 ? b.ang ?? 0 : Math.atan2(b.vy, b.vx);
-      if (b.shape === 'blade') {
-        ctx.save();
-        ctx.translate(b.x, b.y);
-        ctx.rotate(ang);
-        const L = b.r * 2.4;
-        ctx.beginPath();
-        ctx.moveTo(L, 0);
-        ctx.lineTo(-L * 0.4, -b.r * 0.55);
-        ctx.lineTo(-L * 0.7, 0);
-        ctx.lineTo(-L * 0.4, b.r * 0.55);
-        ctx.closePath();
-        ctx.fillStyle = shade(hex, 0.45);
-        ctx.fill();
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        ctx.restore();
-        glow(ctx, b.x, b.y, b.r * 2.6, hex, b.delay && b.delay > 0 ? 0.35 + Math.sin(this.time * 30) * 0.15 : 0.45);
-        continue;
-      }
-      if (b.shape === 'shard') continue;
-      glow(ctx, b.x, b.y, b.r * 2.4, hex, 0.5);
-      if (b.shape === 'bubble') {
-        // translucent bubble with a bright rim and a highlight
-        ctx.fillStyle = rgba(hex, 0.45);
-        ctx.beginPath();
-        ctx.arc(b.x, b.y, b.r, 0, TAU);
-        ctx.fill();
-        ctx.strokeStyle = shade(hex, 0.5);
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        ctx.fillStyle = 'rgba(255,255,255,0.9)';
-        ctx.beginPath();
-        ctx.ellipse(b.x - b.r * 0.35, b.y - b.r * 0.4, b.r * 0.28, b.r * 0.18, -0.6, 0, TAU);
-        ctx.fill();
-        if (b.burst) {
-          // about to burst: pulsing core
-          ctx.fillStyle = rgba('#ffffff', 0.35 + Math.sin(this.time * 18) * 0.2);
-          ctx.beginPath();
-          ctx.arc(b.x, b.y, b.r * 0.45, 0, TAU);
-          ctx.fill();
-        }
-      } else if (b.shape === 'skull') {
-        ctx.fillStyle = shade(hex, 0.55);
-        ctx.beginPath();
-        ctx.arc(b.x, b.y - 1, b.r, 0, TAU);
-        ctx.fill();
-        ctx.fillRect(b.x - b.r * 0.55, b.y + b.r * 0.3, b.r * 1.1, b.r * 0.6);
-        ctx.fillStyle = INK;
-        ctx.beginPath();
-        ctx.arc(b.x - b.r * 0.38, b.y - 1, b.r * 0.26, 0, TAU);
-        ctx.arc(b.x + b.r * 0.38, b.y - 1, b.r * 0.26, 0, TAU);
-        ctx.fill();
-        // wisp tail
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.strokeStyle = rgba(hex, 0.5);
-        ctx.lineWidth = b.r * 0.8;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(b.x, b.y);
-        ctx.lineTo(b.x - Math.cos(ang) * b.r * 2.2, b.y - Math.sin(ang) * b.r * 2.2);
-        ctx.stroke();
-        ctx.globalCompositeOperation = 'source-over';
-      } else if (b.shape === 'fire') {
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.fillStyle = rgba(hex, 0.8);
-        ctx.beginPath();
-        ctx.ellipse(b.x - Math.cos(ang) * b.r * 0.5, b.y - Math.sin(ang) * b.r * 0.5, b.r * 1.5, b.r * 0.9, ang, 0, TAU);
-        ctx.fill();
-        ctx.fillStyle = '#fff2c0';
-        ctx.beginPath();
-        ctx.arc(b.x, b.y, b.r * 0.55, 0, TAU);
-        ctx.fill();
-        ctx.globalCompositeOperation = 'source-over';
-      } else {
-        ctx.fillStyle = hex;
-        ctx.beginPath();
-        ctx.arc(b.x, b.y, b.r, 0, TAU);
-        ctx.fill();
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(b.x, b.y, b.r * 0.45, 0, TAU);
-        ctx.fill();
-      }
-    }
-    ctx.globalCompositeOperation = 'source-over';
-    for (const b of this.bullets) {
-      if (!b.hard) continue;
-      const R = b.shape === 'blade' ? b.r * 1.6 : b.r + 3.5;
-      ctx.strokeStyle = 'rgba(30,0,8,0.9)';
-      ctx.lineWidth = 4.5;
-      ctx.beginPath();
-      ctx.arc(b.x, b.y, R, 0, TAU);
-      ctx.stroke();
-      ctx.strokeStyle = '#ff3550';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  private drawPools(ctx: CanvasRenderingContext2D) {
-    for (const pl of this.pools) {
-      const age = pl.max - pl.life;
-      const a = clamp(Math.min(age * 4, pl.life * 1.5), 0, 1);
-      const r = pl.r * (0.6 + 0.4 * Math.min(1, age * 5));
-      ctx.save();
-      ctx.globalAlpha = a;
-      ctx.translate(pl.x, pl.y);
-      ctx.scale(1, 0.62);
-      // crust
-      ctx.fillStyle = 'rgba(30,8,4,0.75)';
-      ctx.beginPath();
-      ctx.arc(0, 0, r * 1.08, 0, TAU);
-      ctx.fill();
-      const g = ctx.createRadialGradient(0, 0, r * 0.1, 0, 0, r);
-      g.addColorStop(0, shade(pl.color, 0.55));
-      g.addColorStop(0.55, pl.color);
-      g.addColorStop(1, shade(pl.color, -0.5));
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      for (let i = 0; i <= 14; i++) {
-        const t = (i / 14) * TAU;
-        const rr = r * (0.92 + Math.sin(t * 3 + pl.x) * 0.06 + Math.sin(this.time * 3 + t * 5) * 0.025);
-        if (i === 0) ctx.moveTo(Math.cos(t) * rr, Math.sin(t) * rr);
-        else ctx.lineTo(Math.cos(t) * rr, Math.sin(t) * rr);
-      }
-      ctx.closePath();
-      ctx.fill();
-      // cooling dark plates
-      ctx.fillStyle = 'rgba(40,10,4,0.45)';
-      for (let i = 0; i < 4; i++) {
-        const t = i * 1.7 + pl.y;
-        ctx.beginPath();
-        ctx.ellipse(Math.cos(t) * r * 0.5, Math.sin(t) * r * 0.5, r * 0.18, r * 0.11, t, 0, TAU);
-        ctx.fill();
-      }
-      ctx.restore();
-      ctx.globalAlpha = a;
-      glow(ctx, pl.x, pl.y, pl.r * 1.6, pl.color, 0.35);
-      ctx.globalAlpha = 1;
-    }
-  }
-
-  private drawLobShadows(ctx: CanvasRenderingContext2D) {
-    for (const l of this.lobs) {
-      const u = clamp(l.t / l.dur, 0, 1);
-      const gx = l.h === 0 ? l.x1 : lerp(l.x0, l.x1, u);
-      const gy = l.h === 0 ? l.y1 : lerp(l.y0, l.y1, u);
-      softShadow(ctx, gx, gy, l.size * (0.8 + u * 1.2), l.size * (0.4 + u * 0.5), 0.25 + u * 0.35);
-    }
-  }
-
-  private drawLobs(ctx: CanvasRenderingContext2D) {
-    for (const l of this.lobs) {
-      const u = clamp(l.t / l.dur, 0, 1);
-      const x = lerp(l.x0, l.x1, u);
-      const y = lerp(l.y0, l.y1, u) - l.h * 4 * u * (1 - u);
-      const ang = Math.atan2(l.y1 - l.y0 - l.h * 4 * (1 - 2 * u), l.x1 - l.x0);
-      glow(ctx, x, y, l.size * 3.2, l.color, 0.6);
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(ang);
-      ctx.fillStyle = l.color;
-      ctx.beginPath();
-      ctx.ellipse(-l.size * 0.6, 0, l.size * 1.8, l.size * 0.85, 0, 0, TAU);
-      ctx.fill();
-      ctx.restore();
-      ctx.fillStyle = '#3a1408';
-      ctx.strokeStyle = INK;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(x, y, l.size * 0.8, 0, TAU);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = shade(l.color, 0.5);
-      ctx.beginPath();
-      ctx.arc(x + l.size * 0.15, y - l.size * 0.1, l.size * 0.45, 0, TAU);
-      ctx.fill();
-    }
-  }
-
-  private drawMotes(ctx: CanvasRenderingContext2D) {
-    const kind = BIOMES[this.run.biome].mote;
-    const col = ({ ember: '#ff9a3a', light: '#fff0b0', bubble: '#8affe0', snow: '#ffffff', dust: '#c8b8a0', spore: '#b8ff7a', firefly: '#e8ff8a', void: '#c890ff' } as const)[kind];
-    ctx.save();
-    ctx.globalCompositeOperation = kind === 'dust' || kind === 'snow' ? 'source-over' : 'lighter';
-    ctx.fillStyle = col;
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 1;
-    for (const m of this.motes) {
-      const t = m.life / m.max;
-      ctx.globalAlpha = Math.min(1, t * 3, (1 - t) * 3) * (kind === 'dust' ? 0.35 : kind === 'snow' ? 0.8 : 0.7);
-      ctx.beginPath();
-      if (kind === 'bubble') {
-        ctx.arc(m.x, m.y, m.s * 1.4, 0, TAU);
-        ctx.stroke();
-        continue;
-      }
-      ctx.arc(m.x, m.y, m.s * (kind === 'ember' ? t + 0.3 : 1), 0, TAU);
-      ctx.fill();
-    }
-    ctx.restore();
-  }
-
-  private drawPickup(ctx: CanvasRenderingContext2D, k: Pickup) {
-    const bob = Math.sin(this.time * 4 + k.x) * 3;
-    if (k.kind === 'reward') {
-      const r = k.reward!;
-      const col = rewardColor(r);
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      for (let i = 0; i < 6; i++) {
-        const a = this.time * 0.8 + (i / 6) * TAU;
-        ctx.fillStyle = col + '22';
-        ctx.beginPath();
-        ctx.moveTo(k.x, k.y - 30 + bob);
-        ctx.lineTo(k.x + Math.cos(a) * 70, k.y - 30 + bob + Math.sin(a) * 70);
-        ctx.lineTo(k.x + Math.cos(a + 0.25) * 70, k.y - 30 + bob + Math.sin(a + 0.25) * 70);
-        ctx.fill();
-      }
-      const g = ctx.createRadialGradient(k.x, k.y - 30 + bob, 0, k.x, k.y - 30 + bob, 50);
-      g.addColorStop(0, col + '88');
-      g.addColorStop(1, col + '00');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(k.x, k.y - 30 + bob, 50, 0, TAU);
-      ctx.fill();
-      ctx.restore();
-      ctx.fillStyle = 'rgba(0,0,0,0.4)';
-      ctx.beginPath();
-      ctx.ellipse(k.x, k.y + 6, 18, 6, 0, 0, TAU);
-      ctx.fill();
-      drawRewardIcon(ctx, r, k.x, k.y - 30 + bob, 22);
-      return;
-    }
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    ctx.beginPath();
-    ctx.ellipse(k.x, k.y + 4, 7, 3, 0, 0, TAU);
-    ctx.fill();
-    if (k.kind === 'gold') {
-      sprites.drawCoin(ctx, k.x, k.y + bob * 0.5, this.time);
-    } else if (k.kind === 'heal') {
-      sprites.drawFlask(ctx, k.x, k.y + bob);
-    } else if (k.kind === 'crystal') {
-      magicOrb(ctx, k.x, k.y - 14 + bob, 9, this.castColor(), this.time);
-    } else if (k.kind === 'xp') {
-      magicOrb(ctx, k.x, k.y - 8 + bob, k.value >= SURVIVOR.xpBoss ? 10 : k.value > 2 ? 6 : 4, '#6affc8', this.time);
-    }
-  }
-
-  private drawInteractable(ctx: CanvasRenderingContext2D, it: Interactable) {
-    const x = it.x;
-    const y = it.y;
-    ctx.fillStyle = 'rgba(0,0,0,0.4)';
-    ctx.beginPath();
-    ctx.ellipse(x, y + 10, it.r * 1.1, it.r * 0.45, 0, 0, TAU);
-    ctx.fill();
-    if (it.kind === 'fountain') {
-      ctx.fillStyle = '#6a6478';
-      ctx.beginPath();
-      ctx.ellipse(x, y - 4, it.r, it.r * 0.55, 0, 0, TAU);
-      ctx.fill();
-      ctx.fillStyle = '#4a4458';
-      ctx.fillRect(x - it.r, y - 4, it.r * 2, 14);
-      ctx.beginPath();
-      ctx.ellipse(x, y + 10, it.r, it.r * 0.55, 0, 0, Math.PI);
-      ctx.fill();
-      ctx.fillStyle = it.used ? '#2a3038' : '#3aa8d8';
-      ctx.beginPath();
-      ctx.ellipse(x, y - 6, it.r * 0.82, it.r * 0.4, 0, 0, TAU);
-      ctx.fill();
-      if (!it.used) {
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.strokeStyle = 'rgba(180,240,255,0.5)';
-        ctx.lineWidth = 1.5;
-        for (let i = 0; i < 2; i++) {
-          const rr = ((this.time * 0.6 + i * 0.5) % 1) * it.r * 0.8;
-          ctx.beginPath();
-          ctx.ellipse(x, y - 6, rr, rr * 0.45, 0, 0, TAU);
-          ctx.stroke();
-        }
-        const g = ctx.createRadialGradient(x, y - 10, 0, x, y - 10, 110);
-        g.addColorStop(0, 'rgba(90,200,255,0.25)');
-        g.addColorStop(1, 'rgba(90,200,255,0)');
-        ctx.fillStyle = g;
-        ctx.fillRect(x - 110, y - 120, 220, 220);
-        ctx.restore();
-      }
-      ctx.fillStyle = '#7a7488';
-      ctx.fillRect(x - 6, y - 46, 12, 40);
-      ctx.beginPath();
-      ctx.ellipse(x, y - 46, 14, 6, 0, 0, TAU);
-      ctx.fill();
-    } else if (it.kind === 'shrine') {
-      // Autel du Pacte: a dark altar with a violet flame
-      ctx.fillStyle = '#3a2a44';
-      ctx.fillRect(x - 30, y - 34, 60, 44);
-      ctx.fillStyle = '#4e3a5c';
-      ctx.fillRect(x - 36, y - 40, 72, 10);
-      ctx.fillStyle = '#241a2c';
-      ctx.fillRect(x - 30, y + 4, 60, 6);
-      ctx.fillStyle = '#c07bff';
-      ctx.font = 'bold 22px "Segoe UI Symbol", Georgia, serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('⛧', x, y - 8);
-      if (!it.used) {
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        const fl = 1 + Math.sin(this.time * 7) * 0.12;
-        const g = ctx.createRadialGradient(x, y - 58, 0, x, y - 58, 70 * fl);
-        g.addColorStop(0, 'rgba(190,120,255,0.55)');
-        g.addColorStop(1, 'rgba(190,120,255,0)');
-        ctx.fillStyle = g;
-        ctx.fillRect(x - 80, y - 130, 160, 150);
-        ctx.fillStyle = '#e0b0ff';
-        ctx.beginPath();
-        ctx.ellipse(x, y - 52, 7 * fl, 13 * fl, 0, 0, TAU);
-        ctx.fill();
-        ctx.restore();
-      }
-    } else {
-      // merchant: table + hooded figure
-      ctx.fillStyle = '#4a3020';
-      ctx.fillRect(x - 46, y - 6, 92, 16);
-      ctx.fillStyle = '#2a1a12';
-      ctx.fillRect(x - 46, y + 10, 92, 6);
-      const items = ['#ff5a6a', '#ffd27a', '#9cff5a'];
-      items.forEach((c, i) => {
-        ctx.fillStyle = c;
-        ctx.beginPath();
-        ctx.arc(x - 28 + i * 28, y - 10, 6, 0, TAU);
-        ctx.fill();
-      });
-      ctx.fillStyle = '#2a2030';
-      ctx.beginPath();
-      ctx.moveTo(x, y - 78);
-      ctx.quadraticCurveTo(x + 26, y - 60, x + 24, y - 12);
-      ctx.lineTo(x - 24, y - 12);
-      ctx.quadraticCurveTo(x - 26, y - 60, x, y - 78);
-      ctx.fill();
-      ctx.fillStyle = '#0a0608';
-      ctx.beginPath();
-      ctx.ellipse(x, y - 56, 11, 10, 0, 0, TAU);
-      ctx.fill();
-      ctx.fillStyle = '#ffd27a';
-      ctx.fillRect(x - 6, y - 58, 3, 3);
-      ctx.fillRect(x + 3, y - 58, 3, 3);
-      // lantern
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      const g = ctx.createRadialGradient(x + 34, y - 40, 0, x + 34, y - 40, 90);
-      g.addColorStop(0, 'rgba(255,200,100,0.35)');
-      g.addColorStop(1, 'rgba(255,200,100,0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(x - 60, y - 130, 190, 190);
-      ctx.fillStyle = '#ffd27a';
-      ctx.fillRect(x + 30, y - 46, 8, 10);
-      ctx.restore();
-    }
-  }
-
-  private drawCrosshair(ctx: CanvasRenderingContext2D) {
-    const x = this.input.mouseX;
-    const y = this.input.mouseY;
-    ctx.strokeStyle = 'rgba(255,220,180,0.9)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(x, y, 9, 0, TAU);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(x - 15, y); ctx.lineTo(x - 5, y);
-    ctx.moveTo(x + 5, y); ctx.lineTo(x + 15, y);
-    ctx.moveTo(x, y - 15); ctx.lineTo(x, y - 5);
-    ctx.moveTo(x, y + 5); ctx.lineTo(x, y + 15);
-    ctx.stroke();
-  }
-
 }

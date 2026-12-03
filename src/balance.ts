@@ -474,6 +474,9 @@ export const RUN = {
   ashRewardPerRoom: 1,
   /** a god with nothing left to offer gives gold instead */
   noBoonGold: 60,
+  /** a Fruit d'Éther with no boon left to upgrade, a Forge with no upgrade left: gold instead */
+  noFruitGold: 50,
+  noForgeGold: 80,
   trapDmg: 8,
   trapDmgPerBiome: 2.5,
   trapDmgToEnemies: 45,

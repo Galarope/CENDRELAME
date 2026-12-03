@@ -603,3 +603,7 @@ table.ctrl td:first-child { color: #f0d9a8; }
 a.btn { display: block; text-align: center; text-decoration: none; box-sizing: border-box; }
 .btn.kofi { margin-top: auto; font-size: 16px; border-color: #3a7aa8; background: linear-gradient(180deg, rgba(26, 46, 66, 0.9), rgba(12, 22, 34, 0.9)); color: #d8ecff; }
 .btn.kofi:hover, .btn.kofi.focus { border-color: #72c0ff; box-shadow: 0 0 18px rgba(80, 170, 255, 0.45); color: #fff; }
+
+/* ---------- error screen (main.ts) ---------- */
+.overlay.crash { z-index: 50; }
+.crash-detail { max-width: min(760px, 92vw); white-space: pre-wrap; word-break: break-word; font-size: 13px; color: #d8a8a0; background: rgba(0, 0, 0, 0.45); border: 1px solid #5a2a26; border-radius: 6px; padding: 10px 14px; }

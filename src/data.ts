@@ -416,6 +416,52 @@ export interface MetaSave {
 
 const KEY = 'cendrelame.save.v1';
 
+/**
+ * Format of the save. Raise it when a stored field changes meaning (an id renamed, a value
+ * rescaled…) and add the step that converts the old saves to MIGRATIONS. A field that is only
+ * added needs nothing: parseMeta fills in what is missing.
+ */
+export const SAVE_VERSION = 1;
+type RawSave = Record<string, unknown>;
+/** MIGRATIONS[i] turns a save of version i into version i + 1. */
+const MIGRATIONS: ((s: RawSave) => RawSave)[] = [
+  // 0 → 1: saves written before the version number existed; same fields
+  (s) => s,
+];
+
+/** Brings an old save up to SAVE_VERSION. A save from a newer version of the game is read as is. */
+export function migrateSave(s: RawSave): RawSave {
+  let v = typeof s.v === 'number' && Number.isInteger(s.v) && s.v >= 0 ? s.v : 0;
+  while (v < SAVE_VERSION) s = { ...MIGRATIONS[v++](s), v };
+  return s;
+}
+
+export function newMeta(): MetaSave {
+  return { ash: 0, up: {}, runs: 0, wins: 0, best: 0, totalKills: 0, ach: [], codex: [], styles: [], lastStyle: {}, curses: {}, bestHeat: 0, daily: {}, history: [], talk: { counts: {}, seen: [] }, survivorBest: 0, survivorLevel: 0 };
+}
+
+/** A save as stored (JSON text), migrated and checked field by field; a fresh one if unreadable. */
+export function parseMeta(raw: string | null): MetaSave {
+  if (!raw) return newMeta();
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return newMeta();
+    const s = migrateSave(parsed as RawSave) as Partial<MetaSave>;
+    const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+    const obj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, never> : {});
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+    return capLevels({
+      ash: num(s.ash), up: obj(s.up), runs: num(s.runs), wins: num(s.wins), best: num(s.best), totalKills: num(s.totalKills), ach: list(s.ach), codex: list(s.codex),
+      styles: list(s.styles), lastStyle: obj(s.lastStyle), curses: cleanCurses(s.curses), bestHeat: num(s.bestHeat), daily: obj(s.daily),
+      history: Array.isArray(s.history) ? s.history.filter((r) => r && typeof r === 'object' && typeof r.date === 'string').slice(0, HISTORY_MAX) : [],
+      talk: { counts: obj(s.talk?.counts), seen: list(s.talk?.seen) },
+      survivorBest: num(s.survivorBest), survivorLevel: num(s.survivorLevel),
+    });
+  } catch {
+    return newMeta(); // corrupt save
+  }
+}
+
 /** Levels above an upgrade's max (after its number of levels was lowered) are refunded at its last price. */
 function capLevels(m: MetaSave): MetaSave {
   for (const u of META_UPGRADES) {
@@ -430,25 +476,14 @@ function capLevels(m: MetaSave): MetaSave {
 
 export function loadMeta(): MetaSave {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) {
-      const s = JSON.parse(raw) as Partial<MetaSave>;
-      const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
-      const obj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, never> : {});
-      return capLevels({
-        ash: s.ash ?? 0, up: s.up ?? {}, runs: s.runs ?? 0, wins: s.wins ?? 0, best: s.best ?? 0, totalKills: s.totalKills ?? 0, ach: list(s.ach), codex: list(s.codex),
-        styles: list(s.styles), lastStyle: obj(s.lastStyle), curses: cleanCurses(s.curses), bestHeat: s.bestHeat ?? 0, daily: obj(s.daily),
-        history: Array.isArray(s.history) ? s.history.filter((r) => r && typeof r === 'object' && typeof r.date === 'string').slice(0, HISTORY_MAX) : [],
-        talk: { counts: obj(s.talk?.counts), seen: list(s.talk?.seen) },
-        survivorBest: s.survivorBest ?? 0, survivorLevel: s.survivorLevel ?? 0,
-      });
-    }
-  } catch { /* ignore corrupt save */ }
-  return { ash: 0, up: {}, runs: 0, wins: 0, best: 0, totalKills: 0, ach: [], codex: [], styles: [], lastStyle: {}, curses: {}, bestHeat: 0, daily: {}, history: [], talk: { counts: {}, seen: [] }, survivorBest: 0, survivorLevel: 0 };
+    return parseMeta(localStorage.getItem(KEY));
+  } catch {
+    return newMeta(); // storage unavailable
+  }
 }
 
 export function saveMeta(m: MetaSave) {
-  try { localStorage.setItem(KEY, JSON.stringify(m)); } catch { /* storage unavailable */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ v: SAVE_VERSION, ...m })); } catch { /* storage unavailable */ }
 }
 
 export const metaLvl = (m: MetaSave, id: string) => m.up[id] ?? 0;
