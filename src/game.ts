@@ -1,6 +1,6 @@
 import { audio } from './audio';
 import { checkDerived, record, unlock, type AchievementDef } from './achievements';
-import { AFFIX, BOSS, BOSS_AI, BOW, BULLETS, BURN, CAST, CHAIN, CHAMPION, COMBUSTION_RADIUS, DAILY, DASH_BLAST, ELITE, ELITE_ROOM, FIRESTORM_BURN, FIRESTORM_RADIUS, FORGE_VALUES, HIT_GRACE, ICE, META, MOBS, PACT, PLAYER, REAPER_THRESHOLD, ROOMS, RUN, SHOP, TRIAL } from './balance';
+import { AFFIX, AXE, BOSS, BOSS_AI, BOW, BULLETS, BURN, CAST, CHAIN, CHAMPION, COMBUSTION_RADIUS, DAILY, DASH_BLAST, ELITE, ELITE_ROOM, FIRESTORM_BURN, FIRESTORM_RADIUS, FORGE_VALUES, HIT_GRACE, ICE, META, MOBS, PACT, PLAYER, REAPER_THRESHOLD, ROOMS, RUN, SHOP, TRIAL } from './balance';
 import { CURSES, CURSE_PHASE2, TIMER_DPS, TIMER_LIMITS, curseRank, curseValue, heat, heatAshMult, type CurseRanks } from './curses';
 import { RunLog } from './runlog';
 import { options, saveOptions } from './options';
@@ -13,7 +13,7 @@ import {
   RARITY, deName, makeOffer, makeUpgradeOffer, windImpact, WIND_CARRY, WIND_CHAIN_DMG, WIND_CHAIN_WINDOW, WIND_KEEP, WIND_KNOCK, WIND_WINDOW, type Element, type Offer, type OwnedBoon, type Rarity, type Slot,
 } from './boons';
 import { Boss, createBoss } from './boss';
-import { BIOMES, COMBAT_ROOMS_PER_BIOME, FORGE, HISTORY_MAX, META_UPGRADES, WEAPONS, loadMeta, metaLvl, saveMeta, type EnemyKind, type MetaSave, type WeaponId } from './data';
+import { BIOMES, SUPPORT_KINDS, COMBAT_ROOMS_PER_BIOME, FORGE, HISTORY_MAX, META_UPGRADES, WEAPONS, loadMeta, metaLvl, saveMeta, type EnemyKind, type MetaSave, type WeaponId } from './data';
 import { AFFIXES, DOOM_TIME, Enemy, createEnemy, type Affix } from './enemies';
 import { Fx } from './fx';
 import { Input, keyLabel } from './input';
@@ -78,6 +78,8 @@ interface RunState {
   guardians: number;
   /** special rooms already met in this biome */
   specialSeen: string[];
+  /** Fil du Destin: boon offers that can still be redrawn */
+  rerolls: number;
 }
 
 /** What a combat room is about. */
@@ -368,7 +370,7 @@ export class Game {
     this.player = p;
     this.log = new RunLog();
     this.genRng = Math.random;
-    this.run = { biome: cfg.boss, roomInBiome: 0, depth: 0, kills: 0, time: 0, ash: 0, forgeTaken: true, shopSeen: true, weapon: cfg.weapon, style: cfg.style, curses: {}, daily: null, guardians: 0, specialSeen: [] };
+    this.run = { biome: cfg.boss, roomInBiome: 0, depth: 0, kills: 0, time: 0, ash: 0, forgeTaken: true, shopSeen: true, weapon: cfg.weapon, style: cfg.style, curses: {}, daily: null, guardians: 0, specialSeen: [], rerolls: metaLvl(meta, 'reroll') * META.rerollsPerLevel };
     this.state = 'play';
     this.deathT = 0;
     this.lastHitBy = '';
@@ -430,7 +432,7 @@ export class Game {
     if (daily) this.player.gold = 0;
     this.log = new RunLog();
     this.genRng = daily ? seededRandom(hashString('gen:' + daily)) : Math.random;
-    this.run = { biome: 0, roomInBiome: 0, depth: 0, kills: 0, time: 0, ash: 0, forgeTaken: false, shopSeen: false, weapon, style, curses: { ...curses }, daily, guardians: 0, specialSeen: [] };
+    this.run = { biome: 0, roomInBiome: 0, depth: 0, kills: 0, time: 0, ash: 0, forgeTaken: false, shopSeen: false, weapon, style, curses: { ...curses }, daily, guardians: 0, specialSeen: [], rerolls: metaLvl(this.meta, 'reroll') * META.rerollsPerLevel };
     this.state = 'play';
     this.deathT = 0;
     this.lastHitBy = '';
@@ -688,7 +690,7 @@ export class Game {
       this.showBanner('Antichambre', 'Reprenez votre souffle…', '#7ad7ff');
     } else if (kind === 'boss') {
       const c = run.curses;
-      const hpScale = (this.training && !this.training.altar ? 1 : 1 + metaLvl(this.meta, 'might') * META.mightBossHp) * (1 + curseValue(c, 'hp')) * (1 + curseValue(c, 'boss'));
+      const hpScale = (1 + curseValue(c, 'hp')) * (1 + curseValue(c, 'boss'));
       const b = createBoss(run.biome, room.w / 2, room.h * 0.36, hpScale);
       if (curseRank(c, 'boss') > 0) b.phase2At = CURSE_PHASE2;
       b.haste *= 1 + curseValue(c, 'haste');
@@ -735,7 +737,9 @@ export class Game {
   private makeWave(pool: { kind: EnemyKind; w: number; cost: number }[], budget: number, eliteP: number) {
     const list: { kind: EnemyKind; elite: boolean; champion?: boolean }[] = [];
     while (budget > 0.5 && list.length < ROOMS.waveMaxEnemies) {
-      const def = weightedPick(pool.map((p) => ({ item: p, w: p.w })));
+      const supports = list.filter((s) => SUPPORT_KINDS.includes(s.kind)).length;
+      const allowed = supports >= ROOMS.maxSupports ? pool.filter((p) => !SUPPORT_KINDS.includes(p.kind)) : pool;
+      const def = weightedPick(allowed.map((p) => ({ item: p, w: p.w })));
       const elite = chance(eliteP) && def.kind !== 'bomber';
       list.push({ kind: def.kind, elite });
       budget -= def.cost * (elite ? ROOMS.eliteCost : 1);
@@ -966,19 +970,30 @@ export class Game {
     audio.play('boon');
     this.boonQuote = this.line(`${god}:offer`);
     this.openModal();
-    this.showBoonChoice(offers, after);
+    this.showBoonChoice(offers, () => makeOffer(god, this.player.boons, metaLvl(this.meta, 'favor'), minRarity), after);
   }
 
-  private showBoonChoice(offers: Offer[], after?: () => void, title?: string) {
-    this.ui.boonChoice(offers, this.player.boons, (o) => this.pickOffer(o, offers, after, title), title, title ? null : this.boonQuote);
+  /** remake draws a new offer of the same kind (Fil du Destin) */
+  private showBoonChoice(offers: Offer[], remake: () => Offer[], after?: () => void, title?: string) {
+    const reroll = this.run.rerolls > 0 ? {
+      left: this.run.rerolls,
+      go: () => {
+        const next = this.gen(remake);
+        if (next.length === 0) return;
+        this.run.rerolls--;
+        audio.play('boon');
+        this.showBoonChoice(next, remake, after, title);
+      },
+    } : undefined;
+    this.ui.boonChoice(offers, this.player.boons, (o) => this.pickOffer(o, offers, remake, after, title), title, title ? null : this.boonQuote, reroll);
   }
 
   /** A third boon in a full slot asks which one to replace. */
-  private pickOffer(o: Offer, offers: Offer[], after?: () => void, title?: string) {
+  private pickOffer(o: Offer, offers: Offer[], remake: () => Offer[], after?: () => void, title?: string) {
     const existing: OwnedBoon[] = this.player.inSlot(o.def.slot);
     if (o.def.slot !== 'passive' && !o.upgrade && existing.length >= SLOT_CAP) {
       audio.play('deny', 0.6);
-      this.ui.replacePrompt(o, existing, (i) => this.takeBoon(o, after, existing[i].def.id), () => this.showBoonChoice(offers, after, title));
+      this.ui.replacePrompt(o, existing, (i) => this.takeBoon(o, after, existing[i].def.id), () => this.showBoonChoice(offers, remake, after, title));
       return;
     }
     this.takeBoon(o, after);
@@ -1000,7 +1015,7 @@ export class Game {
     const offers = this.gen(() => makeUpgradeOffer(this.player.boons));
     if (offers.length === 0) { this.addGold(50); return; }
     this.openModal();
-    this.showBoonChoice(offers, after, 'Fruit d’Éther');
+    this.showBoonChoice(offers, () => makeUpgradeOffer(this.player.boons), after, 'Fruit d’Éther');
   }
 
   private offerForge() {
@@ -1048,7 +1063,7 @@ export class Game {
         opt: { name: 'Fruit d’Éther', desc: 'Renforcez un de vos bienfaits d’un niveau.', color: '#9cff5a', tag: 'Amélioration', price: price(SHOP.fruit) },
         buy: () => {
           const offers = this.gen(() => makeUpgradeOffer(p.boons));
-          if (offers.length) { this.openModal(); this.showBoonChoice(offers, () => this.reopenShop(), 'Fruit d’Éther'); }
+          if (offers.length) { this.openModal(); this.showBoonChoice(offers, () => makeUpgradeOffer(p.boons), () => this.reopenShop(), 'Fruit d’Éther'); }
         }, sold: false,
       });
     }
@@ -1252,6 +1267,13 @@ export class Game {
 
   addTelegraph(t: Telegraph) { this.telegraphs.push(t); }
 
+  /** Warning of a burst of projectiles: the lane of each one, from (x, y), for `delay` seconds. */
+  rays(x: number, y: number, angs: number[], o: { inner: number; len: number; w: number; delay: number; color: string }): Telegraph {
+    const t: Telegraph = { kind: 'rays', x, y, r: o.len, ang: 0, w: o.w, angs, inner: o.inner, t: 0, max: Math.max(0.05, o.delay), color: o.color };
+    this.telegraphs.push(t);
+    return t;
+  }
+
   castColor() {
     const se = this.player.slotElements('cast')[0];
     return se ? GODS[se.el].color : '#ff4a8a';
@@ -1269,13 +1291,87 @@ export class Game {
     const c = Math.cos(ang);
     const s = Math.sin(ang);
     const pr = this.player.forge.has('bow_pierce') ? Infinity : pierce;
-    this.projs.push({ kind: 'arrow', x: x + c * 16, y: y - 8 + s * 16, vx: c * speed, vy: s * speed, r: BOW.arrowRadius, dmg, slot, pierce: pr, life: 1.1, knock: 90, hit: new Set(), returning: false, travelled: 0, maxDist: 0, dead: false, color: perfect ? '#ffffff' : '#d6b4ff', perfect });
+    this.projs.push({ kind: 'arrow', x: x + c * 16, y: y - 8 + s * 16, vx: c * speed, vy: s * speed, r: BOW.arrowRadius, dmg, slot, pierce: pr, life: BOW.arrowLife, knock: BOW.arrowKnock, hit: new Set(), returning: false, travelled: 0, maxDist: 0, dead: false, color: perfect ? '#ffffff' : '#d6b4ff', perfect });
+  }
+
+  /** Hache du Ressac: flies out to AXE.range, then homes back to the player (see updateAxe). */
+  throwAxe(x: number, y: number, ang: number, dmg: number, speedMult: number, bounces: number) {
+    const c = Math.cos(ang);
+    const s = Math.sin(ang);
+    const spd = AXE.speed * speedMult;
+    this.projs.push({ kind: 'axe', x: x + c * 20, y: y - 10 + s * 20, vx: c * spd, vy: s * spd, r: AXE.r, dmg, slot: 'attack', pierce: Infinity, life: Infinity, knock: AXE.knock, hit: new Set(), returning: false, travelled: 0, maxDist: AXE.range, dead: false, color: '#9fffe8', spd, bounce: bounces });
+  }
+
+  /** Axes still in flight (the player holds the others). */
+  axesOut() {
+    return this.projs.filter((q) => q.kind === 'axe' && !q.dead).length;
+  }
+
+  /** Attaque puissante with an axe in flight: every axe comes straight back, faster and harder. */
+  recallAxes() {
+    for (const q of this.projs) {
+      if (q.kind !== 'axe' || q.dead) continue;
+      if (!q.recalled) q.dmg *= AXE.recallMult;
+      q.recalled = true;
+      q.returning = true;
+      q.hit = new Set();
+      this.fx.ring(q.x, q.y, 6, 50, '#9fffe8', 0.25, 4);
+    }
+    audio.play('swingHeavy', 0.7);
+  }
+
+  private updateAxe(pr: PlayerProj, dt: number) {
+    const p = this.player;
+    const room = this.room!;
+    const turn = () => { pr.returning = true; pr.hit = new Set(); };
+    if (pr.returning) {
+      const sp = pr.recalled ? AXE.recallSpeed : pr.spd ?? AXE.speed;
+      const a = angleTo(pr.x, pr.y, p.x, p.y - 10);
+      pr.vx = Math.cos(a) * sp;
+      pr.vy = Math.sin(a) * sp;
+      if (dist(pr.x, pr.y, p.x, p.y - 10) < AXE.catchR + sp * dt) { pr.dead = true; audio.play('pop', 0.5); return; }
+    } else if (pr.travelled >= pr.maxDist) turn();
+    const px = pr.x;
+    const py = pr.y;
+    pr.x += pr.vx * dt;
+    pr.y += pr.vy * dt;
+    pr.travelled += Math.hypot(pr.vx, pr.vy) * dt;
+    if (Math.random() < 0.6) this.fx.particle({ x: pr.x, y: pr.y, color: '#9fffe8', size: 2, life: 0.25 });
+    // a wall sends it back; on its way back it flies over everything
+    if (!pr.returning) {
+      for (const s of [...room.walls, ...room.obstacles]) {
+        if (this.circleInRect(pr.x, pr.y, pr.r * 0.4, s)) { pr.x = px; pr.y = py; turn(); this.fx.burst(px, py, 6, '#9fffe8', 160, 2, 0.25); break; }
+      }
+    }
+    for (const e of this.enemies) {
+      if (!this.targetable(e) || pr.hit.has(e)) continue;
+      if (dist(pr.x, pr.y, e.x, e.y - e.r * 0.4) > e.r + pr.r) continue;
+      pr.hit.add(e);
+      const l = Math.hypot(pr.vx, pr.vy) || 1;
+      this.damageEnemy(e, pr.dmg, { slot: 'attack', knock: pr.knock, kx: pr.vx / l, ky: pr.vy / l, fromX: pr.x - pr.vx * 0.05, fromY: pr.y - pr.vy * 0.05 });
+      // Hache Ricochet: on to the nearest enemy not hit yet on this way
+      if (!pr.returning && (pr.bounce ?? 0) > 0) {
+        const next = this.nearestEnemy(e.x, e.y, AXE.bounceRange, pr.hit);
+        if (next) {
+          pr.bounce!--;
+          const a = angleTo(pr.x, pr.y, next.x, next.y - next.r * 0.4);
+          const sp = Math.hypot(pr.vx, pr.vy);
+          pr.vx = Math.cos(a) * sp;
+          pr.vy = Math.sin(a) * sp;
+          pr.travelled = 0;
+          pr.maxDist = dist(pr.x, pr.y, next.x, next.y) + e.r + 40;
+          this.fx.burst(pr.x, pr.y, 6, '#9fffe8', 200, 2, 0.2);
+        }
+      }
+    }
+    for (const u of room.urns) if (u.alive && dist(pr.x, pr.y, u.x, u.y) < u.r + pr.r) this.breakUrn(u);
   }
 
   shootWave(x: number, y: number, ang: number) {
     const c = Math.cos(ang);
     const s = Math.sin(ang);
-    this.projs.push({ kind: 'wave', x: x + c * 40, y: y + s * 40, vx: c * 900, vy: s * 900, r: 34, dmg: FORGE_VALUES.waveDmg, slot: 'attack', pierce: Infinity, life: 0.45, knock: 160, hit: new Set(), returning: false, travelled: 0, maxDist: 0, dead: false, color: '#ffb070' });
+    const F = FORGE_VALUES;
+    this.projs.push({ kind: 'wave', x: x + c * 40, y: y + s * 40, vx: c * F.waveSpeed, vy: s * F.waveSpeed, r: F.waveR, dmg: F.waveDmg, slot: 'attack', pierce: Infinity, life: F.waveLife, knock: F.waveKnock, hit: new Set(), returning: false, travelled: 0, maxDist: 0, dead: false, color: '#ffb070' });
   }
 
   dashBlast(x: number, y: number, el: Element, value: number) {
@@ -1651,9 +1747,11 @@ export class Game {
     if (e instanceof Boss) this.bossDefeated(e);
   }
 
-  damagePlayer(dmg: number, sx: number, sy: number, by?: string) {
+  /** `unparryable`: pools, traps (Contre-Lame cannot parry the ground). */
+  damagePlayer(dmg: number, sx: number, sy: number, by?: string, unparryable = false) {
     const p = this.player;
     if (this.state !== 'play' || !p.alive || p.invuln > 0 || p.dashing > 0) return;
+    if (!unparryable && p.tryParry(this, sx, sy)) return;
     if (by) this.lastHitBy = by;
     const d = Math.max(1, Math.round(dmg * this.dmgMult * p.stats.dmgTaken));
     this.log.take(by ?? 'Inconnu', Math.min(d, Math.max(0, p.hp)));
@@ -2126,6 +2224,7 @@ export class Game {
     const room = this.room!;
     for (const pr of this.projs) {
       if (pr.dead) continue;
+      if (pr.kind === 'axe') { this.updateAxe(pr, dt); continue; }
       const px = pr.x;
       const py = pr.y;
       pr.x += pr.vx * dt;
@@ -2295,7 +2394,7 @@ export class Game {
       pl.life -= dt;
       const age = pl.max - pl.life;
       if (age > 0.25 && pl.life > 0.2 && p.alive && dist(pl.x, pl.y, p.x, p.y) < pl.r * 0.85 + p.r * 0.3) {
-        this.damagePlayer(pl.dmg, pl.x, pl.y, pl.name ?? 'une flaque de lave');
+        this.damagePlayer(pl.dmg, pl.x, pl.y, pl.name ?? 'une flaque de lave', true);
       }
       if (Math.random() < dt * pl.r * 0.06) {
         const a = rand(0, TAU);
@@ -2355,7 +2454,7 @@ export class Game {
           break;
         case 'up':
           t.t -= dt;
-          if (p.alive && on(p.x, p.y) && !t.hit.has(p)) { t.hit.add(p); this.damagePlayer(RUN.trapDmg + Math.round(this.run.biome * RUN.trapDmgPerBiome), t.x + 32, t.y + 32, 'un piège à pointes'); }
+          if (p.alive && on(p.x, p.y) && !t.hit.has(p)) { t.hit.add(p); this.damagePlayer(RUN.trapDmg + Math.round(this.run.biome * RUN.trapDmgPerBiome), t.x + 32, t.y + 32, 'un piège à pointes', true); }
           for (const e of this.enemies) if (this.targetable(e) && !e.isBoss && on(e.x, e.y) && !t.hit.has(e)) { t.hit.add(e); this.damageEnemy(e, RUN.trapDmgToEnemies, { slot: null, raw: true, color: '#ff8080', src: 'Pièges' }); }
           if (t.t <= 0) { t.state = 'cool'; t.t = RUN.trapCool; }
           break;
@@ -2664,6 +2763,26 @@ export class Game {
         ctx.beginPath();
         ctx.arc(t.x, t.y, t.r, 0, TAU);
         ctx.stroke();
+      } else if (t.kind === 'rays') {
+        // every lane, faint, then filling outward; the gaps between them read as safe wedges
+        const r0 = t.inner ?? 0;
+        ctx.lineCap = 'round';
+        ctx.lineWidth = t.w * 2;
+        ctx.strokeStyle = `rgba(${c},${0.14 + p * 0.1})`;
+        ctx.beginPath();
+        for (const a of t.angs ?? []) { ctx.moveTo(t.x + Math.cos(a) * r0, t.y + Math.sin(a) * r0); ctx.lineTo(t.x + Math.cos(a) * t.r, t.y + Math.sin(a) * t.r); }
+        ctx.stroke();
+        const r1 = r0 + (t.r - r0) * p;
+        ctx.strokeStyle = `rgba(${c},${0.35 + p * 0.4})`;
+        ctx.beginPath();
+        for (const a of t.angs ?? []) { ctx.moveTo(t.x + Math.cos(a) * r0, t.y + Math.sin(a) * r0); ctx.lineTo(t.x + Math.cos(a) * r1, t.y + Math.sin(a) * r1); }
+        ctx.stroke();
+        ctx.lineCap = 'butt';
+        ctx.strokeStyle = `rgba(${c},${0.5 + p * 0.45})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, r0, 0, TAU);
+        ctx.stroke();
       } else if (t.kind === 'cone') {
         ctx.save();
         ctx.translate(t.x, t.y);
@@ -2729,6 +2848,8 @@ export class Game {
         ctx.fill();
       } else if (pr.kind === 'cast') {
         magicOrb(ctx, 0, 0, 11, pr.color, this.time, pr.vx * 0.02, pr.vy * 0.02);
+      } else if (pr.kind === 'axe') {
+        sprites.drawAxe(ctx, 0, 0, this.time * 22);
       } else {
         ctx.rotate(a);
         ctx.globalCompositeOperation = 'lighter';

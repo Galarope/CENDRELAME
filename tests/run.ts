@@ -131,7 +131,8 @@ test('each weapon has exactly one free base style', () => {
 console.log('Données');
 test('every enemy that spawns has its attacks in balance.ts', () => {
   for (const B of BIOMES) for (const k of [...B.pool.map((p) => p.kind), ...B.summons]) {
-    if (k === 'bomber') continue;
+    // the bomber's blast lives in MOBS; the Sonneur de Cor does not attack
+    if (k === 'bomber' || k === 'horn') continue;
     assert.ok((k === 'pup' ? 'wolf' : k) in MOB_ATK, `MOB_ATK.${k}`);
   }
   assert.equal(ROOMS.doorCount.length, 3);

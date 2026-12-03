@@ -581,3 +581,6 @@ table.ctrl td:first-child { color: #f0d9a8; }
 .hrun.trends .hres { color: #ffb066; }
 .hrun.trends .ltimes td:not(:first-child) { text-align: right; }
 .hrun.trends .ltimes tr:first-child td { color: #8a7a6a; font-size: 12px; }
+
+/* Fil du Destin: redraw a boon offer */
+.btn.reroll { margin-top: 18px; }

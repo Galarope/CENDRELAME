@@ -41,7 +41,7 @@ class SpriteStyle {
     if (cached !== undefined) return cached;
     let url = '';
     if (this.img) {
-      const f = ATLAS[weapon === 'sword' ? 'weapon_lavish_sword' : weapon === 'spear' ? 'weapon_spear' : 'weapon_bow'];
+      const f = ATLAS[({ sword: 'weapon_lavish_sword', spear: 'weapon_spear', bow: 'weapon_bow', axe: 'weapon_waraxe' } as Record<string, string>)[weapon] ?? 'weapon_bow'];
       const c = document.createElement('canvas');
       if (weapon === 'bow') {
         // bow with an arrow nocked across it
@@ -246,11 +246,28 @@ class SpriteStyle {
     ctx.restore();
   }
 
+  /** Hache du Ressac in flight, spinning (rot in rad). */
+  drawAxe(ctx: CanvasRenderingContext2D, x: number, y: number, rot: number) {
+    const f = ATLAS.weapon_waraxe;
+    const s = 2.6;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(this.img!, f[0], f[1], f[2], f[3], (-f[2] * s) / 2, (-f[3] * s) / 2, f[2] * s, f[3] * s);
+    ctx.restore();
+  }
+
   private drawWeapon(ctx: CanvasRenderingContext2D, p: Player, g: Game) {
     const a = p.atk;
     let ang = p.facing;
     let ext = 0;
-    if (p.weapon === 'sword') {
+    if (p.weapon === 'axe') {
+      // every axe in flight: empty hands
+      if (g.axesOut() >= p.axeMax) return;
+      if (a && a.kind === 'throw') ang = a.ang + lerp(-2.2, 0.4, clamp(a.t / Math.max(0.01, a.hitAt), 0, 1));
+      if (a && a.kind === 'slam') ang = a.ang + lerp(-2.6, 0.2, clamp(a.t / a.hitAt, 0, 1));
+    } else if (p.weapon === 'sword') {
       if (a && a.kind === 'swing') {
         const t = clamp(a.t / Math.max(0.01, a.hitAt * 1.6), 0, 1);
         ang = a.ang + (a.combo === 1 ? -1 : 1) * lerp(-1.4, 1.4, t);
@@ -285,9 +302,9 @@ class SpriteStyle {
     } else {
       // blade sprites point up: rotate so that "up" follows the aim
       ctx.rotate(ang + Math.PI / 2);
-      const name = p.weapon === 'sword' ? 'weapon_lavish_sword' : 'weapon_spear';
+      const name = p.weapon === 'sword' ? 'weapon_lavish_sword' : p.weapon === 'axe' ? 'weapon_waraxe' : 'weapon_spear';
       const f = ATLAS[name];
-      const s = p.weapon === 'sword' ? 2.6 : 3;
+      const s = p.weapon === 'spear' ? 3 : 2.6;
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(this.img!, f[0], f[1], f[2], f[3], (-f[2] * s) / 2, -f[3] * s + 10, f[2] * s, f[3] * s);
     }
@@ -500,6 +517,9 @@ interface SpriteDef { idle: string; run?: string; scale: number; single?: boolea
 
 // Enemy kind → sprite. Each biome uses its own creatures.
 const ENEMY: Record<string, SpriteDef> = {
+  // supports
+  shaman: { idle: 'orc_shaman_idle_anim', run: 'orc_shaman_run_anim', scale: 3 },
+  horn: { idle: 'dwarf_m_idle_anim', run: 'dwarf_m_run_anim', scale: 2.8 },
   // Catacombes
   shade: { idle: 'ice_zombie_anim', scale: 3.2, single: true },
   archer: { idle: 'skelet_idle_anim', run: 'skelet_run_anim', scale: 3.4 },

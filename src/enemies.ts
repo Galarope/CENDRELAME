@@ -1,7 +1,7 @@
 import { ellipsePath, mix, shade, softShadow } from './art';
 import { sprites } from './sprites';
 import { audio } from './audio';
-import { AFFIX, BURN, CHAMPION, ELITE, ICE, MOB_AI, MOB_ATK, MOB_STATS, MOBS, mobDmg } from './balance';
+import { AFFIX, BULLETS, BURN, CHAMPION, ELITE, ICE, MOB_AI, MOB_ATK, MOB_STATS, MOBS, mobDmg } from './balance';
 import { DOOM_TIME, type Element } from './boons';
 import { options } from './options';
 export { DOOM_TIME };
@@ -18,6 +18,7 @@ export const affixDef = (a: Affix) => AFFIXES.find((x) => x.id === a)!;
 import type { EnemyKind } from './data';
 import { TAU, angleDiff, angleTo, clamp, dist, rand } from './math';
 import type { Game } from './game';
+import type { Telegraph } from './types';
 
 
 
@@ -73,6 +74,8 @@ export abstract class Enemy {
   haste = 1;
   /** time since the last hit taken (Régénérant) */
   sinceHit = 0;
+  /** Sonneur de Cor: acts MOB_AI.horn.rallyHaste times faster while > 0 */
+  rallyT = 0;
   private affixT = 0;
   isBoss = false;
   ash = 1;
@@ -158,6 +161,10 @@ export abstract class Enemy {
       if (Math.random() < dt * 8) g.fx.particle({ x: this.x + rand(-this.r, this.r), y: this.y - rand(0, this.r * 1.6), vx: rand(-60, 60), vy: -40, color: '#8dffb0', size: 2, life: 0.4, kind: 'ember' });
     }
     this.sinceHit += dt;
+    if (this.rallyT > 0) {
+      this.rallyT -= dt;
+      if (Math.random() < dt * 10) g.fx.particle({ x: this.x + rand(-this.r, this.r), y: this.y - rand(0, this.r * 1.6), vy: -70, color: '#ffc04a', size: 2.5, life: 0.45, kind: 'ember' });
+    }
     if (this.affixes.length) this.updateAffixes(dt, g);
     if (this.burnT > 0) {
       this.burnT -= dt;
@@ -187,7 +194,7 @@ export abstract class Enemy {
       this.kvy *= d;
     }
     if (this.stun > 0) { this.stun -= dt; }
-    else this.think(dt * this.slow * this.haste, g);
+    else this.think(dt * this.slow * this.haste * (this.rallyT > 0 ? MOB_AI.horn.rallyHaste : 1), g);
     this.walk += Math.hypot(this.x - this.px, this.y - this.py) * 0.09;
     this.px = this.x;
     this.py = this.y;
@@ -229,6 +236,13 @@ export abstract class Enemy {
     this.y += (my / l) * speed * dt;
   }
 
+  /**
+   * Warning of a lunge, charge or pounce in the enemy's facing: exactly as long as it will reach
+   * (travel + its body + the contact pad) and as wide as its body. Lasts `time` (default: this.st).
+   */
+  protected lungeWarn(g: Game, speed: number, travel: number, pad: number, color: string, time = this.st) {
+    g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: speed * travel + this.r + pad, ang: this.face, w: this.r, t: 0, max: time, color, follow: this });
+  }
   protected touchPlayer(g: Game, pad = 0) {
     const p = g.player;
     return dist(this.x, this.y, p.x, p.y) < this.r + p.r + pad;
@@ -395,7 +409,7 @@ export class Shade extends Enemy {
           this.state = 'windup';
           this.st = SHADE.windup - this.tier * SHADE.windupPerBiome;
           this.dir = { x: Math.cos(this.face), y: Math.sin(this.face) };
-          g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: 130, ang: this.face, w: 16, t: 0, max: this.st, color: '255,60,60', follow: this });
+          this.lungeWarn(g, SHADE.lungeSpeed, SHADE.lunge, SHADE.hitPad, '255,60,60');
         }
         break;
       case 'windup':
@@ -435,7 +449,7 @@ export class Archer extends Enemy {
         if (this.cd <= 0 && d < ARCHER.range && g.lineOfSight(this.x, this.y, p.x, p.y)) {
           this.state = 'aim';
           this.st = ARCHER.aim;
-          g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: 700, ang: a, w: 2, t: 0, max: ARCHER.aim, color: '255,80,80', follow: this });
+          g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: ARCHER.range, ang: a, w: 2, t: 0, max: ARCHER.aim, color: '255,80,80', follow: this });
         }
         break;
       case 'aim':
@@ -516,7 +530,7 @@ export class Necro extends Enemy {
             const sy = this.y + Math.sin(ang) * rand(...NECRO.summonDist);
             if (g.room!.isFree(sx, sy, 16)) {
               this.spots.push({ x: sx, y: sy });
-              g.addTelegraph({ kind: 'circle', x: sx, y: sy, r: 34, ang: 0, w: 0, t: 0, max: NECRO.cast, color: '90,255,150' });
+              g.addTelegraph({ kind: 'circle', x: sx, y: sy, r: NECRO.summonMark, ang: 0, w: 0, t: 0, max: NECRO.cast, color: '90,255,150' });
             }
           }
           audio.play('spawn', 0.6);
@@ -600,7 +614,8 @@ export class Charger extends Enemy {
         if (this.cd <= 0 && d < CHARGER.range && g.lineOfSight(this.x, this.y, p.x, p.y)) {
           this.state = 'aim';
           this.st = CHARGER.aim;
-          g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: 620, ang: a, w: this.r, t: 0, max: this.st, color: '255,80,40', follow: this });
+          this.face = a;
+          this.lungeWarn(g, CHARGER.chargeSpeed + this.tier * CHARGER.chargeSpeedPerBiome, CHARGER.charge, CHARGER.hitPad, '255,80,40');
         }
         break;
       case 'aim':
@@ -773,7 +788,7 @@ export class Magmalet extends Enemy {
           this.state = 'windup';
           this.st = MAGMALET.windup;
           this.dir = { x: Math.cos(this.face), y: Math.sin(this.face) };
-          g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: 100, ang: this.face, w: 12, t: 0, max: this.st, color: '255,100,40', follow: this });
+          this.lungeWarn(g, MAGMALET.lungeSpeed, MAGMALET.lunge, MAGMALET.hitPad, '255,100,40');
         }
         break;
       case 'windup':
@@ -855,7 +870,7 @@ export class Knight extends Enemy {
   private startWindup(g: Game, t: number) {
     this.state = 'windup';
     this.st = t;
-    g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: 150, ang: this.face, w: 22, t: 0, max: t, color: '255,200,80', follow: this });
+    this.lungeWarn(g, KNIGHT.lungeSpeed, KNIGHT.lunge, KNIGHT.hitPad, '255,200,80', t);
   }
 }
 
@@ -939,7 +954,7 @@ export class Diver extends Enemy {
         if (this.cd <= 0 && d < DIVER.range && g.lineOfSight(this.x, this.y, p.x, p.y)) {
           this.state = 'aim';
           this.st = DIVER.aim;
-          g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: 520, ang: a, w: 12, t: 0, max: DIVER.aim, color: '120,220,255', follow: this });
+          this.lungeWarn(g, DIVER.diveSpeed, DIVER.dive, DIVER.hitPad, '120,220,255');
         }
         break;
       case 'aim':
@@ -980,25 +995,39 @@ export class Prism extends Enemy {
   private rot = 0;
   private timer = 0;
   private spinDir = 1;
+  private ringAt = 0;
   constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('prism', s, tier), tier); this.applyStats('prism'); this.spawnColor = '#ff9ad8'; }
   think(dt: number, g: Game) {
     const P = PRISM;
     switch (this.state) {
       case 'chase':
         this.cd -= dt;
-        if (this.cd <= 0) { this.state = 'charge'; this.st = P.charge; audio.play('charge', 0.4); }
+        if (this.cd <= 0) {
+          this.state = 'charge';
+          this.st = P.charge;
+          audio.play('charge', 0.4);
+          this.mode = (this.mode + 1) % 2;
+          // the lanes of the coming ring, or where the stream's arms start
+          let lanes: number[];
+          if (this.mode === 1) {
+            this.rot = angleTo(this.x, this.y, g.player.x, g.player.y) + Math.PI / 4;
+            this.spinDir = Math.random() < 0.5 ? 1 : -1;
+            lanes = Array.from({ length: P.streamArms }, (_, i) => this.rot + (i * TAU) / P.streamArms);
+          } else {
+            this.ringAt = rand(0, TAU);
+            lanes = Array.from({ length: P.ring }, (_, i) => (i / P.ring) * TAU + this.ringAt);
+          }
+          g.rays(this.x, this.y - 40, lanes, { inner: this.r, len: BULLETS.rays.length, w: BULLETS.rays.width, delay: P.charge, color: '255,154,216' });
+        }
         break;
       case 'charge':
         this.st -= dt;
         if (this.st <= 0) {
-          this.mode = (this.mode + 1) % 2;
           if (this.mode === 1) {
             this.state = 'stream';
             this.st = P.stream;
-            this.rot = angleTo(this.x, this.y, g.player.x, g.player.y) + Math.PI / 4;
-            this.spinDir = Math.random() < 0.5 ? 1 : -1;
           } else {
-            for (let i = 0; i < P.ring; i++) g.addBullet(this.x, this.y - 40, (i / P.ring) * TAU + this.anim, P.ringSpeed, mobDmg(MOB_ATK.prism.ring, this.tier), '#ff9ad8', P.ringR);
+            for (let i = 0; i < P.ring; i++) g.addBullet(this.x, this.y - 40, (i / P.ring) * TAU + this.ringAt, P.ringSpeed, mobDmg(MOB_ATK.prism.ring, this.tier), '#ff9ad8', P.ringR);
             g.fx.ring(this.x, this.y - 40, 10, 60, '#ffc0e8', 0.3, 4);
             audio.play('shoot');
             this.state = 'chase';
@@ -1295,7 +1324,7 @@ export class Wolf extends Enemy {
         if (this.cd <= 0 && d < W.range && g.lineOfSight(this.x, this.y, p.x, p.y)) {
           this.state = 'crouch';
           this.st = W.crouch;
-          g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: W.aimLine, ang: a, w: this.r, t: 0, max: this.st, color: '170,220,255', follow: this });
+          this.lungeWarn(g, W.pounceSpeed, W.pounce, W.hitPad, '170,220,255');
         }
         break;
       case 'crouch':
@@ -1465,8 +1494,127 @@ export class Pup extends Wolf {
   constructor(x: number, y: number, s: number, tier: number) { super(x, y, s, tier, true); }
 }
 
+const SHAMAN = MOB_AI.shaman;
+/** Support: keeps away and heals the wounded around it. Hitting it during the chant breaks the spell. */
+export class Shaman extends Enemy {
+  kind = 'shaman' as const;
+  name = 'Chaman des Braises';
+  private cd = rand(...SHAMAN.firstCd);
+  private boltCd = rand(...SHAMAN.firstBolt);
+  private tel: Telegraph | null = null;
+  /** HP + armour when the chant began: any loss breaks it */
+  private guard = 0;
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('shaman', s, tier), tier); this.applyStats('shaman'); this.spawnColor = '#7dff9a'; }
+  private wounded(g: Game) {
+    return g.enemies.filter((e) => e !== this && e.active && !e.isBoss && e.hp < e.maxHp && dist(this.x, this.y, e.x, e.y) < SHAMAN.healR + e.r);
+  }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const a = angleTo(this.x, this.y, p.x, p.y);
+    switch (this.state) {
+      case 'chase':
+        this.face = a;
+        this.kite(g, dt, ...SHAMAN.kite);
+        this.cd -= dt;
+        this.boltCd -= dt;
+        if (this.cd <= 0 && this.wounded(g).length > 0) {
+          this.state = 'chant';
+          this.st = SHAMAN.chant;
+          this.guard = this.hp + this.armor;
+          this.tel = { kind: 'circle', x: this.x, y: this.y, r: SHAMAN.healR, ang: 0, w: 0, t: 0, max: SHAMAN.chant, color: '90,255,150', follow: this };
+          g.addTelegraph(this.tel);
+          audio.play('charge', 0.5);
+        } else if (this.boltCd <= 0 && g.lineOfSight(this.x, this.y, p.x, p.y)) {
+          this.boltCd = rand(...SHAMAN.boltCd);
+          g.addBullet(this.x, this.y - 30, a, SHAMAN.boltSpeed, mobDmg(MOB_ATK.shaman.bolt, this.tier), '#ffb04a', SHAMAN.boltR, { life: SHAMAN.boltLife, shape: 'fire' });
+          audio.play('shoot', 0.6);
+        }
+        break;
+      case 'chant': {
+        this.st -= dt;
+        // the circle follows the chant's own clock (Gel and the Cor slow it down / speed it up)
+        if (this.tel) this.tel.t = SHAMAN.chant - this.st;
+        if (Math.random() < 0.6) g.fx.particle({ x: this.x + rand(-14, 14), y: this.y - 46, vy: -70, color: '#7dff9a', size: 2.5, life: 0.5, kind: 'ember' });
+        if (this.hp + this.armor < this.guard) {
+          if (this.tel) this.tel.max = 0;
+          this.tel = null;
+          g.fx.text(this.x, this.y - this.r * 2 - 30, 'Interrompu !', '#c8ffd8', 16, 0.9);
+          audio.play('deny', 0.5);
+          this.state = 'chase';
+          this.cd = SHAMAN.interruptedCd;
+          break;
+        }
+        if (this.st <= 0) {
+          this.tel = null;
+          for (const e of this.wounded(g)) {
+            const v = Math.min(e.maxHp - e.hp, Math.round(e.maxHp * SHAMAN.heal));
+            e.hp += v;
+            g.fx.text(e.x, e.y - e.r * 2 - 14, `+${v}`, '#7dff9a', 18, 0.9);
+            g.fx.ring(e.x, e.y, 6, e.r * 2, '#7dff9a', 0.35, 4);
+            g.fx.bolt(this.x, this.y - 40, e.x, e.y - e.r, '#7dff9a', 2, 0.25);
+          }
+          g.fx.ring(this.x, this.y, 10, SHAMAN.healR, '#7dff9a', 0.4, 5);
+          audio.play('heal', 0.6);
+          this.state = 'chase';
+          this.cd = rand(...SHAMAN.cd);
+        }
+        break;
+      }
+    }
+  }
+}
+
+const HORN = MOB_AI.horn;
+/** Support: keeps away and blows a war horn that speeds up every enemy around it. */
+export class Hornblower extends Enemy {
+  kind = 'horn' as const;
+  name = 'Sonneur de Cor';
+  private cd = rand(...HORN.firstCd);
+  private tel: Telegraph | null = null;
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('horn', s, tier), tier); this.applyStats('horn'); this.spawnColor = '#ffc04a'; }
+  private allies(g: Game) {
+    return g.enemies.filter((e) => e.active && !e.isBoss && dist(this.x, this.y, e.x, e.y) < HORN.rallyR + e.r);
+  }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    switch (this.state) {
+      case 'chase':
+        this.face = angleTo(this.x, this.y, p.x, p.y);
+        this.kite(g, dt, ...HORN.kite);
+        this.cd -= dt;
+        // only worth it with someone else to rally
+        if (this.cd <= 0 && this.allies(g).length > 1) {
+          this.state = 'blow';
+          this.st = HORN.windup;
+          this.tel = { kind: 'circle', x: this.x, y: this.y, r: HORN.rallyR, ang: 0, w: 0, t: 0, max: HORN.windup, color: '255,192,74', follow: this };
+          g.addTelegraph(this.tel);
+          audio.play('charge', 0.5);
+        }
+        break;
+      case 'blow':
+        this.st -= dt;
+        if (this.tel) this.tel.t = HORN.windup - this.st;
+        if (this.st <= 0) {
+          this.tel = null;
+          for (const e of this.allies(g)) {
+            e.rallyT = HORN.rallyTime;
+            g.fx.ring(e.x, e.y, 6, e.r * 2, '#ffc04a', 0.35, 4);
+          }
+          g.fx.ring(this.x, this.y, 10, HORN.rallyR, '#ffc04a', 0.5, 6);
+          g.fx.text(this.x, this.y - this.r * 2 - 30, 'Cri de guerre !', '#ffd27a', 16, 1);
+          audio.play('roar', 0.45);
+          this.state = 'chase';
+          this.cd = rand(...HORN.cd);
+        }
+        break;
+    }
+  }
+}
+
 export function createEnemy(kind: EnemyKind, x: number, y: number, hpScale: number, tier: number): Enemy {
   switch (kind) {
+    case 'shaman': return new Shaman(x, y, hpScale, tier);
+    case 'horn': return new Hornblower(x, y, hpScale, tier);
     case 'shade': return new Shade(x, y, hpScale, tier);
     case 'archer': return new Archer(x, y, hpScale, tier);
     case 'brute': return new Brute(x, y, hpScale, tier);

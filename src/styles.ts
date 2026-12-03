@@ -1,6 +1,6 @@
 // Weapon styles: permanent variants of each weapon, unlocked with ash at the prep screen.
 // Their numbers live in balance.ts (STYLE); the descriptions are written from them.
-import { BOW, STYLE } from './balance';
+import { AXE, BOW, SPEAR, STYLE, SWORD } from './balance';
 import type { WeaponId } from './data';
 
 export interface StyleMods {
@@ -34,14 +34,17 @@ export interface StyleMods {
   volleyExtra?: number;
 }
 
-export interface StyleDef { id: string; weapon: WeaponId; name: string; desc: string; cost: number; mods: StyleMods }
+/** Third styles change how the weapon plays (see each weapon's values in balance.ts). */
+export type Mechanic = 'parry' | 'charge' | 'rapid' | 'ricochet';
+
+export interface StyleDef { id: string; weapon: WeaponId; name: string; desc: string; cost: number; mods: StyleMods; mechanic?: Mechanic }
 
 const pct = (x: number) => `${Math.round(Math.abs(x) * 100)} %`;
 const signed = (x: number) => `${x >= 0 ? '+' : '−'}${pct(x)}`;
 const num = (x: number) => String(x).replace('.', ',');
-const finisherName: Record<WeaponId, string> = { sword: 'le 3e coup du combo', spear: 'le coup tournoyant', bow: 'le dernier coup' };
+const finisherName: Record<WeaponId, string> = { sword: 'le 3e coup du combo', spear: 'le coup tournoyant', bow: 'le dernier coup', axe: 'le dernier coup' };
 /** the Attaque puissante of each weapon, by its name */
-const specialName: Record<WeaponId, string> = { sword: 'la Lame tournoyante', spear: 'la Rafale', bow: 'la Volée' };
+const specialName: Record<WeaponId, string> = { sword: 'la Lame tournoyante', spear: 'la Rafale', bow: 'la Volée', axe: 'le Fracas' };
 
 /** A clause: its subject, kept apart so that two clauses in a row about the same thing share it. */
 interface Clause { subj: string; rest: string }
@@ -79,29 +82,46 @@ const list = (xs: Clause[]) => {
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} et ${parts[parts.length - 1]}` : parts[0] ?? '';
 };
 
-/** « Bonus, bonus et bonus, mais malus. » */
-export function describeStyle(w: WeaponId, m: StyleMods): string {
+const sec = (x: number) => `${num(x)} s`;
+/** The new mechanic of a third style, as the opening clause of its description. */
+export const MECHANIC_LEAD: Record<Mechanic, string> = {
+  parry: `l’Attaque puissante devient une <b>Parade</b> : un coup reçu dans les ${sec(SWORD.parryWindow)} est annulé et déclenche une riposte de <b>${SWORD.riposteDmg}</b> dégâts`,
+  charge: `l’Attaque puissante devient une <b>Charge</b> de ${SPEAR.chargeDist} px qui blesse tout sur son passage (<b>${SPEAR.chargeDmg}</b>) avant un dernier estoc (<b>${SPEAR.chargeEndDmg}</b>)`,
+  rapid: `plus de charge ni de Tir parfait : maintenir l’Attaque tire <b>${num(Math.round(10 / BOW.rapidEvery) / 10)} flèches par seconde</b> de ${BOW.rapidDmg} dégâts`,
+  ricochet: `la hache <b>rebondit</b> sur ${AXE.bounces} ennemis proches (${AXE.bounceRange} px) avant de revenir`,
+};
+
+/** « Bonus, bonus et bonus, mais malus. » — a third style opens with its mechanic. */
+export function describeStyle(w: WeaponId, m: StyleMods, mechanic?: Mechanic): string {
   const { good, bad } = clauses(w, m);
-  const s = list(good) + (bad.length ? `, mais ${list(bad)}` : '') + '.';
+  const head = [mechanic ? MECHANIC_LEAD[mechanic] : '', list(good)].filter(Boolean).join(', ');
+  const s = head + (bad.length ? `, mais ${list(bad)}` : '') + '.';
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 /** A bought style: its price and effects come from STYLE in balance.ts. */
 const bought = (id: keyof typeof STYLE, weapon: WeaponId, name: string): StyleDef => {
-  const { cost, ...mods } = STYLE[id];
-  return { id, weapon, name, cost, mods, desc: describeStyle(weapon, mods) };
+  const { cost, mechanic, ...mods } = STYLE[id] as StyleMods & { cost: number; mechanic?: Mechanic };
+  return { id, weapon, name, cost, mods, mechanic, desc: describeStyle(weapon, mods, mechanic) };
 };
 
 export const STYLES: StyleDef[] = [
   { id: 'sword_base', weapon: 'sword', name: 'Lame de Braise', desc: 'La forme d’origine de l’épée.', cost: 0, mods: {} },
   bought('sword_dancer', 'sword', 'Danse des Cendres'),
   bought('sword_cleaver', 'sword', 'Fendeur de Montagnes'),
+  bought('sword_parry', 'sword', 'Contre-Lame'),
   { id: 'spear_base', weapon: 'spear', name: 'Lance d’Astre', desc: 'La forme d’origine de la lance.', cost: 0, mods: {} },
   bought('spear_zenith', 'spear', 'Lance du Zénith'),
   bought('spear_guard', 'spear', 'Garde Immobile'),
+  bought('spear_charge', 'spear', 'Lance de Charge'),
   { id: 'bow_base', weapon: 'bow', name: 'Arc du Crépuscule', desc: 'La forme d’origine de l’arc.', cost: 0, mods: {} },
   bought('bow_hawk', 'bow', 'Œil du Faucon'),
   bought('bow_rain', 'bow', 'Pluie d’Automne'),
+  bought('bow_rapid', 'bow', 'Arc du Zéphyr'),
+  { id: 'axe_base', weapon: 'axe', name: 'Hache du Ressac', desc: 'La forme d’origine de la hache.', cost: 0, mods: {} },
+  bought('axe_breaker', 'axe', 'Brise-Récif'),
+  bought('axe_tide', 'axe', 'Marée Montante'),
+  bought('axe_ricochet', 'axe', 'Hache Ricochet'),
 ];
 
 export const baseStyle = (w: WeaponId) => STYLES.find((s) => s.weapon === w && s.cost === 0)!;

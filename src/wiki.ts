@@ -2,8 +2,8 @@
 // styles, enemies, guardians…). Nothing here holds a number of its own: change a value in
 // balance.ts and the wiki follows. When you add a mechanic, describe it here.
 import {
-  AFFIX, BOSS, BOSS_AI, BOSS_ATK, BOW, BURN, CAST, CHAIN, CHAMPION, COMBUSTION_RADIUS, CYCLONE_WINDOW, DAILY, DASH_BLAST,
-  ELITE, ELITE_ROOM, FIRESTORM_BURN, FIRESTORM_RADIUS, FORGE_VALUES, HIT_GRACE, ICE, META, MOB_ATK, MOBS, PACT, PLAYER, REAPER_THRESHOLD,
+  AFFIX, AXE, BOSS, BOSS_AI, BOSS_ATK, BOW, BURN, CAST, CHAIN, CHAMPION, COMBUSTION_RADIUS, CYCLONE_WINDOW, DAILY, DASH_BLAST,
+  ELITE, ELITE_ROOM, FIRESTORM_BURN, FIRESTORM_RADIUS, FORGE_VALUES, HIT_GRACE, ICE, META, MOB_AI, MOB_ATK, MOBS, PACT, PLAYER, REAPER_THRESHOLD,
   ROOMS, RUN, SHOP, SPEAR, STORM, SWORD, TRIAL, mobDmg, type MobAttack,
 } from './balance';
 import {
@@ -84,6 +84,7 @@ function weapons(): string {
       ['Frappe éclair', `${SWORD.dashStrike} dégâts`],
     ]),
     forge('sword'), styles('sword'),
+    dl([['Contre-Lame (Parade)', `La Lame tournoyante est remplacée par une garde de ${s(SWORD.parryWindow)} (suivie de ${s(SWORD.parryRecover)} de garde basse). Un coup ennemi reçu pendant la garde (corps à corps, projectile, zone au sol) est annulé : vous ripostez vers l’attaquant (${SWORD.riposteDmg} dégâts, portée ${SWORD.riposteReach} px, compte comme Attaque puissante), devenez invulnérable ${s(SWORD.parryInvuln)} et la Parade se recharge en ${s(SWORD.parrySuccessCd)} au lieu de ${s(SWORD.parryCooldown)}. Les flaques et les pièges ne se parent pas.`]]),
     h3(w('spear').name),
     dl([
       ['Estoc', `${SPEAR.thrust} dégâts, portée ${SPEAR.thrustReach} px`],
@@ -92,6 +93,7 @@ function weapons(): string {
       ['Frappe éclair', `${SPEAR.dashStrike} dégâts`],
     ]),
     forge('spear'), styles('spear'),
+    dl([['Lance de Charge (Charge)', `La Rafale est remplacée par une Charge : vous foncez de ${SPEAR.chargeDist} px en ${s(SPEAR.chargeTime)}, chaque ennemi traversé subit ${SPEAR.chargeDmg} dégâts (une fois), puis un dernier estoc (${SPEAR.chargeEndDmg} dégâts, portée ${SPEAR.chargeEndReach} px). Recharge ${s(SPEAR.chargeCooldown)}. Vous n’êtes pas invulnérable pendant la Charge.`]]),
     h3(w('bow').name),
     dl([
       ['Tir chargé', `${BOW.minDmg} → ${BOW.maxDmg} dégâts en ${s(BOW.chargeTime)} de charge.`],
@@ -100,7 +102,17 @@ function weapons(): string {
       ['Frappe éclair', 'Aucune : l’arc n’en a pas.'],
     ]),
     forge('bow'), styles('bow'),
-    note(`Le Marteau de la Forge apparaît une fois par cercle au plus (à partir de la 2e salle) et propose 3 améliorations de votre arme. Les bonus « Tranchant / Pointe » valent ${bonus(FORGE_VALUES.edgeMult)}, « Frénésie / Lance Vive » ${bonus(FORGE_VALUES.fastMult)} de vitesse d’attaque.`),
+    dl([['Arc du Zéphyr (tir continu)', `Plus de charge : tant que l’Attaque est maintenue, une flèche de ${BOW.rapidDmg} dégâts part toutes les ${s(BOW.rapidEvery)} (dispersion ±${n(BOW.rapidJitter)} rad), et vous marchez comme en chargeant. Pas de Tir parfait, les flèches ne traversent pas (sauf Flèches Perforantes).`]]),
+    h3(w('axe').name),
+    dl([
+      ['Lancer', `La hache part à ${AXE.speed} px/s jusqu’à ${AXE.range} px (ou jusqu’à un mur), puis revient vers vous ; elle traverse les ennemis et frappe chacun une fois à l’aller et une fois au retour (${AXE.throwDmg} dégâts). Tant qu’elle vole, vous n’avez rien à lancer : maintenir l’Attaque la relance dès que vous la rattrapez. La vitesse d’attaque accélère le lancer et le vol.`],
+      ['Fracas', `Hache en main : un bond de ${AXE.slamLeap} px qui retombe après ${s(AXE.slamTime)} et frappe tout autour (${AXE.slamDmg} dégâts, ${AXE.slamR} px). Recharge ${s(AXE.slamCooldown)}.`],
+      ['Rappel', `Hache en vol : l’Attaque puissante la fait revenir aussitôt, à ${AXE.recallSpeed} px/s, et son retour inflige ×${n(AXE.recallMult)}. Même recharge que le Fracas.`],
+      ['Frappe éclair', `${AXE.dashStrike} dégâts, même hache en vol (un coup d’épaule).`],
+    ]),
+    forge('axe'), styles('axe'),
+    dl([['Hache Ricochet', `À l’aller, chaque ennemi touché renvoie la hache vers l’ennemi le plus proche pas encore touché (à moins de ${AXE.bounceRange} px), jusqu’à ${AXE.bounces} fois ; elle revient ensuite vers vous.`]]),
+    note(`Le Marteau de la Forge apparaît une fois par cercle au plus (à partir de la 2e salle) et propose 3 améliorations de votre arme. Les bonus « Tranchant / Pointe / Fil du Ressac » valent ${bonus(FORGE_VALUES.edgeMult)}, « Frénésie / Lance Vive / Bras Vif » ${bonus(FORGE_VALUES.fastMult)} de vitesse d’attaque. Les troisièmes styles de chaque arme changent sa façon de jouer.`),
   ].join('');
 }
 
@@ -168,7 +180,7 @@ function enemies(): string {
     p(`PV d’un ennemi = PV de base × ${n(MOBS.baseHp)} × ${n(MOBS.roomHp)} (salles ordinaires) × (1 + ${pct(MOBS.hpPerRoom)} par salle traversée). Les dégâts indiqués incluent le ×${n(MOBS.roomDmg)} des salles. Le <b>poids</b> réduit le recul subi (1 = inébranlable).`),
     p(`Une vague dispose d’un budget de ${n(ROOMS.waveBase)} + ${n(ROOMS.wavePerRoom)} par salle du cercle + ${n(ROOMS.wavePerBiome)} par cercle (±${pct(ROOMS.waveSpread)}, +${n(ROOMS.wavePerIndex)} par vague suivante), au plus ${ROOMS.waveMaxEnemies} ennemis. Une élite coûte ×${ROOMS.eliteCost}.`),
     p(`Une salle compte ${ROOMS.waves} vagues (${ROOMS.wavesEarly} jusqu’à la salle ${ROOMS.earlyUpTo} du premier cercle, ${ROOMS.wavesLate} à partir de la salle ${ROOMS.lateFrom} d’un cercle). La première arrive après ${s(ROOMS.firstWaveDelay)}, chaque suivante ${s(ROOMS.waveDelay)} après qu’il ne reste plus qu’un ennemi. Les ennemis apparaissent à au moins ${MOBS.spawnDist} px de vous (${MOBS.spawnDistRanged} px pour les tireurs, ${MOBS.spawnDistChampion} px pour un Champion) et mettent ${s(MOBS.spawnTime)} à surgir, sans pouvoir agir ni être touchés.`),
-    p(`Une attaque au sol vous touche si ${pct(HIT_GRACE.circle)} de votre rayon entre dans un cercle (${pct(HIT_GRACE.line)} pour une ligne, ${pct(HIT_GRACE.cone)} pour un cône), un projectile si ${pct(HIT_GRACE.bullet)} de votre rayon le touche.`),
+    p(`Une attaque au sol vous touche si ${pct(HIT_GRACE.circle)} de votre rayon entre dans un cercle (${pct(HIT_GRACE.line)} pour une ligne, ${pct(HIT_GRACE.cone)} pour un cône), un projectile si ${pct(HIT_GRACE.bullet)} de votre rayon le touche. L’alerte d’un bond ou d’une charge montre exactement jusqu’où l’ennemi ira ; celle du Prisme montre la trajectoire de chacun de ses projectiles.`),
   ];
   BIOMES.forEach((B, tier) => {
     const first = tier * perBiome + 1;
@@ -194,10 +206,18 @@ function enemies(): string {
     parts.push(h3(`${B.name} <span class="dim">— ${B.subtitle}</span>`));
     parts.push(table(['Ennemi', `PV (1re → ${ROOMS.combatPerBiome}e salle)`, 'Vitesse', 'Poids', 'Attaques (dégâts)', 'Apparition'], rows));
   });
+  const SH = MOB_AI.shaman;
+  const HO = MOB_AI.horn;
+  parts.push(h3('Soutiens'));
+  parts.push(p(`Ils restent en retrait et rendent les autres dangereux : à abattre en priorité. Une vague en compte au plus ${ROOMS.maxSupports}.`));
+  parts.push(dl([
+    ['Chaman des Braises', `Toutes les ${s(SH.cd[0])} à ${s(SH.cd[1])}, s’il voit un allié blessé, il chante ${s(SH.chant)} (cercle vert de ${SH.healR} px) puis rend ${pct(SH.heal)} de leurs PV max aux alliés dans le cercle (jamais à lui-même ni à un gardien). <b>Le moindre coup pendant le chant l’interrompt</b> ; il réessaie ${s(SH.interruptedCd)} plus tard. Sinon, il lance des éclats de braise.`],
+    ['Sonneur de Cor', `Toutes les ${s(HO.cd[0])} à ${s(HO.cd[1])}, s’il a un allié à portée, il souffle ${s(HO.windup)} (cercle doré de ${HO.rallyR} px, ininterrompable) : chaque ennemi dans le cercle, lui compris, agit <b>×${n(HO.rallyHaste)}</b> plus vite (déplacements, attaques, recharges) pendant ${s(HO.rallyTime)}. Il n’attaque pas.`],
+  ]));
   parts.push(h3('Élites'));
   parts.push(dl([
     ['Statistiques', `PV ×${n(ELITE.hp)}, armure = ${pct(ELITE.armor)} de leurs PV, vitesse ×${n(ELITE.speed)}, ${ELITE.ash} cendres.`],
-    ['Chance', `Aucune élite avant le cercle ${ELITE.fromBiome + 1} (${BIOMES[ELITE.fromBiome].name}). Ensuite ${pct(ELITE.chanceBase)} + ${pct(ELITE.chancePerBiome, 1)} × n° du cercle (le premier compte 0), soit ${BIOMES.slice(ELITE.fromBiome).map((_, i) => pct(ELITE.chanceBase + (i + ELITE.fromBiome) * ELITE.chancePerBiome, 1)).join(' / ')}. Les Bombes ne sont jamais élites.`],
+    ['Chance', `Aucune élite avant le cercle ${ELITE.fromBiome + 1} (${BIOMES[ELITE.fromBiome].name}). Ensuite ${pct(ELITE.chanceBase)} + ${pct(ELITE.chancePerBiome, 1)} × n° du cercle (le premier compte 0), soit ${BIOMES.slice(ELITE.fromBiome).map((_, i) => pct(ELITE.chanceBase + (i + ELITE.fromBiome) * ELITE.chancePerBiome, 1)).join(' / ')}. Les Bombes ne sont jamais élites. Le Champion fait exception : il apparaît dans chaque cercle, le premier compris.`],
     ['Variante', 'Chaque élite porte une variante au hasard :'],
   ]));
   parts.push(table(['Variante', 'Effet'], AFFIXES.map((a) => [`<span style="color:${a.color}">${a.symbol} ${a.name}</span>`, a.desc])));
@@ -209,7 +229,7 @@ function enemies(): string {
   ]));
   parts.push(h3('Champions'));
   const champs = ['brute', 'golem', 'crab', 'yeti', 'knight'] as EnemyKind[];
-  parts.push(p(`Une fois par cercle, à partir de la salle ${CHAMPION.room}, un <b>Champion</b> arrive seul avant une vague ordinaire : une élite avec <b>deux</b> variantes, PV ×${n(CHAMPION.hp)} de plus, armure réduite de moitié, taille ×${n(CHAMPION.scale)}, poids ${n(CHAMPION.heavy)}. Récompense : ${CHAMPION.ash} cendres et environ ${CHAMPION.gold} + ${CHAMPION.goldPerBiome} par cercle pièces d’or.`));
+  parts.push(p(`Une fois par cercle, premier cercle compris, à partir de la salle ${CHAMPION.room}, un <b>Champion</b> arrive seul avant une vague ordinaire : une élite avec <b>deux</b> variantes, PV ×${n(CHAMPION.hp)} de plus, armure réduite de moitié, taille ×${n(CHAMPION.scale)}, poids ${n(CHAMPION.heavy)}. Récompense : ${CHAMPION.ash} cendres et environ ${CHAMPION.gold} + ${CHAMPION.goldPerBiome} par cercle pièces d’or.`));
   parts.push(table(['Cercle', 'Champion', 'PV (1re salle possible)'], BIOMES.map((B, tier) => {
     const e = createEnemy(champs[tier], 0, 0, MOBS.baseHp * MOBS.roomHp, tier);
     e.makeChampion([]);
@@ -221,8 +241,8 @@ function enemies(): string {
 function guardians(): string {
   const parts = [
     p(`Chaque cercle se termine par un gardien. Ses attaques infligent ×${n(BOSS.dmg)} les valeurs ci-dessous ; il résiste à ${pct(BOSS.elemResist)} des dégâts élémentaires. Sous <b>${pct(BOSS.phase2)}</b> de ses PV, il entre en <b>phase 2</b> : ses gestes sont ${pct(1 - BOSS.phase2Speed)} plus rapides et il débloque de nouvelles attaques. Le vaincre soigne <b>${pct(BOSS.victoryHeal)}</b> de vos PV max et rapporte ${BOSS.ash} + ${BOSS.ashPerBiome} par cercle cendres.`),
-    note(`L’Autel compense la Puissance : chaque niveau de Puissance donne +${pct(META.mightBossHp)} de PV aux gardiens.`),
     p(`<b>Salve visée</b> : entre deux attaques, un gardien tire sur un joueur resté à plus de ${BOSS_AI.common.far} px une salve de ${BOSS_AI.snap.shots[0]} projectiles (${BOSS_AI.snap.shots[1]} en phase 2) qui visent où vous allez, ${BOSS_AI.snap.dmg} dégâts de base chacun (${Math.round(BOSS_AI.snap.dmg * BOSS.dmg)} subis). Garder ses distances accélère aussi son attaque suivante, et il favorise alors ses attaques à distance.`),
+    p(`<b>Salves en anneau</b> : avant qu’un gardien lâche des projectiles tout autour de lui ou d’un point, la trajectoire de chacun s’affiche au sol (des rayons) ; les espaces entre les rayons sont sûrs. Nova d’âmes : ${s(BOSS_AI.guardians[0].nova.warn * BOSS_AI.common.tempo)} avant le premier anneau, puis chaque anneau suivant s’affiche dès que le précédent part. Vague de lave : ${s(BOSS_AI.guardians[1].wave.windup)}, brèche comprise. Halo : ${s(BOSS_AI.guardians[4].halo.warn * BOSS_AI.common.tempo)}, au départ des bras (la spirale tourne ensuite à vitesse constante). Bond, Plongée et Prison (phase 2) : pendant toute leur alerte au sol. En phase 2, celles de la Nova (premier anneau), du Halo, du Bond, de la Plongée et de la Prison raccourcissent comme le reste des gestes du gardien.`),
   ];
   BIOMES.forEach((B, i) => {
     const b = createBoss(i, 0, 0, 1);

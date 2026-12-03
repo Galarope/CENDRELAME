@@ -85,6 +85,7 @@ const LINES: Partial<Record<TalkKey, Line[]>> = {
     { id: 'w5', prio: 2, when: (c) => c.weapon === 'spear', text: 'Une lance ! Rien ne vole mieux, à part moi.' },
     { id: 'w6', prio: 2, when: diedTo('Nérëa'), text: 'Nérëa t’a noyé ? Prends une grande inspiration, cette fois.' },
     { id: 'w7', prio: 1, when: (c) => c.met >= 5, text: 'On se croise souvent, toi et moi. Comme deux brises dans un couloir.' },
+    { id: 'w8', prio: 2, when: (c) => c.weapon === 'axe', text: 'Une hache qui revient toujours ? Voilà une arme qui a compris le vent.' },
   ],
   'shadow:offer': [
     { id: 's0', prio: 5, when: first, text: 'Je t’observe depuis ta première chute. Chaque fin est une promesse… acceptons-en une ensemble.' },

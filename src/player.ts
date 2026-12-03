@@ -1,16 +1,16 @@
 import { audio } from './audio';
-import { BOW, CAST, CYCLONE_WINDOW, FORGE_VALUES, META, PLAYER, SPEAR, STORM, SWORD, flurryDuration, volleySpread } from './balance';
+import { AXE, BOW, CAST, CYCLONE_WINDOW, FORGE_VALUES, META, PLAYER, SPEAR, STORM, SWORD, flurryDuration, volleySpread } from './balance';
 import { effectiveValue, type Element, type OwnedBoon, type Slot } from './boons';
 import { curseValue, type CurseRanks } from './curses';
 import { metaLvl, type MetaSave, type WeaponId } from './data';
 import { styleById, type StyleDef } from './styles';
-import { clamp, lerp, TAU } from './math';
+import { angleTo, clamp, lerp, TAU } from './math';
 import type { Enemy } from './enemies';
 import type { Game } from './game';
 import type { Hitbox } from './types';
 
 interface Attack {
-  kind: 'swing' | 'thrust' | 'spin' | 'dashStrike' | 'flurry' | 'volley' | 'shoot' | 'cast';
+  kind: 'swing' | 'thrust' | 'spin' | 'dashStrike' | 'flurry' | 'volley' | 'shoot' | 'cast' | 'throw' | 'slam' | 'parry' | 'charge';
   t: number;
   dur: number;
   hitAt: number;
@@ -19,7 +19,7 @@ interface Attack {
   ang: number;
   /** flurry: thrusts already fired */
   n?: number;
-  /** flurry: enemies the boon element already procced on */
+  /** flurry: enemies the boon element already procced on; charge: enemies already run through */
   procHit?: Set<Enemy>;
 }
 
@@ -101,6 +101,10 @@ export class Player {
   whirlSweep = 0;
   whirlRev = 0;
   whirlHit: Hitbox['hit'] = new Set();
+  /** Contre-Lame: time left in which a blow is parried */
+  parryT = 0;
+  /** Arc du Zéphyr: time to the next arrow */
+  rapidT = 0;
   deathDefiance = 0;
   trail: { x: number; y: number; a: number; life: number }[] = [];
   walkT = 0;
@@ -137,8 +141,8 @@ export class Player {
     s.dashMax = 1 + metaLvl(m, 'swift');
     s.castMax = 1 + metaLvl(m, 'crystal');
     const f = this.forge;
-    if (f.has('sword_edge') || f.has('spear_edge')) s.atkMult *= FORGE_VALUES.edgeMult;
-    if (f.has('sword_fast') || f.has('spear_fast')) s.atkSpeed = FORGE_VALUES.fastMult;
+    if (f.has('sword_edge') || f.has('spear_edge') || f.has('axe_edge')) s.atkMult *= FORGE_VALUES.edgeMult;
+    if (f.has('sword_fast') || f.has('spear_fast') || f.has('axe_fast')) s.atkSpeed = FORGE_VALUES.fastMult;
     // weapon style
     const sm = this.style.mods;
     s.atkMult *= sm.atkDmg ?? 1;
@@ -227,6 +231,7 @@ export class Player {
     this.specialCd = Math.max(0, this.specialCd - dt);
     this.dashEnd = Math.max(0, this.dashEnd - dt);
     this.cycloneT = Math.max(0, this.cycloneT - dt);
+    this.parryT = Math.max(0, this.parryT - dt);
     for (const t of this.trail) t.life -= dt;
     this.trail = this.trail.filter((t) => t.life > 0);
 
@@ -348,12 +353,22 @@ export class Player {
     }
 
     // sword: the orbiting blade does not need your hands, it starts even in the middle of a swing
-    if (this.weapon === 'sword' && wantSpc && this.specialCd <= 0 && this.whirlT <= 0) this.startSpecial(g);
+    if (this.weapon === 'sword' && this.style.mechanic !== 'parry' && wantSpc && this.specialCd <= 0 && this.whirlT <= 0) this.startSpecial(g);
 
     // advance current attack
     if (this.atk) {
       const a = this.atk;
-      a.t += dt * (a.kind === 'swing' || a.kind === 'thrust' || a.kind === 'spin' ? atkSpeed : 1);
+      a.t += dt * (a.kind === 'swing' || a.kind === 'thrust' || a.kind === 'spin' || a.kind === 'throw' ? atkSpeed : 1);
+      // Lance de Charge: everything on the way is run through, once
+      if (a.kind === 'charge' && a.t < SPEAR.chargeTime) {
+        const ca = Math.cos(a.ang);
+        const sa = Math.sin(a.ang);
+        g.addHitbox({
+          shape: 'rect', x: this.x - ca * this.r, y: this.y - sa * this.r, ang: a.ang, half: SPEAR.chargeWidth, r: this.r * 3,
+          dmg: SPEAR.chargeDmg, knock: SPEAR.chargeKnock, slot: 'special', life: 0.001, hit: (a.procHit ??= new Set()),
+        });
+        if (Math.random() < 0.8) this.trail.push({ x: this.x, y: this.y, a: this.facing, life: 0.2 });
+      }
       if (a.kind === 'flurry') {
         const total = this.flurryCount;
         while ((a.n ?? 0) < total && a.t >= a.hitAt + (a.n ?? 0) * FLURRY_GAP) this.flurryThrust(a, g, total);
@@ -377,10 +392,24 @@ export class Player {
       return;
     }
 
+    // Arc du Zéphyr: no charge, a stream of arrows while the button is held
+    if (this.weapon === 'bow' && this.style.mechanic === 'rapid') {
+      if (wantAtk || holdAtk) {
+        this.charging = true;
+        this.rapidT -= dt;
+        if (this.rapidT <= 0) { this.rapidT += BOW.rapidEvery / (this.forge.has('bow_quick') ? BOW.rapidQuickMult : 1); this.fireRapid(g); }
+      } else {
+        this.charging = false;
+        this.rapidT = 0;
+      }
+      if (wantSpc && this.specialCd <= 0) { this.charging = false; this.startSpecial(g); }
+      return;
+    }
+
     // bow charging
     if (this.weapon === 'bow') {
       if (this.charging) {
-        const speed = (this.forge.has('bow_quick') ? FORGE_VALUES.bowQuickMult : 1) * (this.style.mods.chargeSpeed ?? 1);
+        const speed = this.chargeSpeed;
         this.chargeT += dt * speed;
         if (this.chargeT >= BOW.chargeTime && this.chargeT - dt * speed < BOW.chargeTime) {
           audio.play('perfect', 0.5);
@@ -413,6 +442,12 @@ export class Player {
     const combo = this.comboWindow > 0 ? (this.combo + 1) % 3 : 0;
     this.combo = combo;
     this.comboWindow = 0;
+    if (this.weapon === 'axe') {
+      // nothing to throw while every axe is in flight (holding the button throws it again once caught)
+      if (g.axesOut() >= this.axeMax) return;
+      this.atk = { kind: 'throw', t: 0, dur: AXE.throwDuration, hitAt: AXE.throwHitAt, fired: false, combo: 0, ang: this.aim };
+      return;
+    }
     if (this.weapon === 'sword') {
       const dur = SWORD.duration[combo];
       const hit = SWORD.hitAt[combo];
@@ -425,7 +460,30 @@ export class Player {
 
   private startSpecial(g: Game) {
     if (this.specialCd > 0) return;
-    if (this.weapon === 'sword') {
+    const ca = Math.cos(this.aim);
+    const sa = Math.sin(this.aim);
+    if (this.style.mechanic === 'parry') {
+      this.atk = { kind: 'parry', t: 0, dur: SWORD.parryWindow + SWORD.parryRecover, hitAt: 0, fired: true, combo: 0, ang: this.aim };
+      this.parryT = SWORD.parryWindow;
+      this.specialCd = SWORD.parryCooldown * this.cdMult;
+      this.specialMax = this.specialCd;
+      g.fx.ring(this.x, this.y - 10, 10, 46, '#ffe9b0', 0.25, 3);
+      audio.play('swing', 0.6);
+    } else if (this.style.mechanic === 'charge') {
+      this.atk = { kind: 'charge', t: 0, dur: SPEAR.chargeTime + SPEAR.chargeEnd, hitAt: SPEAR.chargeTime, fired: false, combo: 0, ang: this.aim, procHit: new Set() };
+      this.rush(SPEAR.chargeDist, SPEAR.chargeTime, ca, sa);
+      this.specialCd = SPEAR.chargeCooldown * this.cdMult * (this.forge.has('spear_multi') ? FORGE_VALUES.spearMultiChargeCd : 1);
+      this.specialMax = this.specialCd;
+      audio.play('dash');
+    } else if (this.weapon === 'axe') {
+      this.specialCd = AXE.slamCooldown * this.cdMult;
+      this.specialMax = this.specialCd;
+      // Rappel: an axe in flight comes straight back
+      if (g.axesOut() > 0) { g.recallAxes(); return; }
+      this.atk = { kind: 'slam', t: 0, dur: AXE.slamTime + AXE.slamRecover, hitAt: AXE.slamTime, fired: false, combo: 0, ang: this.aim };
+      this.rush(AXE.slamLeap, AXE.slamTime, ca, sa);
+      audio.play('swingHeavy');
+    } else if (this.weapon === 'sword') {
       if (this.whirlT > 0) return;
       this.whirlT = WHIRL_DUR;
       this.whirlAng = this.aim - Math.PI / 2;
@@ -473,6 +531,58 @@ export class Player {
     this.lunge = BOW.recoil;
   }
 
+  /** Moves the player `dist` px along (ca, sa) over `time` (through the lunge). */
+  private rush(dist: number, time: number, ca: number, sa: number) {
+    const k = dist / time / PLAYER.lungeSpeed;
+    this.lungeDir = { x: ca * k, y: sa * k };
+    this.lunge = time;
+  }
+
+  /** Bow: charge speed (Corde Tendue, styles); Arc du Zéphyr: fire rate. */
+  private get chargeSpeed() {
+    return (this.forge.has('bow_quick') ? FORGE_VALUES.bowQuickMult : 1) * (this.style.mods.chargeSpeed ?? 1);
+  }
+
+  /** Hache du Ressac: axes carried (Haches Jumelles: two). */
+  get axeMax() {
+    return this.forge.has('axe_twin') ? 2 : 1;
+  }
+
+  /** Arc du Zéphyr: one arrow of the stream (three with Triple Tir). */
+  private fireRapid(g: Game) {
+    const n = this.forge.has('bow_triple') ? FORGE_VALUES.bowTripleCount : 1;
+    const jit = (Math.random() * 2 - 1) * BOW.rapidJitter;
+    for (let i = 0; i < n; i++) {
+      const side = n > 1 && i !== (n - 1) / 2;
+      g.shootArrow(this.x, this.y, this.aim + jit + (i - (n - 1) / 2) * FORGE_VALUES.bowTripleSpread, BOW.rapidDmg * (side ? FORGE_VALUES.bowTripleSide : 1), 'attack', 0, false, BOW.arrowSpeed[0]);
+    }
+    audio.play('arrow', 0.45);
+  }
+
+  /** Contre-Lame: called by every blow that would hurt the player; true if it was parried. */
+  tryParry(g: Game, sx: number, sy: number): boolean {
+    if (this.parryT <= 0) return false;
+    this.parryT = 0;
+    this.atk = null;
+    this.invuln = SWORD.parryInvuln;
+    this.specialCd = Math.min(this.specialCd, SWORD.parrySuccessCd);
+    const ang = angleTo(this.x, this.y, sx, sy);
+    // Lame Orbitale strengthens the riposte as it would the orbiting blade
+    const nova = this.forge.has('sword_nova');
+    const reach = SWORD.riposteReach * (nova ? FORGE_VALUES.novaReach / SWORD.whirlReach : 1);
+    g.addHitbox({
+      shape: 'arc', x: this.x, y: this.y, ang, half: SWORD.riposteArc, r: reach,
+      dmg: SWORD.riposteDmg * (nova ? FORGE_VALUES.novaDmg / SWORD.whirlDmg : 1), knock: SWORD.riposteKnock, slot: 'special', life: PLAYER.hitboxLife, hit: new Set(), heavy: true,
+    });
+    g.fx.slash(this.x, this.y, ang, reach, SWORD.riposteArc, 'rgba(255,240,190,0.6)', 0.22);
+    g.fx.flash(this.x, this.y - 10, 60, 'rgba(255,245,210,0.9)', 0.15);
+    g.fx.text(this.x, this.y - 54, 'Parade !', '#ffe9b0', 18, 0.8);
+    g.shake(6, 0.15);
+    audio.play('armor');
+    audio.play('swingHeavy');
+    return true;
+  }
+
   private fireAttack(a: Attack, g: Game) {
     const ca = Math.cos(a.ang);
     const sa = Math.sin(a.ang);
@@ -510,8 +620,30 @@ export class Player {
         audio.play('swingHeavy');
         break;
       }
+      case 'throw': {
+        g.throwAxe(this.x, this.y, a.ang, AXE.throwDmg * (this.forge.has('axe_twin') ? FORGE_VALUES.axeTwinMult : 1), this.stats.atkSpeed, this.style.mechanic === 'ricochet' ? AXE.bounces : 0);
+        audio.play('swing');
+        break;
+      }
+      case 'slam': {
+        const quake = this.forge.has('axe_quake');
+        const r = quake ? FORGE_VALUES.axeQuakeR : AXE.slamR;
+        g.addHitbox(mk({ shape: 'circle', r, dmg: quake ? FORGE_VALUES.axeQuakeDmg : AXE.slamDmg, knock: AXE.slamKnock, heavy: true, slot: 'special' }));
+        g.fx.ring(this.x, this.y, 20, r, '#9fffe8', 0.35, 8);
+        g.fx.burst(this.x, this.y, 30, '#b09070', 380, 6, 0.6, 'smoke', false);
+        g.shake(10, 0.25);
+        audio.play('slam');
+        break;
+      }
+      case 'charge': {
+        g.addHitbox(mk({ shape: 'rect', r: SPEAR.chargeEndReach, half: SPEAR.chargeWidth, dmg: SPEAR.chargeEndDmg, knock: SPEAR.chargeKnock, heavy: true, slot: 'special' }));
+        g.fx.cone(this.x + ca * 70, this.y + sa * 70, a.ang, 0.12, 10, '#ffffff', 800, 2, 0.2);
+        audio.play('swingHeavy');
+        break;
+      }
       case 'dashStrike': {
-        g.addHitbox(mk({ shape: 'rect', r: PLAYER.dash.strikeReach, half: PLAYER.dash.strikeWidth, dmg: (this.weapon === 'spear' ? SPEAR.dashStrike : SWORD.dashStrike) * (this.style.mods.dashStrike ?? 1), knock: PLAYER.dash.strikeKnock, heavy: true }));
+        const strike = { sword: SWORD.dashStrike, spear: SPEAR.dashStrike, axe: AXE.dashStrike, bow: 0 }[this.weapon];
+        g.addHitbox(mk({ shape: 'rect', r: PLAYER.dash.strikeReach, half: PLAYER.dash.strikeWidth, dmg: strike * (this.style.mods.dashStrike ?? 1), knock: PLAYER.dash.strikeKnock, heavy: true }));
         g.fx.cone(this.x + ca * 40, this.y + sa * 40, a.ang, 0.15, 10, '#ffe0b0', 800, 2.5, 0.25);
         audio.play('swingHeavy');
         lunge(PLAYER.dash.strikeLunge);

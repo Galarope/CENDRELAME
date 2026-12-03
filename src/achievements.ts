@@ -10,7 +10,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   ...BIOMES.map((B, i) => ({ id: `boss_${i}`, name: `Tombeur de ${B.bossName}`, desc: `Vaincre ${B.bossName}, ${B.bossTitle}, au cours d’une aventure.`, icon: '☠' })),
   ...META_UPGRADES.map((u) => ({ id: `altar_${u.id}`, name: `${u.name} au maximum`, desc: `Porter « ${u.name} » à son niveau maximal à l’Autel des Cendres.`, icon: u.icon })),
   { id: 'altar_all', name: 'Autel accompli', desc: 'Porter toutes les améliorations de l’Autel des Cendres à leur niveau maximal.', icon: '✦' },
-  ...WEAPON_IDS.map((w) => ({ id: `win_${w}`, name: ({ sword: 'Maître de la Lame', spear: 'Maître de la Lance', bow: 'Maître de l’Arc' } as Record<string, string>)[w] ?? WEAPONS[w].name, desc: `Finir le jeu avec ${WEAPONS[w].name}.`, icon: '♛' })),
+  ...WEAPON_IDS.map((w) => ({ id: `win_${w}`, name: ({ sword: 'Maître de la Lame', spear: 'Maître de la Lance', bow: 'Maître de l’Arc', axe: 'Maître de la Hache' } as Record<string, string>)[w] ?? WEAPONS[w].name, desc: `Finir le jeu avec ${WEAPONS[w].name}.`, icon: '♛' })),
   { id: 'win_all', name: 'Maître d’armes', desc: 'Finir le jeu avec chacune des armes.', icon: '♚' },
   { id: 'heat_5', name: 'Fardeau assumé', desc: 'S’évader avec un Fardeau d’au moins 5.', icon: '⚖' },
   { id: 'heat_12', name: 'Fardeau écrasant', desc: 'S’évader avec un Fardeau d’au moins 12.', icon: '⚖' },

@@ -41,7 +41,7 @@ export interface Hitbox {
   procOnce?: Set<Enemy>;
 }
 
-export type ProjKind = 'arrow' | 'cast' | 'wave';
+export type ProjKind = 'arrow' | 'cast' | 'wave' | 'axe';
 
 export interface PlayerProj {
   kind: ProjKind;
@@ -62,6 +62,10 @@ export interface PlayerProj {
   dead: boolean;
   color: string;
   perfect?: boolean;
+  /** axe: flight speed, bounces left (Hache Ricochet), recalled by the Attaque puissante */
+  spd?: number;
+  bounce?: number;
+  recalled?: boolean;
 }
 
 export interface Bullet {
@@ -143,7 +147,10 @@ export interface Lob {
 }
 
 export interface Telegraph {
-  kind: 'circle' | 'line' | 'ring' | 'cone';
+  /** rays: one lane per projectile of a burst (angles in angs), from inner to r; never deals damage */
+  kind: 'circle' | 'line' | 'ring' | 'cone' | 'rays';
+  angs?: number[];
+  inner?: number;
   x: number;
   y: number;
   r: number; // radius, or length for line

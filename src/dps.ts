@@ -1,9 +1,10 @@
 // Theoretical damage per second of every weapon × style × forge upgrade, read from balance.ts.
 // A model, not a simulation: one target always in reach, every hit lands, every bow shot is a
-// Tir parfait, the player never stops to dodge. It answers « is this style / upgrade out of
+// Tir parfait, the player never stops to dodge. Contre-Lame: one parried blow every
+// SWORD.parryModelEvery. Hache du Ressac: each throw hits on the way out and on the way back. It answers « is this style / upgrade out of
 // line with its weapon? », not « how long does a fight last ». Used by the tests (bounds on the
 // styles) and by `npm run dps` (full table).
-import { BOW, FORGE_VALUES, PLAYER, SPEAR, SWORD, flurryDuration, volleySpread } from './balance';
+import { AXE, BOW, FORGE_VALUES, PLAYER, SPEAR, SWORD, flurryDuration, volleySpread } from './balance';
 import { BOONS } from './boons';
 import { FORGE, WEAPONS, type WeaponId } from './data';
 import { STYLES, type StyleDef } from './styles';
@@ -65,37 +66,63 @@ export function weaponDps(weapon: WeaponId, style: StyleDef, forge: string | nul
   let perfectWindow: number | undefined;
   const loop = (dmg: number) => (dmg * atkMult) / (PLAYER.dash.duration + Math.max(PLAYER.dash.regen, PLAYER.dash.strikeDuration));
 
-  if (weapon === 'sword') {
+  const mech = style.mechanic;
+  if (weapon === 'axe') {
+    const twin = has('axe_twin');
+    const dmg = AXE.throwDmg * (twin ? FORGE_VALUES.axeTwinMult : 1);
+    // out to its range and back (the throw and the flight both follow attack speed); two axes: the second flies meanwhile
+    const cycle = (AXE.throwHitAt + (2 * AXE.range) / AXE.speed) / atkSpeed;
+    unit = twin ? Math.max(AXE.throwDuration / atkSpeed, cycle / 2) : Math.max(AXE.throwDuration / atkSpeed, cycle);
+    attack = (2 * dmg * atkMult) / unit;
+    const quake = has('axe_quake');
+    spcDmg = (quake ? FORGE_VALUES.axeQuakeDmg : AXE.slamDmg) * spcMult;
+    spcDur = AXE.slamTime + AXE.slamRecover;
+    spcCd = AXE.slamCooldown * cdMult;
+    dashLoop = loop(AXE.dashStrike * (m.dashStrike ?? 1));
+  } else if (weapon === 'sword') {
     const combo = SWORD.combo[0] + SWORD.combo[1] + SWORD.combo[2] * (m.finisher ?? 1) + (has('sword_wave') ? FORGE_VALUES.waveDmg : 0);
     const time = SWORD.duration.reduce((s, d) => s + d, 0) / atkSpeed;
     attack = (combo * atkMult) / time;
     unit = time / 3;
     // the blade hits each enemy once per revolution and orbits on its own: you keep attacking
-    spcDmg = (has('sword_nova') ? FORGE_VALUES.novaDmg : SWORD.whirlDmg) * SWORD.whirlDuration * SWORD.whirlTurns * spcMult;
-    spcDur = SWORD.whirlDuration;
-    spcCd = SWORD.whirlCooldown * cdMult;
+    if (mech === 'parry') {
+      // a riposte for every parried blow, and the stance costs a little time
+      spcDmg = SWORD.riposteDmg * (has('sword_nova') ? FORGE_VALUES.novaDmg / SWORD.whirlDmg : 1) * spcMult;
+      spcDur = SWORD.parryWindow + SWORD.parryRecover;
+      spcCd = SWORD.parryModelEvery;
+    } else {
+      spcDmg = (has('sword_nova') ? FORGE_VALUES.novaDmg : SWORD.whirlDmg) * SWORD.whirlDuration * SWORD.whirlTurns * spcMult;
+      spcDur = SWORD.whirlDuration;
+      spcCd = SWORD.whirlCooldown * cdMult;
+    }
     dashLoop = loop(SWORD.dashStrike * (m.dashStrike ?? 1));
   } else if (weapon === 'spear') {
     const spin = (has('spear_spin') ? FORGE_VALUES.spearSpinDmg : SPEAR.spin) * (m.finisher ?? 1);
     const time = (2 * SPEAR.thrustDuration + SPEAR.spinDuration) / atkSpeed;
     attack = ((2 * SPEAR.thrust + spin) * atkMult) / time;
     unit = time / 3;
-    const n = (has('spear_multi') ? FORGE_VALUES.spearMultiCount : SPEAR.flurryCount) + (m.flurryExtra ?? 0);
-    spcDmg = ((n - 1) * SPEAR.flurry + SPEAR.flurryLast) * spcMult;
-    spcDur = flurryDuration(n);
-    spcCd = SPEAR.flurryCooldown * cdMult;
+    if (mech === 'charge') {
+      spcDmg = (SPEAR.chargeDmg + SPEAR.chargeEndDmg) * spcMult;
+      spcDur = SPEAR.chargeTime + SPEAR.chargeEnd;
+      spcCd = SPEAR.chargeCooldown * cdMult * (has('spear_multi') ? FORGE_VALUES.spearMultiChargeCd : 1);
+    } else {
+      const n = (has('spear_multi') ? FORGE_VALUES.spearMultiCount : SPEAR.flurryCount) + (m.flurryExtra ?? 0);
+      spcDmg = ((n - 1) * SPEAR.flurry + SPEAR.flurryLast) * spcMult;
+      spcDur = flurryDuration(n);
+      spcCd = SPEAR.flurryCooldown * cdMult;
+    }
     dashLoop = loop(SPEAR.dashStrike * (m.dashStrike ?? 1));
   } else {
     const chargeSpeed = (has('bow_quick') ? FORGE_VALUES.bowQuickMult : 1) * (m.chargeSpeed ?? 1);
-    let shot = BOW.maxDmg * (m.perfectMult ?? BOW.perfectMult);
+    let shot = mech === 'rapid' ? BOW.rapidDmg : BOW.maxDmg * (m.perfectMult ?? BOW.perfectMult);
     if (has('bow_triple')) {
       const n = FORGE_VALUES.bowTripleCount;
       const sides = Array.from({ length: n }, (_, i) => (i - (n - 1) / 2) * FORGE_VALUES.bowTripleSpread).filter((a) => a !== 0);
       shot *= 1 + arrowsOnTarget(sides, t) * FORGE_VALUES.bowTripleSide;
     }
-    unit = BOW.chargeTime / chargeSpeed + BOW.shootDuration;
+    unit = mech === 'rapid' ? BOW.rapidEvery / (has('bow_quick') ? BOW.rapidQuickMult : 1) : BOW.chargeTime / chargeSpeed + BOW.shootDuration;
     attack = (shot * atkMult) / unit;
-    perfectWindow = ((BOW.perfectEnd - BOW.chargeTime) * (m.perfectWindow ?? 1)) / chargeSpeed;
+    if (mech !== 'rapid') perfectWindow = ((BOW.perfectEnd - BOW.chargeTime) * (m.perfectWindow ?? 1)) / chargeSpeed;
     const forged = has('bow_volley');
     const extra = m.volleyExtra ?? 0;
     const n = (forged ? FORGE_VALUES.bowVolleyCount : BOW.volleyCount) + extra;
@@ -107,9 +134,12 @@ export function weaponDps(weapon: WeaponId, style: StyleDef, forge: string | nul
   }
 
   const special = spcDmg / Math.max(spcDur, spcCd);
-  const parallel = weapon === 'sword';
+  const parallel = weapon === 'sword' && mech !== 'parry';
   let best = Math.max(attack, special);
-  if (parallel) {
+  if (mech === 'parry') {
+    // Attaques the rest of the time, a riposte on every parried blow
+    best = attack * (1 - spcDur / spcCd) + special;
+  } else if (parallel) {
     best = attack + special;
     dashLoop += special;
   } else {

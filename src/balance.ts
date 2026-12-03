@@ -93,6 +93,23 @@ export const SWORD = {
   /** the blade also cuts bullets: the recharge bounds how much of the time it shields you */
   whirlCooldown: 2.5,
   dashStrike: 40,
+  /**
+   * Contre-Lame (style): the Attaque puissante becomes a parry. A blow that lands within parryWindow
+   * deals nothing and triggers a riposte (an arc towards the attacker); the stance ends parryRecover later.
+   * Recharge parryCooldown, or parrySuccessCd after a success, which also gives parryInvuln.
+   * Pools and traps cannot be parried.
+   */
+  parryWindow: 0.3,
+  parryRecover: 0.15,
+  parryCooldown: 1.1,
+  parrySuccessCd: 0.25,
+  parryInvuln: 0.45,
+  riposteDmg: 110,
+  riposteReach: 160,
+  riposteArc: 1.5,
+  riposteKnock: 420,
+  /** the DPS model (npm run dps) assumes one parried blow every this many seconds */
+  parryModelEvery: 2.5,
 } as const;
 
 export const SPEAR = {
@@ -126,6 +143,20 @@ export const SPEAR = {
   flurryHitLife: 0.06,
   flurryCooldown: 0.85,
   dashStrike: 40,
+  /**
+   * Lance de Charge (style): the Attaque puissante becomes a charge: you rush chargeDist in chargeTime,
+   * hitting everything on your way (chargeDmg, half-width chargeWidth), then a final thrust
+   * (chargeEndDmg, reach chargeEndReach) chargeEnd later.
+   */
+  chargeDist: 300,
+  chargeTime: 0.26,
+  chargeWidth: 34,
+  chargeDmg: 45,
+  chargeKnock: 260,
+  chargeEnd: 0.16,
+  chargeEndDmg: 40,
+  chargeEndReach: 170,
+  chargeCooldown: 1.4,
 } as const;
 
 export const BOW = {
@@ -153,6 +184,45 @@ export const BOW = {
   /** half-angle of the fan (rad); each extra arrow of a style widens it by this share */
   volleySpread: 0.38,
   volleySpreadPerExtra: 0.06,
+  /** an arrow flies this long, and pushes this hard */
+  arrowLife: 1.1,
+  arrowKnock: 90,
+  /** Arc du Zéphyr (style): no charge, no Tir parfait; holding Attaque shoots rapidDmg every rapidEvery (± rapidJitter rad) */
+  rapidEvery: 0.14,
+  rapidDmg: 15,
+  rapidJitter: 0.06,
+  /** Corde Tendue on the Arc du Zéphyr: arrows come this many times faster (instead of the charge speed-up) */
+  rapidQuickMult: 1.35,
+} as const;
+
+/** Hache du Ressac: thrown, it comes back. Speeds in px/s. */
+export const AXE = {
+  /** Attaque: the axe flies out to range, then back to you, hitting each enemy once on each way */
+  throwDmg: 27,
+  range: 300,
+  speed: 1300,
+  r: 16,
+  knock: 140,
+  /** throwing pose, and the moment the axe leaves the hand */
+  throwDuration: 0.18,
+  throwHitAt: 0.06,
+  /** the axe is caught back within this distance */
+  catchR: 34,
+  /** Attaque puissante with the axe in hand: Fracas, a leap of slamLeap px that lands after slamTime */
+  slamDmg: 90,
+  slamR: 135,
+  slamLeap: 160,
+  slamTime: 0.32,
+  slamRecover: 0.18,
+  slamKnock: 420,
+  slamCooldown: 2.2,
+  /** with the axe in flight, the Attaque puissante recalls it instead: it comes back at recallSpeed, its way back hits × recallMult (same recharge) */
+  recallSpeed: 2200,
+  recallMult: 1.5,
+  dashStrike: 40,
+  /** Hache Ricochet (style): on its way out, it bounces to the nearest enemy within bounceRange, up to bounces times */
+  bounces: 3,
+  bounceRange: 260,
 } as const;
 
 /** Numbers of the forge upgrades (Marteau de la Forge). */
@@ -175,6 +245,18 @@ export const FORGE_VALUES = {
   bowTripleSpread: 0.13,
   /** Triple Tir: the side arrows hit for this share */
   bowTripleSide: 0.5,
+  /** Lame Volante: the wave's speed, radius, flight time and push */
+  waveSpeed: 900,
+  waveR: 34,
+  waveLife: 0.45,
+  waveKnock: 160,
+  /** Fracas Sismique: radius and damage of the Fracas */
+  axeQuakeR: 190,
+  axeQuakeDmg: 120,
+  /** Haches Jumelles: two axes, each dealing this share */
+  axeTwinMult: 0.65,
+  /** Rafale Furieuse on the Lance de Charge: the Charge's recharge × this */
+  spearMultiChargeCd: 0.65,
 } as const;
 
 /** Length of the spear flurry for this many thrusts. */
@@ -196,6 +278,13 @@ export const STYLE = {
   spear_guard: { cost: 180, dmgTaken: 0.8, finisher: 1.35, speed: -0.1 },
   bow_hawk: { cost: 120, perfectWindow: 2, perfectMult: 2.2, chargeSpeed: 0.8 },
   bow_rain: { cost: 180, volleyExtra: 4, specialCd: 0.8, spcDmg: 0.6 },
+  axe_breaker: { cost: 120, spcDmg: 1.4, specialCd: 0.8, atkDmg: 0.85 },
+  axe_tide: { cost: 180, atkSpeed: 1.25, dmgTaken: 1.15 },
+  // third styles: a new mechanic (SWORD.parry*, SPEAR.charge*, BOW.rapid*, AXE.bounce*) and a drawback
+  sword_parry: { cost: 220, mechanic: 'parry', dmgTaken: 1.1 },
+  spear_charge: { cost: 220, mechanic: 'charge', atkDmg: 0.9 },
+  bow_rapid: { cost: 220, mechanic: 'rapid', spcDmg: 0.8 },
+  axe_ricochet: { cost: 220, mechanic: 'ricochet', atkDmg: 0.9 },
 } as const;
 /** `npm test` fails if a style's theoretical DPS leaves this range around its base weapon's (src/dps.ts). */
 export const STYLE_DPS_RANGE = [0.85, 1.25] as const;
@@ -289,8 +378,11 @@ export const HIT_GRACE = {
   bullet: 0.75,
 } as const;
 
-/** Enemy bullets: lifetime when the attack sets none (s), launch speed of hovering blades (px/s). */
-export const BULLETS = { life: 6, launch: 500 } as const;
+/**
+ * Enemy bullets: lifetime when the attack sets none (s), launch speed of hovering blades (px/s).
+ * rays: a burst of bullets all around (guardians, Prisme) first shows each lane on the ground (length, half-width).
+ */
+export const BULLETS = { life: 6, launch: 500, rays: { length: 240, width: 5 } } as const;
 
 export const ELITE = {
   hp: 1.8,
@@ -451,13 +543,14 @@ export const DAILY = {
 export const META = {
   /** Vigueur: max HP per level */
   vigorHp: 10,
-  /** Puissance: damage per level, and the extra HP guardians get per level (to compensate) */
-  mightDmg: 0.06,
-  mightBossHp: 0.03,
+  /** Puissance: damage per level (against everything, guardians included) */
+  mightDmg: 0.05,
   /** Avarice: gold gained per level, and starting gold per level */
   greedGold: 0.25,
   greedStart: 40,
   /** Sursis: lives (see PLAYER.reviveHp) */
+  /** Fil du Destin: rerolls of a boon offer per adventure, per level */
+  rerollsPerLevel: 1,
 } as const;
 
 /** Altar prices, level by level: the number of prices is the number of levels. */
@@ -469,6 +562,7 @@ export const META_COST = {
   crystal: [120, 260],
   greed: [50, 110, 170],
   favor: [100, 200, 300],
+  reroll: [90, 180, 270],
 } as const;
 
 // ---------------------------------------------------------------- boon rarity
@@ -494,6 +588,8 @@ export const ROOMS = {
   waveSpread: 0.15,
   wavePerIndex: 0.6,
   waveMaxEnemies: 12,
+  /** at most this many supports (Chaman, Sonneur de Cor) in a wave */
+  maxSupports: 1,
   /** an elite costs this many times its budget */
   eliteCost: 2,
   /** waves per combat room: 'early' for the first rooms of the first biome, 'late' from lateFrom on */
@@ -539,6 +635,9 @@ export const MOB_STATS: Record<EnemyKind, MobStats> = {
   wisp: { hp: 52, r: 13, speed: 115, gold: 1 },
   sentinel: { hp: 105, r: 19, speed: 45, heavy: 0.7, ash: 2, gold: 2, armor: 0.3 },
   yeti: { hp: 210, r: 26, speed: 85, heavy: 0.65, ash: 4, gold: 3 },
+  // supports: frail, they stay back and make the others dangerous
+  shaman: { hp: 64, r: 15, speed: 115, ash: 2, gold: 2 },
+  horn: { hp: 78, r: 15, speed: 120, ash: 2, gold: 2 },
 };
 
 /** A random duration or distance: [min, max]. */
@@ -560,6 +659,8 @@ export const MOB_AI = {
     firstCd: [1.2, 2.2] as Range, cd: [4.5, 6] as Range, kite: [300, 440] as Range,
     /** raises skeletons while fewer than this many stand */
     maxMinions: 4, cast: 1, summons: 2, summonDist: [60, 130] as Range, minionSpawn: 0.3,
+    /** size of the mark where a skeleton is about to rise */
+    summonMark: 34,
     firstBolt: [1.5, 2.5] as Range, boltCd: [2.4, 3.4] as Range, boltSpeed: 190, boltR: 9, boltTurn: 0.9, boltLife: 4,
   },
   brute: { reach: 140, windup: 0.85, slamAhead: 55, slamR: 120, recover: 1 },
@@ -622,8 +723,8 @@ export const MOB_AI = {
     volleysPerDive: 2, dive: 0.4, swim: 1.1, swimDist: 340, swimSpeed: 260, surface: 0.35, afterSurface: [0.8, 1.4] as Range,
   },
   polyp: { biteEvery: 0.9, hitPad: 2 },
-  wolf: { firstCd: [1, 2] as Range, cd: [1.4, 2.4] as Range, kite: [150, 230] as Range, range: 330, crouch: 0.5, lockAt: 0.12, aimLine: 330, pounce: 0.32, pounceSpeed: 920, hitPad: 6, recover: 0.55 },
-  pup: { firstCd: [1, 2] as Range, cd: [1.4, 2.4] as Range, kite: [60, 120] as Range, range: 330, crouch: 0.4, lockAt: 0.12, aimLine: 220, pounce: 0.24, pounceSpeed: 920, hitPad: 6, recover: 0.55 },
+  wolf: { firstCd: [1, 2] as Range, cd: [1.4, 2.4] as Range, kite: [150, 230] as Range, range: 330, crouch: 0.5, lockAt: 0.12, pounce: 0.32, pounceSpeed: 920, hitPad: 6, recover: 0.55 },
+  pup: { firstCd: [1, 2] as Range, cd: [1.4, 2.4] as Range, kite: [60, 120] as Range, range: 330, crouch: 0.4, lockAt: 0.12, pounce: 0.24, pounceSpeed: 920, hitPad: 6, recover: 0.55 },
   wisp: {
     firstCd: [1.2, 2.2] as Range, cd: [2.2, 3] as Range, kite: [270, 420] as Range, charge: 0.6,
     /** a big shard that bursts into a fan this far before reaching you */
@@ -636,6 +737,19 @@ export const MOB_AI = {
     /** closer than this: a ground slam; farther: a thrown boulder */
     slamRange: 180, slamWindup: 0.8, slamR: 140, frostR: 95, frostLife: 2.8,
     throwWindup: 0.55, lead: 0.4, flight: 0.9, boulderR: 72, recover: 0.7,
+  },
+  shaman: {
+    firstCd: [1.5, 2.5] as Range, cd: [3.5, 4.5] as Range, kite: [300, 460] as Range,
+    /** chants for `chant`, then heals every wounded ally within healR (not itself, never a guardian) by heal × its max HP.
+     *  Any hit during the chant breaks it, and the next try comes after interruptedCd. */
+    chant: 1.1, healR: 240, heal: 0.3, interruptedCd: 2,
+    firstBolt: [1.5, 2.5] as Range, boltCd: [2.6, 3.6] as Range, boltSpeed: 230, boltR: 8, boltLife: 3.5,
+  },
+  horn: {
+    firstCd: [1.5, 2.5] as Range, cd: [6, 7.5] as Range, kite: [280, 440] as Range,
+    /** blows for `windup` (cannot be interrupted), then every enemy within rallyR, itself included,
+     *  acts rallyHaste times faster (moves, windups, recharges) for rallyTime */
+    windup: 0.9, rallyR: 280, rallyTime: 5, rallyHaste: 1.35,
   },
 } as const;
 
@@ -670,6 +784,7 @@ export const MOB_ATK = {
   wisp: { shard: atk('Éclat', 10, 2), splinters: atk('Éclats secondaires (×5)', 7, 2) },
   sentinel: { beams: atk('Rayons (×3)', 13, 2) },
   yeti: { slam: atk('Frappe de givre', 18, 3), boulder: atk('Bloc de glace', 14, 3), frost: atk('Plaque de givre', 5) },
+  shaman: { bolt: atk('Éclat de braise', 8, 2) },
 } as const;
 
 /** Every guardian attack (before BOSS.dmg and the curses). Index = biome. */
@@ -780,7 +895,8 @@ export const BOSS_AI = {
       souls: { skulls: ph(6, 8), volleys: ph(1, 2), speed: 190, lead: 0.7, spread: [0.36, 0.22], r: 11, turn: 2.1, life: 4.5, gap: 0.08, between: 0.35, end: 0.6 },
       /** graves at you and where you are heading (lead), plus a ring around her in phase 2 */
       graves: { count: ph(6, 8), lead: [0.15, 0.55], r: 70, delay: 0.7, gap: 0.26, ring: 8, ringDist: 200, ringR: 66, ringDelay: 0.9, end: 0.8 },
-      nova: { rings: 3, bullets: 20, twist: 0.16, speed: 210, r: 9, skullSpeed: 240, skullLead: 0.8, skullR: 11, skullTurn: 1.5, skullLife: 3, gap: 0.45, end: 0.4 },
+      /** warn: the lanes of the first ring show this long before it; each next ring's show during the gap */
+      nova: { warn: 0.55, rings: 3, bullets: 20, twist: 0.16, speed: 210, r: 9, skullSpeed: 240, skullLead: 0.8, skullR: 11, skullTurn: 1.5, skullLife: 3, gap: 0.45, end: 0.4 },
     },
     // ---- Vulkar
     {
@@ -791,7 +907,8 @@ export const BOSS_AI = {
       /** one meteor in aimedEvery falls where you are heading, the others scattered around you */
       meteors: { count: ph(11, 16), fall: [0.9, 1.2], aimedEvery: 3, lead: 0.8, scatter: [50, 260], r: 78, poolR: 50, poolLife: 2, gap: 0.13, end: 1 },
       /** rings of lava with a gap (half-width `gap`), never where you stand at first, then swinging by swing × π */
-      wave: { waves: ph(2, 3), windup: 0.35, bullets: 46, gap: 0.4, firstJitter: 0.4, swing: [0.6, 1], speed: 205, r: 10, between: 0.85, end: 0.5 },
+      /** the lanes (and the gap) show during the windup */
+      wave: { waves: ph(2, 3), windup: 0.5, bullets: 46, gap: 0.4, firstJitter: 0.4, swing: [0.6, 1], speed: 205, r: 10, between: 0.85, end: 0.5 },
       breath: { windup: 0.65, coneR: 400, coneW: 0.55, time: 1.9, turnRate: 1.3, every: 0.045, jitter: 0.17, speed: [380, 460], r: 9, life: 0.95, end: 0.45 },
       quake: { sets: ph(2, 3), lines: 6, length: 820, width: 30, delay: 0.85, between: 0.6, end: 0.7 },
     },
@@ -834,7 +951,8 @@ export const BOSS_AI = {
       /** aims for `aim`, stops tracking after lockAt of it, then charges */
       dash: { reps: ph(3, 4), aim: 0.5, lockAt: 0.7, lead: 0.25, time: 0.36, speed: 1500, hitPad: 8, recover: 0.25, end: 0.4 },
       /** a spinning spiral; phase 2 adds a second one turning the other way */
-      halo: { time: 2.6, spin: 2, every: 0.09, arms: 4, speed: 225, r: 8, arms2: 3, spin2: 1.3, speed2: 175, r2: 7, end: 0.5 },
+      /** the arms' starting lanes show for warn (× tempo) before the spiral starts */
+      halo: { warn: 0.6, time: 2.6, spin: 2, every: 0.09, arms: 4, speed: 225, r: 8, arms2: 3, spin2: 1.3, speed2: 175, r2: 7, end: 0.5 },
     },
   ],
 } as const;

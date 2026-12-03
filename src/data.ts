@@ -1,8 +1,8 @@
 // Static game data: weapons, forge upgrades, biomes, permanent upgrades.
-import { BOW, FORGE_VALUES, META, META_COST, PLAYER, ROOMS, SPEAR, SWORD } from './balance';
+import { AXE, BOW, FORGE_VALUES, META, META_COST, PLAYER, ROOMS, SPEAR, SWORD } from './balance';
 import { cleanCurses, type CurseRanks } from './curses';
 
-export type WeaponId = 'sword' | 'spear' | 'bow';
+export type WeaponId = 'sword' | 'spear' | 'bow' | 'axe';
 
 export interface WeaponDef {
   id: WeaponId;
@@ -38,6 +38,14 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     special: 'Volée : une gerbe de flèches en éventail.',
     color: '#c58bff',
   },
+  axe: {
+    id: 'axe',
+    name: 'Hache du Ressac',
+    desc: 'Une hache de marin lestée de plomb noir. Lancée, elle revient toujours à la main qui l’a jetée.',
+    attack: 'Lancer : la hache file, traverse les ennemis, puis revient vers vous en frappant de nouveau.',
+    special: 'Fracas : un bond qui écrase le sol. Si la hache est en vol, l’Attaque puissante la rappelle aussitôt, plus vite et plus fort.',
+    color: '#6fd6c0',
+  },
 };
 
 export interface ForgeDef { id: string; weapon: WeaponId; name: string; desc: string }
@@ -46,17 +54,21 @@ const F = FORGE_VALUES;
 const pc = (mult: number) => `${Math.round((mult - 1) * 100)}%`;
 export const FORGE: ForgeDef[] = [
   { id: 'sword_edge', weapon: 'sword', name: 'Tranchant Affûté', desc: `Vos Attaques infligent <b>+${pc(F.edgeMult)}</b> de dégâts.` },
-  { id: 'sword_nova', weapon: 'sword', name: 'Lame Orbitale', desc: `Votre Attaque puissante a <b>+${pc(F.novaReach / SWORD.whirlReach)}</b> de portée et inflige <b>+${pc(F.novaDmg / SWORD.whirlDmg)}</b> de dégâts.` },
+  { id: 'sword_nova', weapon: 'sword', name: 'Lame Orbitale', desc: `Votre Attaque puissante a <b>+${pc(F.novaReach / SWORD.whirlReach)}</b> de portée et inflige <b>+${pc(F.novaDmg / SWORD.whirlDmg)}</b> de dégâts (la riposte de Contre-Lame aussi).` },
   { id: 'sword_wave', weapon: 'sword', name: 'Lame Volante', desc: `Le 3e coup du combo projette une <b>onde tranchante</b> (<b>${F.waveDmg}</b> dégâts) qui traverse les ennemis.` },
   { id: 'sword_fast', weapon: 'sword', name: 'Frénésie', desc: `Vos Attaques sont <b>${pc(F.fastMult)}</b> plus rapides.` },
   { id: 'spear_edge', weapon: 'spear', name: 'Pointe Aiguisée', desc: `Vos Attaques infligent <b>+${pc(F.edgeMult)}</b> de dégâts.` },
-  { id: 'spear_multi', weapon: 'spear', name: 'Rafale Furieuse', desc: `Votre Attaque puissante enchaîne <b>${F.spearMultiCount} estocs</b> au lieu de ${SPEAR.flurryCount}.` },
+  { id: 'spear_multi', weapon: 'spear', name: 'Rafale Furieuse', desc: `Votre Attaque puissante enchaîne <b>${F.spearMultiCount} estocs</b> au lieu de ${SPEAR.flurryCount} (Lance de Charge : la Charge se recharge <b>${Math.round((1 - F.spearMultiChargeCd) * 100)}%</b> plus vite).` },
   { id: 'spear_spin', weapon: 'spear', name: 'Tourbillon', desc: `Le coup tournoyant inflige <b>+${pc(F.spearSpinDmg / SPEAR.spin)}</b> de dégâts et a <b>+${pc(F.spearSpinReach / SPEAR.spinReach)}</b> de portée.` },
   { id: 'spear_fast', weapon: 'spear', name: 'Lance Vive', desc: `Vos Attaques sont <b>${pc(F.fastMult)}</b> plus rapides.` },
   { id: 'bow_pierce', weapon: 'bow', name: 'Flèches Perforantes', desc: 'Vos flèches <b>traversent</b> tous les ennemis.' },
   { id: 'bow_triple', weapon: 'bow', name: 'Triple Tir', desc: `Votre tir chargé décoche <b>${F.bowTripleCount} flèches</b> (celles des côtés infligent <b>${Math.round(F.bowTripleSide * 100)}%</b> des dégâts).` },
   { id: 'bow_volley', weapon: 'bow', name: 'Salve Étendue', desc: `Votre Volée décoche <b>${F.bowVolleyCount} flèches</b> et inflige <b>+${pc(F.bowVolleyDmg / BOW.volleyDmg)}</b> de dégâts.` },
-  { id: 'bow_quick', weapon: 'bow', name: 'Corde Tendue', desc: `Votre Attaque se charge <b>${Math.round((1 - 1 / F.bowQuickMult) * 100)}%</b> plus vite.` },
+  { id: 'axe_edge', weapon: 'axe', name: 'Fil du Ressac', desc: `Vos Attaques infligent <b>+${pc(F.edgeMult)}</b> de dégâts.` },
+  { id: 'axe_twin', weapon: 'axe', name: 'Haches Jumelles', desc: `Vous portez <b>2 haches</b> : lancez la seconde pendant que la première vole. Chacune inflige <b>${Math.round(F.axeTwinMult * 100)}%</b> des dégâts.` },
+  { id: 'axe_quake', weapon: 'axe', name: 'Fracas Sismique', desc: `Votre Fracas a <b>+${pc(F.axeQuakeR / AXE.slamR)}</b> de portée et inflige <b>+${pc(F.axeQuakeDmg / AXE.slamDmg)}</b> de dégâts.` },
+  { id: 'axe_fast', weapon: 'axe', name: 'Bras Vif', desc: `Vos Attaques sont <b>${pc(F.fastMult)}</b> plus rapides (lancer et vol de la hache).` },
+  { id: 'bow_quick', weapon: 'bow', name: 'Corde Tendue', desc: `Votre Attaque se charge <b>${Math.round((1 - 1 / F.bowQuickMult) * 100)}%</b> plus vite (Arc du Zéphyr : <b>${pc(BOW.rapidQuickMult)}</b> de flèches en plus).` },
 ];
 
 export type EnemyKind =
@@ -64,7 +76,11 @@ export type EnemyKind =
   | 'charger' | 'bomber' | 'salamander' | 'golem' | 'magmalet' // Fournaise
   | 'toad' | 'jelly' | 'crab' | 'siren' | 'polyp' // Abysses
   | 'wolf' | 'wisp' | 'sentinel' | 'yeti' | 'pup' // Cimes de Givre
-  | 'knight' | 'seraph' | 'diver' | 'prism'; // Citadelle
+  | 'knight' | 'seraph' | 'diver' | 'prism' // Citadelle
+  | 'shaman' | 'horn'; // supports (several biomes)
+
+/** Enemies that help the others rather than attack: never more than ROOMS.maxSupports in a wave. */
+export const SUPPORT_KINDS: EnemyKind[] = ['shaman', 'horn'];
 
 export type Theme = 'crypt' | 'forge' | 'abyss' | 'frost' | 'citadel';
 
@@ -121,6 +137,7 @@ export const BIOMES: BiomeDef[] = [
       { kind: 'bomber', w: 3, cost: 1, minDepth: 0 },
       { kind: 'salamander', w: 3, cost: 1.5, minDepth: 0 },
       { kind: 'golem', w: 1.6, cost: 3, minDepth: 2 },
+      { kind: 'shaman', w: 1.2, cost: 2, minDepth: 2 },
     ],
     summons: ['magmalet', 'magmalet', 'bomber'],
     bossName: 'Vulkar', bossTitle: 'Colosse de Braise',
@@ -155,6 +172,7 @@ export const BIOMES: BiomeDef[] = [
       { kind: 'wisp', w: 2.5, cost: 1.5, minDepth: 0 },
       { kind: 'sentinel', w: 2, cost: 2, minDepth: 1 },
       { kind: 'yeti', w: 1.5, cost: 3, minDepth: 2 },
+      { kind: 'horn', w: 1.4, cost: 2, minDepth: 1 },
     ],
     summons: ['pup', 'pup', 'wolf'],
     bossName: 'Hrimgar', bossTitle: 'Roi de l’Hiver Éternel',
@@ -172,6 +190,7 @@ export const BIOMES: BiomeDef[] = [
       { kind: 'seraph', w: 3, cost: 1.5, minDepth: 0 },
       { kind: 'diver', w: 3, cost: 1, minDepth: 0 },
       { kind: 'prism', w: 2, cost: 2.5, minDepth: 1 },
+      { kind: 'shaman', w: 1.2, cost: 2, minDepth: 2 },
     ],
     summons: ['diver', 'diver', 'seraph'],
     bossName: 'Aethon', bossTitle: 'le Souverain Déchu',
@@ -195,6 +214,7 @@ export const META_UPGRADES: MetaUpgrade[] = [
   { id: 'crystal', name: 'Second Orbe', icon: '●', ...prices('crystal'), desc: (l) => `+1 munition de Sort par niveau (actuel : +${l})` },
   { id: 'greed', name: 'Avarice', icon: '¤', ...prices('greed'), desc: (l) => `+${Math.round(META.greedGold * 100)}% d’or gagné et +${META.greedStart} or de départ par niveau (actuel : +${Math.round(l * META.greedGold * 100)}%)` },
   { id: 'favor', name: 'Faveur Divine', icon: '✦', ...prices('favor'), desc: (l) => `Bienfaits rares plus fréquents (niveau ${l})` },
+  { id: 'reroll', name: 'Fil du Destin', icon: '↻', ...prices('reroll'), desc: (l) => `+${META.rerollsPerLevel} relance par aventure et par niveau : remplace une offre de bienfaits (ou de Fruit d’Éther) par une nouvelle (actuel : ${l * META.rerollsPerLevel})` },
 ];
 
 /** One finished Défi du jour. */

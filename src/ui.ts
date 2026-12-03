@@ -582,7 +582,7 @@ export class UI {
     this.onBack = onBack;
   }
 
-  boonChoice(offers: Offer[], owned: OwnedBoon[], onPick: (o: Offer) => void, title?: string, quote?: string | null) {
+  boonChoice(offers: Offer[], owned: OwnedBoon[], onPick: (o: Offer) => void, title?: string, quote?: string | null, reroll?: { left: number; go: () => void }) {
     const god = GODS[offers[0].def.god];
     const head = title ?? `${god.name}, ${god.title}`;
     this.show(`
@@ -620,8 +620,10 @@ export class UI {
             ${foot}
           </div>`;
         }).join('')}
-      </div>`);
+      </div>
+      ${reroll ? `<button class="btn reroll" data-nav id="b-reroll">↻ Relancer l’offre <span class="dim">(${reroll.left} restante${reroll.left > 1 ? 's' : ''})</span></button>` : ''}`);
     this.bind('.card.boon', (_el, i) => onPick(offers[i]));
+    if (reroll) this.bind('#b-reroll', () => reroll.go());
   }
 
   /** Warning popup: a third boon in a full slot must replace one of the two. */
@@ -855,7 +857,7 @@ export class UI {
         <div class="prep">
           <div class="tcol">
             <div class="sect">Arme</div>
-            <div class="tgrid three">${Object.values(WEAPONS).map((w) => `
+            <div class="tgrid two">${Object.values(WEAPONS).map((w) => `
               <button class="tchip pw ${cfg.weapon === w.id ? 'on' : ''}" data-nav data-weapon="${w.id}" style="--c:${w.color}"><img src="${sprites.weaponIcon(w.id)}" alt=""><b>${w.name}</b></button>`).join('')}</div>
             <div class="pdesc">${WEAPONS[cfg.weapon].desc}</div>
             <div class="sect">Style <span class="dim">— achetés avec des cendres (✦ ${meta.ash})</span></div>
@@ -1001,10 +1003,10 @@ export class UI {
               <button class="tchip boss ${cfg.boss === i ? 'on' : ''}" data-nav data-boss="${i}">
                 <b>${B.bossName}</b><small>${B.bossTitle}</small><small class="dim">${B.name}</small></button>`).join('')}</div>
             <div class="sect">Arme</div>
-            <div class="tgrid three">${Object.values(WEAPONS).map((w) => `
+            <div class="tgrid two">${Object.values(WEAPONS).map((w) => `
               <button class="tchip ${cfg.weapon === w.id ? 'on' : ''}" data-nav data-weapon="${w.id}" style="--c:${w.color}">${w.name}</button>`).join('')}</div>
             <div class="sect">Style <span class="dim">— tous disponibles ici, même ceux pas encore achetés</span></div>
-            <div class="tgrid three">${STYLES.filter((s) => s.weapon === cfg.weapon).map((s) => `
+            <div class="tgrid two">${STYLES.filter((s) => s.weapon === cfg.weapon).map((s) => `
               <button class="tchip ${cfg.style === s.id ? 'on' : ''}" data-nav data-style="${s.id}" style="--c:#e8d27a" title="${esc(strip(s.desc))}">${s.name}</button>`).join('')}</div>
             <div class="sect">Forge</div>
             <div class="tgrid two">${forge.map((f) => `
