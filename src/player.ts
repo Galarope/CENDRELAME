@@ -1,5 +1,6 @@
 import { audio } from './audio';
-import { AXE, BOW, CAST, CYCLONE_WINDOW, FORGE_VALUES, META, PLAYER, SPEAR, STORM, SWORD, flurryDuration, volleySpread } from './balance';
+import { AXE, BOW, CAST, CYCLONE_WINDOW, FORGE_VALUES, META, PLAYER, SPEAR, STORM, SURVIVOR, SWORD, flurryDuration, volleySpread } from './balance';
+import type { PerkRanks } from './perks';
 import { effectiveValue, type Element, type OwnedBoon, type Slot } from './boons';
 import { curseValue, type CurseRanks } from './curses';
 import { metaLvl, type MetaSave, type WeaponId } from './data';
@@ -114,6 +115,8 @@ export class Player {
   style: StyleDef;
   boons: OwnedBoon[] = [];
   forge = new Set<string>();
+  /** mode survie: aptitudes taken during this run */
+  perks: PerkRanks = {};
   stats: Stats = this.emptyStats();
   alive = true;
 
@@ -142,6 +145,11 @@ export class Player {
     s.castMax = 1 + metaLvl(m, 'crystal');
     s.speed += metaLvl(m, 'stride') * META.strideSpeed;
     s.crit += metaLvl(m, 'keen') * META.keenCrit;
+    // mode survie aptitudes
+    const pk = this.perks;
+    s.dashMax += pk.dash ?? 0;
+    s.castMax += pk.cast ?? 0;
+    s.speed += (pk.speed ?? 0) * SURVIVOR.perks.speed.value;
     const f = this.forge;
     if (f.has('sword_edge') || f.has('spear_edge') || f.has('axe_edge')) s.atkMult *= FORGE_VALUES.edgeMult;
     if (f.has('sword_fast') || f.has('spear_fast') || f.has('axe_fast')) s.atkSpeed = FORGE_VALUES.fastMult;

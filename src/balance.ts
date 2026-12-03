@@ -309,7 +309,7 @@ export const CHAIN = { bounces: 3, range: 280 } as const;
 /** Radius of the Ruée boon blasts; Rafale dash knockback. */
 export const DASH_BLAST = {
   radius: 135,
-  windKnock: 650,
+  windKnock: 780,
   /** knockback of the other blasts */
   knock: 80,
   /** a fire blast also burns for this share of its damage */
@@ -645,6 +645,31 @@ export const MOB_STATS: Record<EnemyKind, MobStats> = {
   wisp: { hp: 52, r: 13, speed: 115, gold: 1 },
   sentinel: { hp: 105, r: 19, speed: 45, heavy: 0.7, ash: 2, gold: 2, armor: 0.3 },
   yeti: { hp: 210, r: 26, speed: 85, heavy: 0.65, ash: 4, gold: 3 },
+  // Jardins Putrides
+  pumpkin: { hp: 60, r: 16, speed: 120, gold: 1 },
+  sporecap: { hp: 120, r: 22, speed: 55, heavy: 0.5, ash: 2, gold: 2 },
+  gardener: { hp: 50, r: 15, speed: 110, gold: 1 },
+  thornling: { hp: 22, r: 11, speed: 175, speedPerBiome: 8 },
+  // Mines Hurlantes
+  sapper: { hp: 48, r: 14, speed: 125, gold: 1 },
+  burrower: { hp: 58, r: 15, speed: 100, gold: 1 },
+  foreman: { hp: 190, r: 26, speed: 85, heavy: 0.7, ash: 3, gold: 3 },
+  crossbow: { hp: 46, r: 15, speed: 110, gold: 1 },
+  // Bourbier Pestilentiel
+  plaguedoc: { hp: 64, r: 15, speed: 110, ash: 2, gold: 1 },
+  bloater: { hp: 160, r: 26, speed: 70, heavy: 0.65, ash: 3, gold: 2 },
+  witch: { hp: 60, r: 15, speed: 105, ash: 2, gold: 1 },
+  leech: { hp: 26, r: 11, speed: 160, speedPerBiome: 6 },
+  // Bois d'Ombrelune
+  ranger: { hp: 60, r: 15, speed: 130, gold: 1 },
+  dryad: { hp: 80, r: 16, speed: 90, ash: 2, gold: 2 },
+  treant: { hp: 220, r: 27, speed: 75, heavy: 0.75, ash: 4, gold: 3 },
+  moth: { hp: 30, r: 12, speed: 160 },
+  // Néant Murmurant
+  voidimp: { hp: 55, r: 14, speed: 130, gold: 1 },
+  blob: { hp: 170, r: 24, speed: 80, heavy: 0.6, ash: 3, gold: 2 },
+  splitling: { hp: 30, r: 12, speed: 165, speedPerBiome: 6 },
+  astromancer: { hp: 70, r: 15, speed: 105, ash: 2, gold: 1 },
   // supports: frail, they stay back and make the others dangerous
   shaman: { hp: 64, r: 15, speed: 115, ash: 2, gold: 2 },
   horn: { hp: 78, r: 15, speed: 120, ash: 2, gold: 2 },
@@ -755,6 +780,47 @@ export const MOB_AI = {
     chant: 1.1, healR: 240, heal: 0.3, interruptedCd: 2,
     firstBolt: [1.5, 2.5] as Range, boltCd: [2.6, 3.6] as Range, boltSpeed: 230, boltR: 8, boltLife: 3.5,
   },
+  // ---- Jardins Putrides
+  /** rolls in a straight line (warning as long as the roll), bounces off a wall up to `bounces` times */
+  pumpkin: { firstCd: [1, 2] as Range, cd: [1.4, 2.2] as Range, range: 380, windup: 0.6, roll: 0.7, rollSpeed: 560, bounces: 1, hitPad: 6, recover: 0.8 },
+  /** swells when you come near, then puffs a cloud of spores (a lingering pool); bursts into one on death */
+  sporecap: { reach: 170, inflate: 0.75, puffR: 115, cloudR: 90, cloudLife: 2.4, recover: 1, deathCloudR: 80 },
+  /** sows seeds in a line toward you: they burst one after the other */
+  gardener: { firstCd: [1.2, 2.2] as Range, cd: [2.6, 3.4] as Range, kite: [260, 420] as Range, range: 600, aim: 0.5, seeds: 3, seedGap: 110, seedR: 52, flight: 0.7, flightStep: 0.18 },
+  /** small biters (also Sangsue, Phalène, Rejeton informe): a short lunge */
+  thornling: { reach: 60, windup: 0.3, lunge: 0.15, lungeSpeed: 500, hitPad: 4, recover: 0.5 },
+  // ---- Mines Hurlantes
+  /** throws a bomb that lies on the ground for `fuse`, then blows */
+  sapper: { firstCd: [1, 2] as Range, cd: [2.8, 3.6] as Range, kite: [220, 380] as Range, range: 520, aim: 0.4, flight: 0.7, lead: 0.4, fuse: 1, blastR: 95 },
+  /** digs in (untargetable), tunnels toward you, then erupts under where it stands */
+  burrower: { firstCd: [0.8, 1.6] as Range, cd: [2, 3] as Range, range: 650, digIn: 0.35, tunnel: 1.3, tunnelSpeed: 230, warn: 0.55, eruptR: 80, rise: 0.3, recover: 0.7 },
+  /** two swings: a cone, then a wider one */
+  foreman: { reach: 130, windup: 0.6, coneR: 150, coneW: 1, windup2: 0.45, cone2R: 175, cone2W: 1.5, recover: 1 },
+  crossbow: { firstCd: [1.2, 2] as Range, cd: [2.2, 3] as Range, kite: [300, 480] as Range, range: 760, aim: 0.75, lockAt: 0.25, bolts: 3, spread: 0.16, boltSpeed: 600, boltR: 7 },
+  // ---- Bourbier Pestilentiel
+  /** a lobbed flask: a pool where it lands and a ring of slow bubbles */
+  plaguedoc: { firstCd: [1.2, 2.2] as Range, cd: [2.6, 3.4] as Range, kite: [260, 420] as Range, range: 620, aim: 0.5, flight: 0.8, lead: 0.35, flaskR: 70, poolR: 60, poolLife: 2.4, bubbles: 6, bubbleSpeed: 130, bubbleR: 8, bubbleLife: 3 },
+  /** slams the ground; on death it swells for `fuse`, then bursts into a pool */
+  bloater: { reach: 120, windup: 0.75, slamAhead: 40, slamR: 105, recover: 1, fuse: 0.7, blastR: 120, poolR: 85, poolLife: 3 },
+  /** hexes where you stand, one after the other */
+  witch: { firstCd: [1.2, 2.2] as Range, cd: [2.6, 3.4] as Range, kite: [280, 440] as Range, range: 700, chant: 0.5, hexes: 3, hexGap: 0.32, hexR: 62, hexDelay: 0.7 },
+  leech: { reach: 55, windup: 0.3, lunge: 0.16, lungeSpeed: 520, hitPad: 4, recover: 0.45 },
+  // ---- Bois d'Ombrelune
+  /** a fan of arrows; leaps away when you get within evadeRange */
+  ranger: { firstCd: [1, 2] as Range, cd: [1.8, 2.6] as Range, kite: [300, 460] as Range, range: 760, aim: 0.6, lockAt: 0.2, arrows: 3, spread: 0.2, arrowSpeed: 560, arrowR: 7, evadeRange: 150, evade: 0.3, evadeDist: 220, evadeCd: 2.5 },
+  /** lines of roots marching toward you, each step turning at most `turn` rad toward where you stand */
+  dryad: { firstCd: [1.4, 2.4] as Range, cd: [2.8, 3.6] as Range, kite: [300, 460] as Range, channel: 0.6, lines: 2, spread: 0.35, steps: 7, spacing: 70, r: 40, delay: 0.55, stepDelay: 0.11, turn: 0.35 },
+  /** a slam within reach; farther, three shockwaves in a fan */
+  treant: { firstCd: [1, 1.8] as Range, cd: [2, 2.8] as Range, reach: 150, slamWindup: 0.85, slamR: 135, range: 560, waveWindup: 0.75, waves: 3, waveSpread: 0.4, waveLength: 520, waveWidth: 22, recover: 0.8 },
+  moth: { reach: 110, windup: 0.35, lunge: 0.22, lungeSpeed: 640, hitPad: 4, recover: 0.6 },
+  // ---- Néant Murmurant
+  /** vanishes, reappears behind you and slashes */
+  voidimp: { firstCd: [1, 2] as Range, cd: [2.2, 3] as Range, range: 700, vanish: 0.3, behind: 90, windup: 0.45, coneR: 110, coneW: 0.9, appear: 0.2, recover: 0.6 },
+  /** engulfs around itself; splits into `splits` Rejetons informes on death */
+  blob: { reach: 110, windup: 0.6, slamR: 95, recover: 0.8, splits: 3, splitSpawn: 0.25 },
+  splitling: { reach: 60, windup: 0.3, lunge: 0.15, lungeSpeed: 520, hitPad: 4, recover: 0.5 },
+  /** a slow star that bursts into a ring of shards after `burstAfter` (or on a wall) */
+  astromancer: { firstCd: [1.2, 2.2] as Range, cd: [2.4, 3.2] as Range, kite: [300, 460] as Range, range: 720, channel: 0.6, orbSpeed: 200, orbR: 13, burstAfter: 1.2, burstN: 10, burstSpeed: 210, burstR: 7 },
   horn: {
     firstCd: [1.5, 2.5] as Range, cd: [6, 7.5] as Range, kite: [280, 440] as Range,
     /** blows for `windup` (cannot be interrupted), then every enemy within rallyR, itself included,
@@ -795,6 +861,26 @@ export const MOB_ATK = {
   sentinel: { beams: atk('Rayons (×3)', 13, 2) },
   yeti: { slam: atk('Frappe de givre', 18, 3), boulder: atk('Bloc de glace', 14, 3), frost: atk('Plaque de givre', 5) },
   shaman: { bolt: atk('Éclat de braise', 8, 2) },
+  pumpkin: { roll: atk('Roulade', 9, 2) },
+  sporecap: { puff: atk('Bouffée de spores', 10, 2), cloud: atk('Nuage de spores', 5) },
+  gardener: { seed: atk('Graine', 9, 2) },
+  thornling: { bite: atk('Morsure', 5, 2) },
+  sapper: { blast: atk('Bombe', 14, 3) },
+  burrower: { erupt: atk('Surgissement', 12, 3) },
+  foreman: { swing: atk('Coup de pioche', 14, 3), swing2: atk('Revers', 16, 3) },
+  crossbow: { bolt: atk('Carreaux (×3)', 9, 2) },
+  plaguedoc: { flask: atk('Fiole', 11, 2), pool: atk('Flaque putride', 5), bubbles: atk('Bulles (×6)', 8, 2) },
+  bloater: { slam: atk('Frappe', 15, 3), blast: atk('Éclatement (mort)', 16, 3), pool: atk('Flaque putride', 6) },
+  witch: { hex: atk('Maléfices (×3)', 12, 2) },
+  leech: { bite: atk('Morsure', 6, 2) },
+  ranger: { arrow: atk('Flèches (×3)', 10, 2) },
+  dryad: { roots: atk('Racines', 12, 2) },
+  treant: { slam: atk('Frappe', 17, 3), wave: atk('Onde de racines (×3)', 13, 3) },
+  moth: { bite: atk('Piqué', 7, 2) },
+  voidimp: { slash: atk('Entaille', 12, 2) },
+  blob: { slam: atk('Engloutissement', 15, 3) },
+  splitling: { bite: atk('Morsure', 7, 2) },
+  astromancer: { orb: atk('Étoile', 11, 2), shards: atk('Éclats d’étoile (×10)', 9, 2) },
 } as const;
 
 /** Every guardian attack (before BOSS.dmg and the curses). Index = biome. */
@@ -826,6 +912,31 @@ export const BOSS_ATK = [
   {
     blades: atk('Lames suspendues', 12), beams: atk('Rayons', 15), judgment: atk('Jugement (damier)', 16),
     dash: atk('Charge éclair', 16), halo: atk('Halo (spirale)', 12),
+  },
+  // Gorgoth
+  {
+    vines: atk('Ronces', 13), stomp: atk('Piétinement', 15), stompRing: atk('Piétinement (épines)', 9), seeds: atk('Graines', 12),
+    seedPool: atk('Graines (ronciers)', 5), charge: atk('Charge', 14), spores: atk('Spores (anneaux)', 10),
+  },
+  // Gromm
+  {
+    drill: atk('Forage (impact)', 18), drillRing: atk('Forage (éclats de roche)', 10), dynamite: atk('Dynamite', 15),
+    dynamiteShard: atk('Dynamite (éclats)', 9), cavein: atk('Éboulement', 14), carts: atk('Wagonnets', 14), sweep: atk('Moulinet', 16),
+  },
+  // Malvoisin
+  {
+    flasks: atk('Fioles', 14), flaskPool: atk('Fioles (flaques)', 6), swarm: atk('Nuée', 11), syringes: atk('Seringues', 10),
+    retreatRing: atk('Repli (bulles)', 10), retreatPool: atk('Repli (flaque)', 6), plague: atk('Peste (anneaux)', 11),
+  },
+  // Lunelle
+  {
+    moonfall: atk('Pluie de lune', 13), crescents: atk('Croissants', 12), roots: atk('Racines', 14), flit: atk('Envol (étoiles)', 10),
+    stars: atk('Ronde d’étoiles', 12),
+  },
+  // Nyxar
+  {
+    well: atk('Puits (anneaux)', 10), implode: atk('Puits (implosion)', 18), lances: atk('Lances du Néant', 16), echoes: atk('Échos', 11),
+    rift: atk('Déchirure', 16), riftRays: atk('Déchirure (éclats)', 11), nova: atk('Ondes du Néant', 12),
   },
 ] as const;
 
@@ -964,5 +1075,140 @@ export const BOSS_AI = {
       /** the arms' starting lanes show for warn (× tempo) before the spiral starts */
       halo: { warn: 0.6, time: 2.6, spin: 2, every: 0.09, arms: 4, speed: 225, r: 8, arms2: 3, spin2: 1.3, speed2: 175, r2: 7, end: 0.5 },
     },
+    // ---- Gorgoth
+    {
+      r: 46, speed: 105,
+      w: { vines: 3, stomp: 2, seeds: 2, charge: 2, spores: 2, summon: 1 },
+      /** lines of thorns from him: one at you, the others spread around it */
+      vines: { reps: ph(1, 2), lines: ph(3, 5), spread: 0.32, length: 620, width: 26, delay: 0.8, gap: 0.45, end: 0.6 },
+      /** a stomp all around him; phase 2 adds a ring of thorns */
+      stomp: { windup: 0.75, r: 175, ring: ph(0, 12), ringSpeed: 200, ringR: 9, recover: 0.6 },
+      /** seeds at you, where you are heading and around: each leaves a thorn patch */
+      seeds: { count: ph(6, 8), lead: [0.15, 0.6], scatter: [40, 220], r: 66, flight: [0.8, 1.1], poolR: 55, poolLife: 2.5, gap: 0.14, end: 0.8 },
+      /** aims for `aim`, stops tracking after lockAt of it, then charges */
+      charge: { reps: ph(2, 3), aim: 0.55, lockAt: 0.7, lead: 0.2, time: 0.42, speed: 1150, hitPad: 8, recover: 0.35, end: 0.4 },
+      spores: { warn: 0.6, rings: 2, bullets: 16, twist: 0.2, speed: 170, r: 10, gap: 0.6, end: 0.5 },
+    },
+    // ---- Gromm
+    {
+      r: 48, speed: 95,
+      w: { drill: 3, dynamite: 2, cavein: 2, carts: 2, sweep: 2, summon: 1 },
+      /** digs in, his mound follows you for `follow` of the time, then he bursts out */
+      drill: { reps: ph(1, 2), sink: 0.4, time: 1.1, follow: 0.65, r: 130, ring: 12, ringTwist: 0.25, ringSpeed: 240, ringR: 9, recover: 0.6 },
+      /** sticks of dynamite at you and around; phase 2: each blast throws shards */
+      dynamite: { count: ph(5, 7), lead: [0.2, 0.6], scatter: [60, 240], flight: [0.7, 1], fuse: 0.9, r: 95, shards: ph(0, 6), shardSpeed: 220, shardR: 7, gap: 0.18, end: 0.8 },
+      /** rows of falling rock across the arena, one after the other, each with a way through (half-width `gap`, within gapSpread of you) */
+      cavein: { rows: ph(3, 5), spacing: 150, gap: 110, gapSpread: 260, width: 34, delay: 0.9, stepDelay: 0.35, end: 0.7 },
+      /** rails light up across the arena where you are and on both sides, then the carts pass */
+      carts: { reps: 2, lead: 0.3, lines: ph(3, 5), spacing: 170, width: 30, delay: 0.8, gap: 0.6, end: 0.6 },
+      sweep: { spins: ph(1, 2), windup: 0.7, r: 210, gap: 0.4, recover: 0.6 },
+    },
+    // ---- Malvoisin
+    {
+      r: 40, speed: 115,
+      w: { flasks: 3, swarm: 2, syringes: 2, retreat: 2, plague: 2, summon: 1 },
+      flasks: { count: ph(5, 7), lead: [0.2, 0.6], scatter: [40, 220], flight: [0.75, 1.05], r: 72, poolR: 62, poolLife: 2.8, gap: 0.16, end: 0.8 },
+      /** slow homing bubbles */
+      swarm: { volleys: ph(2, 3), n: 5, spread: 0.5, speed: 150, r: 10, turn: 1.4, life: 4.5, between: 0.45, end: 0.7 },
+      syringes: { volleys: ph(3, 4), n: 5, spread: 0.14, speed: 480, r: 6, lead: 0.8, between: 0.32, end: 0.6 },
+      /** leaps away from you, leaving a pool and a ring of bubbles where he stood */
+      retreat: { windup: 0.35, time: 0.5, dist: 360, spread: 0.9, ring: 12, ringSpeed: 190, ringR: 8, poolR: 90, poolLife: 3, end: 0.5 },
+      plague: { warn: 0.6, rings: ph(2, 3), bullets: 18, twist: 0.17, speed: 200, r: 9, gap: 0.5, end: 0.5 },
+    },
+    // ---- Lunelle
+    {
+      r: 42, speed: 120,
+      w: { moonfall: 3, crescents: 2, roots: 2, flit: 2, stars: 2, summon: 1 },
+      /** one shaft in aimedEvery falls where you are heading, the others scattered around you */
+      moonfall: { count: ph(14, 20), aimedEvery: 3, lead: 0.7, scatter: [30, 260], r: 58, fall: [0.8, 1.1], gap: 0.09, end: 0.9 },
+      /** arcs of bullets (`arc` rad wide) aimed at you */
+      crescents: { waves: ph(3, 4), n: 9, arc: 1.1, speed: 260, r: 9, lead: 0.7, windup: 0.35, between: 0.55, end: 0.6 },
+      /** lines of roots marching toward you, each step turning at most `turn` rad */
+      roots: { lines: ph(2, 3), spread: 0.6, steps: 9, spacing: 72, r: 44, delay: 0.5, stepDelay: 0.12, turn: 0.45, end: 0.6 },
+      /** vanishes to a spot `dist` from you; where she stood, a burst of stars */
+      flit: { reps: ph(1, 2), vanish: 0.25, dist: [320, 460], burst: 14, burstSpeed: 230, burstR: 8, warn: 0.45, appear: 0.25, recover: 0.3 },
+      stars: { warn: 0.6, time: 2.4, spin: 1.7, every: 0.1, arms: 5, speed: 210, r: 8, end: 0.5 },
+    },
+    // ---- Nyxar
+    {
+      r: 46, speed: 110,
+      w: { well: 2, lances: 3, echoes: 2, rift: 2, nova: 2, summon: 1 },
+      /** a well where you are heading: pulls you in (px/s) and spits rings, then implodes */
+      well: { warn: 0.7, lead: 0.4, r: 110, time: ph(2.4, 3), pull: 70, ringEvery: 0.5, ringN: 10, ringSpeed: 170, ringR: 8, implodeR: 130, implodeDelay: 0.6, end: 0.6 },
+      /** two lances crossing where you stand, again and again */
+      lances: { reps: ph(3, 4), lead: 0.3, length: 1200, width: 24, delay: 0.7, gap: 0.4, end: 0.6 },
+      /** echoes of him appear around you and each fires an aimed volley */
+      echoes: { count: ph(2, 3), dist: 300, windup: 0.7, shots: 5, spread: 0.18, speed: 340, r: 8, lead: 0.85, end: 0.7 },
+      rift: { windup: 0.6, coneR: 260, coneW: 1.3, rays: 12, raySpeed: 240, rayR: 8, recover: 0.5 },
+      /** rings with a way through (half-width `gap` rad), never where you stand */
+      nova: { waves: ph(2, 3), windup: 0.5, bullets: 40, gap: 0.45, swing: [0.6, 1] as Range, speed: 200, r: 10, between: 0.8, end: 0.5 },
+    },
   ],
+} as const;
+
+// ---------------------------------------------------------------- mode sans fin
+/** After the last guardian, the adventure can go on: circle after circle until death. */
+export const ENDLESS = {
+  /** enemies: extra HP and damage per room crossed in the mode sans fin */
+  hpPerRoom: 0.05,
+  dmgPerRoom: 0.025,
+  /** guardians: HP of the last one, + this share per circle past it */
+  bossHpPerCircle: 0.3,
+} as const;
+
+// ---------------------------------------------------------------- mode survie
+/** Survie: an open arena, endless waves; levels give boons. No reward. */
+export const SURVIVOR = {
+  arenaW: 2400,
+  arenaH: 1800,
+  /** seconds between two spawns: from the first value to the second over spawnRamp seconds */
+  spawnEvery: [1.5, 0.35] as Range,
+  spawnRamp: 360,
+  /** enemies spawned at once: from the first value to the second over the same ramp */
+  spawnGroup: [1, 4] as Range,
+  /** enemies alive at most: from the first value to the second over maxRamp seconds */
+  maxAlive: [10, 45] as Range,
+  maxRamp: 480,
+  /** how far from you they appear (px) */
+  spawnDist: [620, 820] as Range,
+  /** the enemies come from the circles up to floor(time / tierEvery) (and hit as hard) */
+  tierEvery: 90,
+  /** enemies: extra HP per minute survived */
+  hpPerMinute: 0.12,
+  /** enemies (guardians included) hit at dmgStart × their usual damage at first, + dmgPerMinute per minute survived */
+  dmgStart: 0.5,
+  dmgPerMinute: 0.06,
+  /** chance that a spawn is an elite: from the first value to the second over eliteRamp seconds */
+  eliteChance: [0.02, 0.25] as Range,
+  eliteRamp: 600,
+  /** a guardian every bossEvery seconds, with this share of its HP; spawns slow to bossSpawnMult meanwhile */
+  bossEvery: 150,
+  bossHp: 0.45,
+  bossSpawnMult: 0.35,
+  /** experience: per ash an enemy carries, elites and guardians × these */
+  xpPerAsh: 1,
+  xpElite: 3,
+  xpBoss: 25,
+  /** experience for level n → n + 1: xpBase × xpGrowth^(n − 1) */
+  xpBase: 5,
+  xpGrowth: 1.2,
+  /** experience gems fly to you from this far (px) */
+  magnet: 160,
+  /** chance that a kill drops a health potion */
+  healDrop: 0.02,
+  /** every this many levels, the level-up offers a Forge upgrade instead of boons */
+  forgeEvery: 20,
+  /** a level-up choice ignores every click / key for this long (s): no pick by accident mid-fight */
+  choiceLock: 1.1,
+  /** aptitudes (run-only upgrades): chance that a level-up shows one instead of a boon, and their ranks / values */
+  perkChance: 0.4,
+  perks: {
+    dash: { max: 2 },
+    cast: { max: 2 },
+    vigor: { max: 5, hp: 20 },
+    speed: { max: 3, value: 0.06 },
+    magnet: { max: 3, value: 0.5 },
+  },
+  /** achievements: survive this long (s) */
+  achieveAt: [120, 300, 600],
 } as const;

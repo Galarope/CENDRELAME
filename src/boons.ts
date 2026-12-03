@@ -35,13 +35,17 @@ export const GODS: Record<Element, God> = {
   shadow: { id: 'shadow', name: 'Umbra', title: 'Voix du Crépuscule', color: '#b56cff', dark: '#2b0d4d', symbol: '☾' },
 };
 
+// ---- Festin des Ombres (Umbra)
+/** Mode survie (kills come by the dozen): it heals only once every this many kills. */
+export const FEAST_SURVIVOR_EVERY = 7;
+
 // ---- Fatalité (Umbra)
 /** Delay before a mark explodes. */
 export const DOOM_TIME = 1.0;
 /** Each hit on a marked enemy adds this share of the boon's value to the explosion… */
-export const DOOM_STACK = 0.25;
+export const DOOM_STACK = 0.15;
 /** …up to this multiple of the value. */
-export const DOOM_CAP = 2;
+export const DOOM_CAP = 1.5;
 /** The explosion splashes this share of its damage around the target. */
 export const DOOM_SPLASH = 0.35;
 export const DOOM_SPLASH_R = 110;
@@ -52,7 +56,7 @@ export const WIND_IMPACT_BASE = 30;
 export const WIND_IMPACT_MULT = 1.5;
 export const windImpact = (v: number) => Math.round(WIND_IMPACT_BASE + WIND_IMPACT_MULT * v);
 /** Knockback of a Rafale hit, and the time a flung enemy deals its impact if it hits something. */
-export const WIND_KNOCK = 380;
+export const WIND_KNOCK = 456;
 export const WIND_WINDOW = 0.5;
 /** A flung enemy hitting another passes on this share of its momentum and keeps the rest × WIND_KEEP;
  *  the struck one can hit a third within WIND_CHAIN_WINDOW, for WIND_CHAIN_DMG of the impact. */
@@ -150,11 +154,11 @@ export const BOONS: BoonDef[] = [
   { id: 'wind_p3', god: 'wind', slot: 'passive', name: 'Œil du Cyclone', base: 30, perLevel: 10, desc: (v) => `Pendant ${num(CYCLONE_WINDOW)} s après une Ruée, vos coups infligent <b>+${v}%</b> de dégâts.` },
 
   // ---------------- Umbra (ombre) ----------------
-  { id: 'shadow_atk', god: 'shadow', slot: 'attack', name: 'Frappe du Néant', base: 45, perLevel: 15, desc: (v) => `Vos Attaques infligent Fatalité : <b>${v}</b> dégâts après ${num(DOOM_TIME)} s, jusqu’à <b>${Math.round(v * DOOM_CAP)}</b> si vous continuez de frapper.` },
-  { id: 'shadow_spc', god: 'shadow', slot: 'special', name: 'Ombre Fatale', base: 70, perLevel: 22, desc: (v) => `Votre Attaque puissante inflige Fatalité : <b>${v}</b> dégâts après ${num(DOOM_TIME)} s, jusqu’à <b>${Math.round(v * DOOM_CAP)}</b> si vous continuez de frapper.` },
+  { id: 'shadow_atk', god: 'shadow', slot: 'attack', name: 'Frappe du Néant', base: 38, perLevel: 12, desc: (v) => `Vos Attaques infligent Fatalité : <b>${v}</b> dégâts après ${num(DOOM_TIME)} s, jusqu’à <b>${Math.round(v * DOOM_CAP)}</b> si vous continuez de frapper.` },
+  { id: 'shadow_spc', god: 'shadow', slot: 'special', name: 'Ombre Fatale', base: 55, perLevel: 18, desc: (v) => `Votre Attaque puissante inflige Fatalité : <b>${v}</b> dégâts après ${num(DOOM_TIME)} s, jusqu’à <b>${Math.round(v * DOOM_CAP)}</b> si vous continuez de frapper.` },
   { id: 'shadow_cast', god: 'shadow', slot: 'cast', name: 'Puits d’Ombre', base: 80, perLevel: 25, desc: (v) => `Votre Sort explose en ténèbres et inflige Fatalité : <b>${v}</b> dégâts.` },
   { id: 'shadow_dash', god: 'shadow', slot: 'dash', name: 'Ruée Spectrale', base: 40, perLevel: 12, desc: (v) => `Votre Ruée marque les ennemis proches de Fatalité : <b>${v}</b> dégâts.` },
-  { id: 'shadow_p1', god: 'shadow', slot: 'passive', name: 'Festin des Ombres', base: 1, perLevel: 1, desc: (v) => `Chaque ennemi vaincu vous rend <b>${v}</b> PV.` },
+  { id: 'shadow_p1', god: 'shadow', slot: 'passive', name: 'Festin des Ombres', base: 1, perLevel: 1, desc: (v) => `Chaque ennemi vaincu vous rend <b>${v}</b> PV (en mode Survie : tous les ${FEAST_SURVIVOR_EVERY} ennemis vaincus).` },
   { id: 'shadow_p2', god: 'shadow', slot: 'passive', name: 'Sceau du Destin', base: 35, perLevel: 12, desc: (v) => `La Fatalité inflige <b>+${v}%</b> de dégâts.`, requires: hasElem('shadow') },
   { id: 'shadow_p3', god: 'shadow', slot: 'passive', name: 'Faucheuse', base: 25, perLevel: 8, desc: (v) => `<b>+${v}%</b> de dégâts contre les ennemis sous ${Math.round(REAPER_THRESHOLD * 100)} % de leurs PV.` },
 

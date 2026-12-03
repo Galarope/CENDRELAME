@@ -1,3 +1,4 @@
+import type { PerkDef } from './perks';
 import { audio } from './audio';
 import { sprites } from './sprites';
 import { ACHIEVEMENTS, CODEX_IDS, type AchievementDef } from './achievements';
@@ -29,6 +30,10 @@ export interface RunStats {
   log: LogSummary;
   /** the guardian who won has the last word */
   quote?: { name: string; text: string; color: string };
+  /** mode sans fin: the circle reached (1-based) */
+  endless?: number;
+  /** mode survie: level reached, best time, new record, guardians beaten */
+  survivor?: { level: number; best: number; record: boolean; bosses: number };
 }
 
 const fmtTime = (t: number) => `${Math.floor(t / 60)}:${Math.floor(t % 60).toString().padStart(2, '0')}`;
@@ -121,11 +126,11 @@ function historyBody(meta: MetaSave): string {
     const forge = r.forge.map((id) => FORGE.find((f) => f.id === id)?.name).filter(Boolean).map((n) => `<span class="chip" style="--c:#c8d0e0">⚒ ${n}</span>`).join('');
     return `<details class="hrun ${r.win ? 'win' : ''}">
       <summary>
-        <span class="hres">${r.win ? '☀ Évasion' : r.cause === 'Abandon' ? '⚑ Abandon' : `✝ ${esc(r.cause ?? 'Mort')}`}</span>
+        <span class="hres">${r.endless ? `∞ ${esc(r.cause ?? 'Sans fin')}` : r.win ? '☀ Évasion' : r.cause === 'Abandon' ? '⚑ Abandon' : `✝ ${esc(r.cause ?? 'Mort')}`}</span>
         <span class="hw"><img src="${sprites.weaponIcon(r.weapon)}" alt="">${WEAPONS[r.weapon].name}${st.cost ? ` <small>· ${st.name}</small>` : ''}</span>
-        <span class="hwhere">${r.win ? 'Surface' : B.name}<small>profondeur ${r.depth}</small></span>
+        <span class="hwhere">${r.win && !r.endless ? 'Surface' : B.name}<small>${r.circle !== undefined ? `cercle ${r.circle + 1} · ` : ''}profondeur ${r.depth}</small></span>
         <span class="htime">${fmtTime(r.time)}</span>
-        <span class="htags">${r.heat ? `<span class="htag heat">⚖ ${r.heat}</span>` : ''}${r.daily ? '<span class="htag">☼ Défi</span>' : ''}</span>
+        <span class="htags">${r.endless ? '<span class="htag">∞ Sans fin</span>' : ''}${r.heat ? `<span class="htag heat">⚖ ${r.heat}</span>` : ''}${r.daily ? '<span class="htag">☼ Défi</span>' : ''}</span>
         <span class="hdate">${when(r.date)}</span>
       </summary>
       <div class="hbody">
@@ -210,6 +215,19 @@ export class UI {
     const items = this.items();
     if (!items.length) return;
     if (dx !== 0 && this.adjust && items[this.focus]?.dataset.slider) { this.adjust(items[this.focus], dx); return; }
+    // grouped menus (title screen): left / right goes to the next group, at the same row
+    const cur = items[this.focus];
+    const group = cur?.closest('.tgroup');
+    if (dx !== 0 && group) {
+      const groups = Array.from(this.root.querySelectorAll<HTMLElement>('.tgroup'));
+      const row = Array.from(group.querySelectorAll<HTMLElement>('[data-nav]')).indexOf(cur);
+      const next = groups[(groups.indexOf(group as HTMLElement) + dx + groups.length) % groups.length];
+      const list = Array.from(next.querySelectorAll<HTMLElement>('[data-nav]'));
+      this.focus = items.indexOf(list[Math.min(row, list.length - 1)]);
+      this.paintFocus();
+      audio.play('select', 0.5);
+      return;
+    }
     const step = dx !== 0 ? dx : dy;
     this.focus = (this.focus + step + items.length) % items.length;
     this.paintFocus();
@@ -232,31 +250,66 @@ export class UI {
     if (cards[i]) cards[i].click();
   }
 
+  /** Until then (performance.now(), ms), every button of the screen ignores clicks and keys. */
+  private lockedUntil = 0;
+
+  /** Ignores every pick for `s` seconds, with a bar that fills meanwhile (a choice that pops up mid-fight). */
+  lockInput(s: number) {
+    if (s <= 0) return;
+    const until = performance.now() + s * 1000;
+    this.lockedUntil = until;
+    const root = this.root;
+    root.classList.add('ilock');
+    const bar = document.createElement('div');
+    bar.className = 'lockbar';
+    bar.style.setProperty('--t', `${s}s`);
+    bar.innerHTML = '<i></i>';
+    root.prepend(bar);
+    setTimeout(() => {
+      bar.remove();
+      if (this.lockedUntil === until) root.classList.remove('ilock');
+    }, s * 1000);
+  }
+
   private bind(sel: string, fn: (el: HTMLElement, i: number) => void) {
-    this.root.querySelectorAll<HTMLElement>(sel).forEach((el, i) => el.addEventListener('click', () => fn(el, i)));
+    this.root.querySelectorAll<HTMLElement>(sel).forEach((el, i) => el.addEventListener('click', () => {
+      if (performance.now() < this.lockedUntil) return;
+      fn(el, i);
+    }));
   }
 
   // -------------------------------------------------------------------
-  title(meta: MetaSave, h: { play: () => void; daily: () => void; altar: () => void; controls: () => void; training: () => void; progress: () => void; settings: () => void; wiki: () => void }) {
+  title(meta: MetaSave, h: { play: () => void; daily: () => void; altar: () => void; controls: () => void; training: () => void; survivor: () => void; progress: () => void; settings: () => void; wiki: () => void }) {
     this.show(`
       <div class="title-wrap">
         <div class="logo">CENDRELAME</div>
         <div class="tagline">Fuir les Profondeurs</div>
-        <div class="menu">
-          <button class="btn big" data-nav id="b-play">Commencer une aventure</button>
-          <button class="btn" data-nav id="b-daily">Défi du jour</button>
-          <button class="btn" data-nav id="b-train">Entraînement</button>
-          <button class="btn" data-nav id="b-altar">Autel des Cendres <span class="ash">✦ ${meta.ash}</span></button>
-          <button class="btn" data-nav id="b-prog">Succès &amp; Codex <span class="ash">${meta.ach.length} / ${ACHIEVEMENTS.length}</span></button>
-          <button class="btn" data-nav id="b-set">Paramètres</button>
-          <button class="btn" data-nav id="b-ctrl">Commandes</button>
-          <button class="btn" data-nav id="b-wiki">Wiki</button>
+        <div class="tmenu">
+          <section class="tgroup play">
+            <div class="tghead">Jouer</div>
+            <button class="btn big" data-nav id="b-play">Commencer une aventure</button>
+            <button class="btn" data-nav id="b-daily">Défi du jour</button>
+            <button class="btn" data-nav id="b-surv">Mode Survie${meta.survivorBest > 0 ? ` <span class="ash">⧗ ${fmtTime(meta.survivorBest)}</span>` : ''}</button>
+            <button class="btn" data-nav id="b-train">Entraînement</button>
+          </section>
+          <section class="tgroup">
+            <div class="tghead">Progression</div>
+            <button class="btn" data-nav id="b-altar">Autel des Cendres <span class="ash">✦ ${meta.ash}</span></button>
+            <button class="btn" data-nav id="b-prog">Succès &amp; Codex <span class="ash">${meta.ach.length} / ${ACHIEVEMENTS.length}</span></button>
+            <button class="btn" data-nav id="b-wiki">Wiki</button>
+          </section>
+          <section class="tgroup">
+            <div class="tghead">Options</div>
+            <button class="btn" data-nav id="b-set">Paramètres</button>
+            <button class="btn" data-nav id="b-ctrl">Commandes</button>
+          </section>
         </div>
         <div class="stats">Tentatives : ${meta.runs} · Évasions : ${meta.wins} · Ennemis vaincus : ${meta.totalKills}${meta.bestHeat > 0 ? ` · Fardeau record : ${meta.bestHeat}` : ''}</div>
         <div class="hint">Manette supportée · M : couper le son</div>
       </div>`, 'title');
     this.bind('#b-play', h.play);
     this.bind('#b-daily', h.daily);
+    this.bind('#b-surv', h.survivor);
     this.bind('#b-wiki', h.wiki);
     this.bind('#b-train', h.training);
     this.bind('#b-altar', h.altar);
@@ -307,6 +360,7 @@ export class UI {
           : `<span class="wpn">${px(sprites.weaponIcon(id.slice(4)))}</span>`)) +
         group('Autel des Cendres', ids('altar_'), (id) => glyph(A(id).icon)) +
         group('Défis', ['heat_5', 'heat_12', 'heat_max', 'daily_play', 'daily_win', 'champion'], (id) => glyph(A(id).icon)) +
+        group('Mode Survie', ids('surv_'), (id) => glyph(A(id).icon)) +
         group('Collection', ['codex_all'], () => glyph('❖'));
     } else if (tab === 'history') {
       body = historyBody(meta);
@@ -582,12 +636,17 @@ export class UI {
     this.onBack = onBack;
   }
 
-  boonChoice(offers: Offer[], owned: OwnedBoon[], onPick: (o: Offer) => void, title?: string, quote?: string | null, reroll?: { left: number; go: () => void }) {
-    const god = GODS[offers[0].def.god];
-    const head = title ?? `${god.name}, ${god.title}`;
+  /** `perks`: mode survie aptitudes shown after the boons (with their current rank). */
+  boonChoice(offers: Offer[], owned: OwnedBoon[], onPick: (o: Offer) => void, title?: string, quote?: string | null, reroll?: { left: number; go: () => void },
+    perks: { def: PerkDef; rank: number; max: number }[] = [], onPerk?: (i: number) => void) {
+    const first = offers[0];
+    const god = first ? GODS[first.def.god] : null;
+    const head = title ?? (god ? `${god.name}, ${god.title}` : '');
+    const color = !first ? '#6affc8' : first.upgrade ? '#9cff5a' : god!.color;
+    const sub = quote ? `« ${esc(quote)} »` : perks.length || (offers.some((o) => o.upgrade) && offers.some((o) => !o.upgrade)) ? 'Choisissez un bienfait, une amélioration ou une aptitude.' : first?.upgrade ? 'Choisissez un bienfait à renforcer.' : '« Accepte mon présent, fugitif. »';
     this.show(`
-      <h1 style="color:${offers[0].upgrade ? '#9cff5a' : god.color}">${head}</h1>
-      <div class="sub">${quote ? `« ${esc(quote)} »` : offers[0].upgrade ? 'Choisissez un bienfait à renforcer.' : '« Accepte mon présent, fugitif. »'}</div>
+      <h1 style="color:${color}">${head}</h1>
+      <div class="sub">${sub}</div>
       <div class="cards">
         ${offers.map((o, i) => {
           const g = GODS[o.def.god];
@@ -620,9 +679,18 @@ export class UI {
             ${foot}
           </div>`;
         }).join('')}
+        ${perks.map((p, i) => `<div class="card perk" data-nav style="--c:#6affc8;--d:#0c2a22">
+            <div class="key">${offers.length + i + 1}</div>
+            <div class="tags"><span class="tag slot">Aptitude</span><span class="tag lvl">Rang ${p.rank} → ${p.rank + 1} / ${p.max}</span></div>
+            <div class="gsym">${p.def.icon}</div>
+            <div class="name">${p.def.name}</div>
+            <div class="desc">${p.def.desc}</div>
+            <div class="foot">Mode Survie : pour cette partie seulement.</div>
+          </div>`).join('')}
       </div>
       ${reroll ? `<button class="btn reroll" data-nav id="b-reroll">↻ Relancer l’offre <span class="dim">(${reroll.left} restante${reroll.left > 1 ? 's' : ''})</span></button>` : ''}`);
     this.bind('.card.boon', (_el, i) => onPick(offers[i]));
+    if (onPerk) this.bind('.card.perk', (_el, i) => onPerk(i));
     if (reroll) this.bind('#b-reroll', () => reroll.go());
   }
 
@@ -811,12 +879,31 @@ export class UI {
   endScreen(win: boolean, s: RunStats, onContinue: () => void) {
     const mm = Math.floor(s.time / 60);
     const ss = Math.floor(s.time % 60).toString().padStart(2, '0');
+    if (s.survivor) {
+      const v = s.survivor;
+      this.show(`
+        <h1 class="lose">La horde vous a submergé…</h1>
+        <div class="sub">${s.cause ? `Vaincu par : ${esc(s.cause)}. ` : ''}${v.record ? '<span class="pill">Nouveau record</span>' : `Record : ${fmtTime(v.best)}`}</div>
+        <div class="endstats">
+          <div><b>${mm}:${ss}</b><span>survécu</span></div>
+          <div><b>${v.level}</b><span>niveau atteint</span></div>
+          <div><b>${s.kills}</b><span>ennemis vaincus</span></div>
+          <div><b>${v.bosses}</b><span>gardien${v.bosses > 1 ? 's' : ''} vaincu${v.bosses > 1 ? 's' : ''}</span></div>
+        </div>
+        <div class="boonrow">${s.boons.map((b) => `<span class="chip" style="--c:${GODS[b.def.god].color}">${GODS[b.def.god].symbol} ${b.def.name} <small>niv. ${b.level}</small></span>`).join('')}</div>
+        ${logPanel(s.log, s.time)}
+        <button class="btn big" data-nav id="b-cont">Continuer</button>`, 'end wide');
+      this.bind('#b-cont', onContinue);
+      return;
+    }
+    const endless = s.endless !== undefined;
     const daily = s.daily ? `<div class="dailyres">Défi du jour : <b>${fmtNum(s.daily.score)}</b> points · ${s.daily.rank === 1 ? '<span class="pill">Nouveau record du jour</span>' : `${s.daily.rank}e meilleur essai (record : ${fmtNum(s.daily.best)})`}</div>` : '';
     this.show(`
-      <h1 class="${win ? 'win' : 'lose'}">${win ? 'Évasion réussie !' : 'Vous êtes tombé…'}</h1>
-      <div class="sub">${win ? 'La lumière du jour vous accueille enfin. Mais les Profondeurs vous rappelleront…' : (s.cause ? `Vaincu par : ${esc(s.cause)}. ` : '') + 'Les cendres de votre échec nourriront votre prochaine tentative.'}</div>
+      <h1 class="${win ? 'win' : 'lose'}">${endless ? 'Fin de la descente sans fin' : win ? 'Évasion réussie !' : 'Vous êtes tombé…'}</h1>
+      <div class="sub">${endless ? `Votre évasion reste acquise. ${s.cause ? `Vaincu par : ${esc(s.cause)}, ` : 'Tombé '}au cercle ${s.endless}.` : win ? 'La lumière du jour vous accueille enfin. Mais les Profondeurs vous rappelleront…' : (s.cause ? `Vaincu par : ${esc(s.cause)}. ` : '') + 'Les cendres de votre échec nourriront votre prochaine tentative.'}</div>
       <div class="endstats">
         <div><b>${s.depth}</b><span>salles traversées</span></div>
+        ${endless ? `<div><b>∞ ${s.endless}</b><span>cercle atteint</span></div>` : ''}
         <div><b>${s.kills}</b><span>ennemis vaincus</span></div>
         <div><b>${mm}:${ss}</b><span>durée</span></div>
         <div><b>✦ ${s.ash}</b><span>cendres récoltées</span></div>
@@ -826,13 +913,14 @@ export class UI {
       ${daily}
       <div class="boonrow">${s.boons.map((b) => `<span class="chip" style="--c:${GODS[b.def.god].color}">${GODS[b.def.god].symbol} ${b.def.name}</span>`).join('')}</div>
       ${logPanel(s.log, s.time)}
-      <button class="btn big" data-nav id="b-cont">Continuer</button>`, win ? 'end win wide' : 'end wide');
+      <button class="btn big" data-nav id="b-cont">Continuer</button>`, win && !endless ? 'end win wide' : 'end wide');
     this.bind('#b-cont', onContinue);
   }
 
   // -------------------------------------------------------------------
   // Adventure preparation: weapon, style, curses
-  prep(meta: MetaSave, cfg: PrepConfig, onStart: () => void, onBack: () => void, onBuyStyle: (id: string) => void, onWeapon: (w: WeaponId) => void) {
+  prep(meta: MetaSave, cfg: PrepConfig, onStart: () => void, onBack: () => void, onBuyStyle: (id: string) => void, onWeapon: (w: WeaponId) => void, mode: 'run' | 'survivor' = 'run') {
+    const surv = mode === 'survivor';
     const render = (keepFocus: number) => {
       // a curse that needs an Autel upgrade you do not have is off the table (and dropped if it was kept from last time)
       const lockedBy = (c: (typeof CURSES)[number]) => (c.needsAltar && !metaLvl(meta, c.needsAltar) ? META_UPGRADES.find((u) => u.id === c.needsAltar)?.name ?? c.needsAltar : null);
@@ -852,8 +940,8 @@ export class UI {
         </div>`;
       };
       this.show(`
-        <h1>Préparer l’aventure</h1>
-        <div class="sub">Choisissez votre arme, son style, et — si vous l’osez — des malédictions qui augmentent les cendres récoltées.</div>
+        <h1>${surv ? 'Mode Survie' : 'Préparer l’aventure'}</h1>
+        <div class="sub">${surv ? `Des vagues sans fin, de plus en plus nombreuses et coriaces, des élites et des gardiens. Ramassez les éclats d’âme pour monter de niveau et choisir un bienfait ou une amélioration.<br><b>Aucune récompense</b> : le seul but est de tenir le plus longtemps possible.${meta.survivorBest > 0 ? ` Record : <b>${fmtTime(meta.survivorBest)}</b> (niveau ${meta.survivorLevel}).` : ''}` : 'Choisissez votre arme, son style, et — si vous l’osez — des malédictions qui augmentent les cendres récoltées.'}</div>
         <div class="prep">
           <div class="tcol">
             <div class="sect">Arme</div>
@@ -870,7 +958,11 @@ export class UI {
               </button>`;
             }).join('')}</div>
           </div>
-          <div class="tcol wide">
+          <div class="tcol wide">${surv ? `
+            <div class="menu row tactions">
+              <button class="btn big" data-nav id="b-go">Entrer dans l’arène</button>
+              <button class="btn small" data-nav id="b-back">Retour</button>
+            </div>` : `
             <div class="sect">Malédictions <span class="dim">— chaque point de Fardeau : +${Math.round((heatAshMult({ hp: 1 }) - 1) * 100)} % de cendres</span></div>
             <div class="heatbar"><span>Fardeau <b>${h}</b> / ${MAX_HEAT}</span><div class="pbar"><i style="width:${(h / MAX_HEAT) * 100}%"></i></div><span>Cendres ×${heatAshMult(cfg.curses).toFixed(2).replace('.', ',')}</span>${meta.bestHeat > 0 ? `<span class="dim">Record : ${meta.bestHeat}</span>` : ''}</div>
             <div class="curses">${CURSES.map((c) => curseRow(c.id)).join('')}</div>
@@ -878,7 +970,7 @@ export class UI {
               <button class="btn big" data-nav id="b-go">Partir</button>
               <button class="btn small" data-nav id="b-nocurse">Aucune malédiction</button>
               <button class="btn small" data-nav id="b-back">Retour</button>
-            </div>
+            </div>`}
           </div>
         </div>`, 'training prep-screen');
       this.focus = Math.min(keepFocus, this.items().length - 1);

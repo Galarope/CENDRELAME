@@ -584,3 +584,18 @@ table.ctrl td:first-child { color: #f0d9a8; }
 
 /* Fil du Destin: redraw a boon offer */
 .btn.reroll { margin-top: 18px; }
+
+/* ---------- a choice that popped up mid-fight: picks are ignored for a moment ---------- */
+.overlay.ilock .card, .overlay.ilock [data-nav] { filter: grayscale(0.6) brightness(0.7); cursor: wait; }
+.overlay.ilock .card:hover, .overlay.ilock .card.focus { transform: none; }
+.lockbar { width: min(420px, 60vw); height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.12); overflow: hidden; margin-bottom: 6px; }
+.lockbar i { display: block; height: 100%; width: 100%; background: #6affc8; transform-origin: left; animation: lockfill var(--t, 1s) linear both; }
+@keyframes lockfill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+/* ---------- title menu: three groups (play / progression / options) ---------- */
+.tmenu { display: grid; grid-template-columns: minmax(300px, 1.25fr) minmax(250px, 1fr) minmax(200px, 0.8fr); gap: 22px; align-items: stretch; width: min(1080px, 94vw); }
+.tgroup { display: flex; flex-direction: column; gap: 10px; padding: 16px 16px 18px; border: 1px solid rgba(201, 163, 106, 0.22); border-radius: 10px; background: rgba(10, 6, 10, 0.45); }
+.tgroup.play { border-color: rgba(255, 176, 96, 0.4); background: rgba(30, 12, 8, 0.5); }
+.tghead { font-size: 13px; letter-spacing: 4px; text-transform: uppercase; color: #c9a36a; text-align: center; padding-bottom: 6px; border-bottom: 1px solid rgba(201, 163, 106, 0.2); }
+.tgroup .btn { width: 100%; }
+@media (max-width: 900px) { .tmenu { grid-template-columns: 1fr; width: min(420px, 92vw); } }

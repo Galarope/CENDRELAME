@@ -1,10 +1,13 @@
 // Achievements ("Succès") and the codex of boons / forge upgrades picked during adventures.
+import { SURVIVOR } from './balance';
 import { BOONS } from './boons';
 import { BIOMES, FORGE, META_UPGRADES, WEAPONS, metaLvl, type MetaSave, type WeaponId } from './data';
 
 export interface AchievementDef { id: string; name: string; desc: string; icon: string }
 
 const WEAPON_IDS = Object.keys(WEAPONS) as WeaponId[];
+const SURVIVOR_NAMES = ['Tenir bon', 'Rempart vivant', 'Indestructible'];
+const minutes = (t: number) => (t % 60 ? `${Math.floor(t / 60)} min ${t % 60} s` : `${t / 60} minutes`);
 
 export const ACHIEVEMENTS: AchievementDef[] = [
   ...BIOMES.map((B, i) => ({ id: `boss_${i}`, name: `Tombeur de ${B.bossName}`, desc: `Vaincre ${B.bossName}, ${B.bossTitle}, au cours d’une aventure.`, icon: '☠' })),
@@ -18,6 +21,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   { id: 'daily_play', name: 'Rendez-vous quotidien', desc: 'Terminer un Défi du jour.', icon: '☼' },
   { id: 'daily_win', name: 'Maître du jour', desc: 'S’évader lors d’un Défi du jour.', icon: '☀' },
   { id: 'champion', name: 'Tueur de champions', desc: 'Vaincre un Champion au cours d’une aventure.', icon: '♜' },
+  ...SURVIVOR.achieveAt.map((t, i) => ({ id: `surv_${t}`, name: SURVIVOR_NAMES[i] ?? `Survivant ${i + 1}`, desc: `Survivre ${minutes(t)} en mode Survie.`, icon: '⧗' })),
   { id: 'codex_all', name: 'Codex complet', desc: 'Choisir au moins une fois chaque bienfait et chaque amélioration de la Forge.', icon: '❖' },
 ];
 

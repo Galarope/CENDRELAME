@@ -338,15 +338,40 @@ class SpriteStyle {
     // biome colouring of the shared dungeon palette
     ctx.save();
     ctx.globalCompositeOperation = 'multiply';
-    const theme: Theme = BIOMES[room.biome].theme;
-    ctx.fillStyle = ({ crypt: '#b9b6d8', forge: '#e8987a', abyss: '#7fc8c0', frost: '#d8ecff', citadel: '#fff2d8' } as const)[theme];
+    const B = BIOMES[room.biome];
+    const theme: Theme = B.theme;
+    ctx.fillStyle = B.tint;
     ctx.fillRect(0, 0, room.w, room.h);
     ctx.restore();
-    if (theme === 'citadel' || theme === 'frost') {
+    if (B.wash) {
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
-      ctx.fillStyle = theme === 'citadel' ? 'rgba(255,236,190,0.32)' : 'rgba(215,236,255,0.42)';
+      ctx.fillStyle = B.wash;
       ctx.fillRect(0, 0, room.w, room.h);
+      ctx.restore();
+    }
+    if (theme === 'swamp' || theme === 'garden') {
+      // murky puddles and moss
+      ctx.save();
+      for (let k = 0; k < 9; k++) {
+        const x = 80 + H(k, 71) * (room.w - 160);
+        const y = 100 + H(k, 72) * (room.h - 200);
+        const r = 36 + H(k, 73) * 70;
+        ctx.fillStyle = theme === 'swamp' ? 'rgba(70,90,30,0.5)' : 'rgba(60,100,30,0.35)';
+        ctx.beginPath();
+        ctx.ellipse(x, y, r, r * 0.5, 0, 0, TAU);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    if (theme === 'void' || theme === 'grove') {
+      // faint specks of light on the floor
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (let k = 0; k < 40; k++) {
+        ctx.fillStyle = theme === 'void' ? 'rgba(180,120,255,0.3)' : 'rgba(160,200,255,0.22)';
+        ctx.fillRect(Math.round(H(k, 80) * room.w / 4) * 4, Math.round(H(k, 81) * room.h / 4) * 4, 4, 4);
+      }
       ctx.restore();
     }
     if (theme === 'abyss') {
@@ -401,8 +426,8 @@ class SpriteStyle {
     for (let k = 0; k < 14; k++) {
       const x = 40 + H(k, 11) * (room.w - 80);
       const y = 60 + H(k, 12) * (room.h - 120);
-      if (theme === 'crypt') this.blit(ctx, 'skull', x, y + 16, 2, { alpha: 0.85 });
-      else if (theme === 'forge' && k < 5) this.blit(ctx, 'hole', x, y + 32, 2, { alpha: 0.8 });
+      if (B.prop === 'skull') this.blit(ctx, 'skull', x, y + 16, 2, { alpha: 0.85 });
+      else if (B.prop === 'hole' && k < 5) this.blit(ctx, 'hole', x, y + 32, 2, { alpha: 0.8 });
     }
     // soft shadows: along walls and under obstacles
     const ao = (x: number, y: number, w: number, h: number, x2: number, y2: number) => {
@@ -427,11 +452,10 @@ class SpriteStyle {
     ctx.fillStyle = '#0e0a10';
     ctx.fillRect(-W, -W, cw, W - FACE - T + 4);
     // banners and fountains on the wall
-    const banner = ({ crypt: 'wall_banner_blue', forge: 'wall_banner_red', abyss: 'wall_banner_green', frost: 'wall_banner_blue', citadel: 'wall_banner_yellow' } as const)[theme];
-    for (let x = 10 + 225; x < room.w - 60; x += 300) this.tile(ctx, banner, x - T / 2, -FACE + 4, T, T);
+    for (let x = 10 + 225; x < room.w - 60; x += 300) this.tile(ctx, B.banner, x - T / 2, -FACE + 4, T, T);
     if (room.kind !== 'boss') {
       const fx = Math.floor(room.w / T / 2) * T - (theme === 'citadel' ? 3 : 2) * T;
-      const col = theme === 'forge' ? 'red' : 'blue';
+      const col = B.fountain;
       if (fx > 0) {
         this.tile(ctx, 'wall_fountain_top_1', fx, -FACE - T, T, T);
         this.tile(ctx, `wall_fountain_mid_${col}_anim_f0`, fx, -FACE, T, FACE);
@@ -549,6 +573,31 @@ const ENEMY: Record<string, SpriteDef> = {
   sentinel: { idle: 'wizzard_f_idle_anim', run: 'wizzard_f_run_anim', scale: 2.8, tint: '#4ab8ff', bright: 0.25 },
   yeti: { idle: 'big_zombie_idle_anim', run: 'big_zombie_run_anim', scale: 2.4, tint: '#8ac8ff', bright: 0.5 },
   pup: { idle: 'tiny_zombie_idle_anim', run: 'tiny_zombie_run_anim', scale: 3, tint: '#6ab0ff', bright: 0.35 },
+  // Jardins Putrides
+  pumpkin: { idle: 'pumpkin_dude_idle_anim', run: 'pumpkin_dude_run_anim', scale: 3 },
+  sporecap: { idle: 'slug_anim', scale: 3.6, single: true, tint: '#b8d070', bright: 0.1 },
+  gardener: { idle: 'dwarf_f_idle_anim', run: 'dwarf_f_run_anim', scale: 2.8, tint: '#8a9a40' },
+  thornling: { idle: 'tiny_zombie_idle_anim', run: 'tiny_zombie_run_anim', scale: 2.6, tint: '#6ad040', bright: 0.1 },
+  // Mines Hurlantes
+  sapper: { idle: 'wogol_idle_anim', run: 'wogol_run_anim', scale: 3 },
+  burrower: { idle: 'imp_idle_anim', run: 'imp_run_anim', scale: 3, tint: '#a08060' },
+  foreman: { idle: 'orc_warrior_idle_anim', run: 'orc_warrior_run_anim', scale: 3.4 },
+  crossbow: { idle: 'knight_f_idle_anim', run: 'knight_f_run_anim', scale: 2.8, tint: '#c0a070' },
+  // Bourbier Pestilentiel
+  plaguedoc: { idle: 'doc_idle_anim', run: 'doc_run_anim', scale: 2.8, tint: '#9a70c0' },
+  bloater: { idle: 'big_zombie_idle_anim', run: 'big_zombie_run_anim', scale: 2.4, tint: '#8aa040' },
+  witch: { idle: 'lizard_f_idle_anim', run: 'lizard_f_run_anim', scale: 2.6, tint: '#a060d0' },
+  leech: { idle: 'tiny_slug_anim', scale: 2.6, single: true, tint: '#c03040' },
+  // Bois d'Ombrelune
+  ranger: { idle: 'elf_m_idle_anim', run: 'elf_m_run_anim', scale: 2.8 },
+  dryad: { idle: 'wizzard_f_idle_anim', run: 'wizzard_f_run_anim', scale: 2.8, tint: '#60c070', bright: 0.1 },
+  treant: { idle: 'big_zombie_idle_anim', run: 'big_zombie_run_anim', scale: 2.5, tint: '#8a6a40' },
+  moth: { idle: 'angel_idle_anim', run: 'angel_run_anim', scale: 2.6, tint: '#c8b8ff', bright: 0.3 },
+  // Néant Murmurant
+  voidimp: { idle: 'imp_idle_anim', run: 'imp_run_anim', scale: 3, tint: '#6a3aa0', bright: 0.1 },
+  blob: { idle: 'muddy_anim', scale: 4.2, single: true, tint: '#7a40c0', bright: 0.1 },
+  splitling: { idle: 'muddy_anim', scale: 2.4, single: true, tint: '#9a60e0', bright: 0.15 },
+  astromancer: { idle: 'wizzard_m_idle_anim', run: 'wizzard_m_run_anim', scale: 2.8, tint: '#8a50ff', bright: 0.1 },
 };
 
 const BOSS: SpriteDef[] = [
@@ -557,6 +606,11 @@ const BOSS: SpriteDef[] = [
   { idle: 'big_zombie_idle_anim', run: 'big_zombie_run_anim', scale: 4, tint: '#20d0b8', bright: 0.1 }, // Nérëa
   { idle: 'big_demon_idle_anim', run: 'big_demon_run_anim', scale: 4.2, tint: '#5aa8ff', bright: 0.3 }, // Hrimgar
   { idle: 'ogre_idle_anim', run: 'ogre_run_anim', scale: 4 }, // Aethon
+  { idle: 'ogre_idle_anim', run: 'ogre_run_anim', scale: 4.2, tint: '#7aa83a' }, // Gorgoth
+  { idle: 'big_demon_idle_anim', run: 'big_demon_run_anim', scale: 4.2, tint: '#c8963c' }, // Gromm
+  { idle: 'doc_idle_anim', run: 'doc_run_anim', scale: 6 }, // Malvoisin
+  { idle: 'angel_idle_anim', run: 'angel_run_anim', scale: 6.4, tint: '#c8d8ff', bright: 0.3 }, // Lunelle
+  { idle: 'big_demon_idle_anim', run: 'big_demon_run_anim', scale: 4.4, tint: '#6a3ab0', bright: 0.1 }, // Nyxar
 ];
 
 function tinted(img: HTMLImageElement, color: string): HTMLCanvasElement {

@@ -51,6 +51,8 @@ export abstract class Enemy {
   anim = Math.random() * 10;
   walk = 0;
   hitWall = false;
+  /** inward normal of the last wall touched (with hitWall) */
+  wallN = { x: 0, y: 0 };
   // statuses
   burnDps = 0;
   burnT = 0;
@@ -1611,8 +1613,794 @@ export class Hornblower extends Enemy {
   }
 }
 
+// ======================================================================
+// PETITES CRÉATURES (Ronceau, Sangsue, Phalène, Rejeton informe): a short lunge
+// ======================================================================
+type SwarmKind = 'thornling' | 'leech' | 'moth' | 'splitling';
+const SWARM: Record<SwarmKind, { name: string; color: string }> = {
+  thornling: { name: 'Ronceau', color: '#7ad040' },
+  leech: { name: 'Sangsue', color: '#ff5a6a' },
+  moth: { name: 'Phalène', color: '#c8b8ff' },
+  splitling: { name: 'Rejeton informe', color: '#b47aff' },
+};
+export class Swarmling extends Enemy {
+  kind: SwarmKind;
+  name: string;
+  private dir = { x: 0, y: 0 };
+  private struck = false;
+  constructor(kind: SwarmKind, x: number, y: number, s: number, tier: number) {
+    super(x, y, ...body(kind, s, tier), tier);
+    this.kind = kind;
+    this.name = SWARM[kind].name;
+    this.applyStats(kind);
+    this.spawnColor = SWARM[kind].color;
+  }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const A = MOB_AI[this.kind];
+    switch (this.state) {
+      case 'chase':
+        this.face = angleTo(this.x, this.y, p.x, p.y);
+        // a fluttering, uneven approach
+        this.moveToward(p.x, p.y, this.speed * (0.8 + Math.sin(this.anim * 7) * 0.25), dt);
+        if (dist(this.x, this.y, p.x, p.y) < A.reach) {
+          this.state = 'windup';
+          this.st = A.windup;
+          this.dir = { x: Math.cos(this.face), y: Math.sin(this.face) };
+          this.lungeWarn(g, A.lungeSpeed, A.lunge, A.hitPad, '255,70,70');
+        }
+        break;
+      case 'windup':
+        this.st -= dt;
+        if (this.st <= 0) { this.state = 'lunge'; this.st = A.lunge; this.struck = false; }
+        break;
+      case 'lunge':
+        this.st -= dt;
+        this.x += this.dir.x * A.lungeSpeed * dt;
+        this.y += this.dir.y * A.lungeSpeed * dt;
+        if (!this.struck && this.touchPlayer(g, A.hitPad)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK[this.kind].bite, this.tier), this.x, this.y, this.name); }
+        if (this.st <= 0) { this.state = 'recover'; this.st = A.recover; }
+        break;
+      case 'recover':
+        this.st -= dt;
+        if (this.st <= 0) this.state = 'chase';
+        break;
+    }
+  }
+}
+
+// ======================================================================
+// JARDINS PUTRIDES
+// ======================================================================
+const PUMPKIN = MOB_AI.pumpkin;
+export class Pumpkin extends Enemy {
+  kind = 'pumpkin' as const;
+  name = 'Citrouille Roulante';
+  private cd = rand(...PUMPKIN.firstCd);
+  private dir = { x: 0, y: 0 };
+  private struck = false;
+  private bounces = 0;
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('pumpkin', s, tier), tier); this.applyStats('pumpkin'); this.spawnColor = '#9ad04a'; }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const P = PUMPKIN;
+    const a = angleTo(this.x, this.y, p.x, p.y);
+    switch (this.state) {
+      case 'chase':
+        this.face = a;
+        this.cd -= dt;
+        this.moveToward(p.x, p.y, this.speed, dt);
+        if (this.cd <= 0 && dist(this.x, this.y, p.x, p.y) < P.range && g.lineOfSight(this.x, this.y, p.x, p.y)) {
+          this.state = 'windup';
+          this.st = P.windup;
+          this.lungeWarn(g, P.rollSpeed, P.roll, P.hitPad, '170,230,80');
+        }
+        break;
+      case 'windup':
+        this.st -= dt;
+        if (this.st <= 0) {
+          this.state = 'roll';
+          this.st = P.roll;
+          this.struck = false;
+          this.bounces = P.bounces;
+          this.hitWall = false;
+          this.dir = { x: Math.cos(this.face), y: Math.sin(this.face) };
+          audio.play('dash', 0.6);
+        }
+        break;
+      case 'roll':
+        this.st -= dt;
+        this.x += this.dir.x * P.rollSpeed * dt;
+        this.y += this.dir.y * P.rollSpeed * dt;
+        if (Math.random() < 0.5) g.fx.particle({ x: this.x, y: this.y + 8, color: 'rgba(140,170,70,0.6)', size: 5, kind: 'smoke', glow: false, life: 0.35 });
+        if (!this.struck && this.touchPlayer(g, P.hitPad)) { this.struck = true; g.damagePlayer(mobDmg(MOB_ATK.pumpkin.roll, this.tier), this.x, this.y, this.name); }
+        if (this.hitWall) {
+          g.fx.burst(this.x, this.y, 10, '#c8ff6a', 220, 3, 0.3);
+          audio.play('slam', 0.4);
+          if (this.bounces > 0) {
+            // bounces off the wall and keeps rolling
+            this.bounces--;
+            const n = this.wallN;
+            const dot = this.dir.x * n.x + this.dir.y * n.y;
+            if (dot < 0) { this.dir.x -= 2 * dot * n.x; this.dir.y -= 2 * dot * n.y; }
+            this.face = Math.atan2(this.dir.y, this.dir.x);
+          } else { this.state = 'recover'; this.st = P.recover; }
+        } else if (this.st <= 0) { this.state = 'recover'; this.st = P.recover; }
+        break;
+      case 'recover':
+        this.st -= dt;
+        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(...P.cd); }
+        break;
+    }
+    this.hitWall = false;
+  }
+}
+
+const SPORECAP = MOB_AI.sporecap;
+export class Sporecap extends Enemy {
+  kind = 'sporecap' as const;
+  name = 'Vesse-de-Loup';
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('sporecap', s, tier), tier); this.applyStats('sporecap'); this.spawnColor = '#c8ff6a'; }
+  private cloud(g: Game, r: number) {
+    g.addPool(this.x, this.y, r, SPORECAP.cloudLife, mobDmg(MOB_ATK.sporecap.cloud, this.tier), '#9ac040', `les spores de ${this.name}`);
+  }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const S = SPORECAP;
+    switch (this.state) {
+      case 'chase':
+        this.face = angleTo(this.x, this.y, p.x, p.y);
+        this.moveToward(p.x, p.y, this.speed, dt);
+        if (dist(this.x, this.y, p.x, p.y) < S.reach) {
+          this.state = 'inflate';
+          this.st = S.inflate;
+          audio.play('charge', 0.3);
+          g.zone('circle', this.x, this.y, S.puffR, {
+            delay: S.inflate, dmg: mobDmg(MOB_ATK.sporecap.puff, this.tier), color: '190,230,110', follow: this, by: this.name,
+            onBoom: () => { if (this.alive) this.cloud(g, S.cloudR); audio.play('pop', 0.6); },
+          });
+        }
+        break;
+      case 'inflate':
+        this.st -= dt;
+        if (this.st <= 0) { this.state = 'recover'; this.st = S.recover; }
+        break;
+      case 'recover':
+        this.st -= dt;
+        if (this.st <= 0) this.state = 'chase';
+        break;
+    }
+  }
+  onDeath(g: Game) { this.cloud(g, SPORECAP.deathCloudR); }
+}
+
+const GARDENER = MOB_AI.gardener;
+export class Gardener extends Enemy {
+  kind = 'gardener' as const;
+  name = 'Jardinier Pourri';
+  private cd = rand(...GARDENER.firstCd);
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('gardener', s, tier), tier); this.applyStats('gardener'); this.spawnColor = '#9ad04a'; }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const G = GARDENER;
+    const a = angleTo(this.x, this.y, p.x, p.y);
+    switch (this.state) {
+      case 'chase':
+        this.face = a;
+        this.kite(g, dt, ...G.kite);
+        this.cd -= dt;
+        if (this.cd <= 0 && dist(this.x, this.y, p.x, p.y) < G.range) { this.state = 'aim'; this.st = G.aim; }
+        break;
+      case 'aim':
+        this.st -= dt;
+        this.face = a;
+        if (this.st <= 0) {
+          // a row of seeds along the line to you: one short of you, one on you, one past you
+          for (let i = 0; i < G.seeds; i++) {
+            const off = (i - (G.seeds - 1) / 2) * G.seedGap;
+            const tx = p.x + Math.cos(a) * off;
+            const ty = p.y + Math.sin(a) * off;
+            const dur = G.flight + i * G.flightStep;
+            g.lob(this.x, this.y - 16, tx, ty, dur, '#9ad04a', 110, 7);
+            g.zone('circle', tx, ty, G.seedR, { delay: dur, dmg: mobDmg(MOB_ATK.gardener.seed, this.tier), color: '150,210,70', by: this.name });
+          }
+          audio.play('shoot');
+          this.state = 'chase';
+          this.cd = rand(...G.cd);
+        }
+        break;
+    }
+  }
+}
+
+// ======================================================================
+// MINES HURLANTES
+// ======================================================================
+const SAPPER = MOB_AI.sapper;
+export class Sapper extends Enemy {
+  kind = 'sapper' as const;
+  name = 'Sapeur Wogol';
+  private cd = rand(...SAPPER.firstCd);
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('sapper', s, tier), tier); this.applyStats('sapper'); this.spawnColor = '#ffb84a'; }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const S = SAPPER;
+    const a = angleTo(this.x, this.y, p.x, p.y);
+    switch (this.state) {
+      case 'chase':
+        this.face = a;
+        this.kite(g, dt, ...S.kite);
+        this.cd -= dt;
+        if (this.cd <= 0 && dist(this.x, this.y, p.x, p.y) < S.range) { this.state = 'aim'; this.st = S.aim; }
+        break;
+      case 'aim':
+        this.st -= dt;
+        this.face = a;
+        if (this.st <= 0) {
+          // the bomb lands where you are heading, then lies there for the fuse
+          const tx = p.x + p.vx * S.lead;
+          const ty = p.y + p.vy * S.lead;
+          g.lob(this.x, this.y - 14, tx, ty, S.flight, '#ffcf6a', 90, 8);
+          g.zone('circle', tx, ty, S.blastR, {
+            delay: S.flight + S.fuse, dmg: mobDmg(MOB_ATK.sapper.blast, this.tier), color: '255,170,60', by: this.name,
+            onBoom: () => { g.shake(6, 0.2); audio.play('slam', 0.7); g.fx.burst(tx, ty, 24, '#b09070', 320, 6, 0.6, 'smoke', false); },
+          });
+          audio.play('shoot');
+          this.state = 'chase';
+          this.cd = rand(...S.cd);
+        }
+        break;
+    }
+  }
+}
+
+const BURROWER = MOB_AI.burrower;
+export class Burrower extends Enemy {
+  kind = 'burrower' as const;
+  name = 'Fouisseur';
+  private cd = rand(...BURROWER.firstCd);
+  /** 0 = underground, 1 = out */
+  private rise = 1;
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('burrower', s, tier), tier); this.applyStats('burrower'); this.spawnColor = '#c8a070'; }
+  get untargetable() { return this.rise < 0.4; }
+  get visAlpha() { return this.rise; }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const B = BURROWER;
+    switch (this.state) {
+      case 'chase':
+        this.face = angleTo(this.x, this.y, p.x, p.y);
+        this.moveToward(p.x, p.y, this.speed, dt);
+        this.cd -= dt;
+        if (this.cd <= 0 && dist(this.x, this.y, p.x, p.y) < B.range) { this.state = 'dig'; this.st = B.digIn; audio.play('slam', 0.3); }
+        break;
+      case 'dig':
+        this.st -= dt;
+        this.rise = Math.max(0, this.st / B.digIn);
+        if (this.st <= 0) { this.state = 'tunnel'; this.st = B.tunnel; }
+        break;
+      case 'tunnel':
+        // a mound of earth glides toward you
+        this.st -= dt;
+        this.face = angleTo(this.x, this.y, p.x, p.y);
+        if (dist(this.x, this.y, p.x, p.y) > 12) this.moveToward(p.x, p.y, B.tunnelSpeed, dt);
+        if (Math.random() < 0.5) g.fx.particle({ x: this.x + rand(-10, 10), y: this.y + 4, vy: -50, color: 'rgba(170,130,90,0.7)', size: 4, kind: 'smoke', glow: false, life: 0.4 });
+        if (this.st <= 0) {
+          this.state = 'warn';
+          this.st = B.warn;
+          g.zone('circle', this.x, this.y, B.eruptR, { delay: B.warn, dmg: mobDmg(MOB_ATK.burrower.erupt, this.tier), color: '220,170,90', by: this.name, onBoom: () => { g.shake(4, 0.15); audio.play('slam', 0.5); } });
+        }
+        break;
+      case 'warn':
+        this.st -= dt;
+        if (this.st <= 0) { this.state = 'rise'; this.st = B.rise; }
+        break;
+      case 'rise':
+        this.st -= dt;
+        this.rise = 1 - Math.max(0, this.st / B.rise);
+        if (this.st <= 0) { this.rise = 1; this.state = 'recover'; this.st = B.recover; }
+        break;
+      case 'recover':
+        this.st -= dt;
+        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(...B.cd); }
+        break;
+    }
+  }
+}
+
+const FOREMAN = MOB_AI.foreman;
+export class Foreman extends Enemy {
+  kind = 'foreman' as const;
+  name = 'Contremaître Orc';
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('foreman', s, tier), tier); this.applyStats('foreman'); this.spawnColor = '#ffb84a'; }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const F = FOREMAN;
+    switch (this.state) {
+      case 'chase':
+        this.face = angleTo(this.x, this.y, p.x, p.y);
+        this.moveToward(p.x, p.y, this.speed, dt);
+        if (dist(this.x, this.y, p.x, p.y) < F.reach) {
+          this.state = 'swing';
+          this.st = F.windup;
+          g.zone('cone', this.x, this.y, F.coneR, { ang: this.face, w: F.coneW, delay: F.windup, dmg: mobDmg(MOB_ATK.foreman.swing, this.tier), color: '255,150,60', follow: this, by: this.name, onBoom: () => audio.play('swingHeavy', 0.6) });
+        }
+        break;
+      case 'swing':
+        this.st -= dt;
+        if (this.st <= 0) {
+          // turns back toward you for a wider backswing
+          this.face = angleTo(this.x, this.y, p.x, p.y);
+          this.state = 'swing2';
+          this.st = F.windup2;
+          g.zone('cone', this.x, this.y, F.cone2R, { ang: this.face, w: F.cone2W, delay: F.windup2, dmg: mobDmg(MOB_ATK.foreman.swing2, this.tier), color: '255,120,40', follow: this, by: this.name, onBoom: () => { audio.play('swingHeavy'); g.shake(4, 0.12); } });
+        }
+        break;
+      case 'swing2':
+        this.st -= dt;
+        if (this.st <= 0) { this.state = 'recover'; this.st = F.recover; }
+        break;
+      case 'recover':
+        this.st -= dt;
+        if (this.st <= 0) this.state = 'chase';
+        break;
+    }
+  }
+}
+
+const CROSSBOW = MOB_AI.crossbow;
+export class Crossbow extends Enemy {
+  kind = 'crossbow' as const;
+  name = 'Arbalétrière';
+  private cd = rand(...CROSSBOW.firstCd);
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('crossbow', s, tier), tier); this.applyStats('crossbow'); this.spawnColor = '#ffb84a'; }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const C = CROSSBOW;
+    const a = angleTo(this.x, this.y, p.x, p.y);
+    switch (this.state) {
+      case 'chase':
+        this.face = a;
+        this.cd -= dt;
+        this.kite(g, dt, ...C.kite);
+        if (this.cd <= 0 && dist(this.x, this.y, p.x, p.y) < C.range && g.lineOfSight(this.x, this.y, p.x, p.y)) {
+          this.state = 'aim';
+          this.st = C.aim;
+          for (let i = 0; i < C.bolts; i++) {
+            g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: C.range, ang: a + (i - (C.bolts - 1) / 2) * C.spread, w: 2, t: 0, max: C.aim, color: '255,170,80', follow: this });
+          }
+        }
+        break;
+      case 'aim':
+        this.st -= dt;
+        if (this.st > C.lockAt) this.face = a;
+        if (this.st <= 0) {
+          for (let i = 0; i < C.bolts; i++) g.addBullet(this.x, this.y - 12, this.face + (i - (C.bolts - 1) / 2) * C.spread, C.boltSpeed, mobDmg(MOB_ATK.crossbow.bolt, this.tier), '#ffc070', C.boltR, { shape: 'blade' });
+          audio.play('shoot');
+          this.state = 'chase';
+          this.cd = rand(...C.cd);
+        }
+        break;
+    }
+  }
+}
+
+// ======================================================================
+// BOURBIER PESTILENTIEL
+// ======================================================================
+const PLAGUEDOC = MOB_AI.plaguedoc;
+export class Plaguedoc extends Enemy {
+  kind = 'plaguedoc' as const;
+  name = 'Apprenti de Peste';
+  private cd = rand(...PLAGUEDOC.firstCd);
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('plaguedoc', s, tier), tier); this.applyStats('plaguedoc'); this.spawnColor = '#b0ff6a'; }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const D = PLAGUEDOC;
+    const a = angleTo(this.x, this.y, p.x, p.y);
+    switch (this.state) {
+      case 'chase':
+        this.face = a;
+        this.kite(g, dt, ...D.kite);
+        this.cd -= dt;
+        if (this.cd <= 0 && dist(this.x, this.y, p.x, p.y) < D.range) { this.state = 'aim'; this.st = D.aim; }
+        break;
+      case 'aim':
+        this.st -= dt;
+        this.face = a;
+        if (this.st <= 0) {
+          const tx = p.x + p.vx * D.lead;
+          const ty = p.y + p.vy * D.lead;
+          const tier = this.tier;
+          g.lob(this.x, this.y - 16, tx, ty, D.flight, '#b0ff6a', 120, 8);
+          g.zone('circle', tx, ty, D.flaskR, {
+            delay: D.flight, dmg: mobDmg(MOB_ATK.plaguedoc.flask, tier), color: '170,230,90', by: this.name,
+            onBoom: () => {
+              g.addPool(tx, ty, D.poolR, D.poolLife, mobDmg(MOB_ATK.plaguedoc.pool, tier), '#7ab030');
+              for (let i = 0; i < D.bubbles; i++) g.addBullet(tx, ty, (i / D.bubbles) * TAU, D.bubbleSpeed, mobDmg(MOB_ATK.plaguedoc.bubbles, tier), '#b0ff6a', D.bubbleR, { life: D.bubbleLife, shape: 'bubble' });
+              audio.play('pop', 0.6);
+            },
+          });
+          audio.play('shoot');
+          this.state = 'chase';
+          this.cd = rand(...D.cd);
+        }
+        break;
+    }
+  }
+}
+
+const BLOATER = MOB_AI.bloater;
+export class Bloater extends Enemy {
+  kind = 'bloater' as const;
+  name = 'Goule Boursouflée';
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('bloater', s, tier), tier); this.applyStats('bloater'); this.spawnColor = '#b0ff6a'; }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const B = BLOATER;
+    switch (this.state) {
+      case 'chase':
+        this.face = angleTo(this.x, this.y, p.x, p.y);
+        this.moveToward(p.x, p.y, this.speed, dt);
+        if (dist(this.x, this.y, p.x, p.y) < B.reach) {
+          this.state = 'windup';
+          this.st = B.windup;
+          const tx = this.x + Math.cos(this.face) * B.slamAhead;
+          const ty = this.y + Math.sin(this.face) * B.slamAhead;
+          g.zone('circle', tx, ty, B.slamR, { delay: B.windup, dmg: mobDmg(MOB_ATK.bloater.slam, this.tier), color: '170,220,90', by: this.name, onBoom: () => { g.shake(5, 0.15); audio.play('slam', 0.6); } });
+        }
+        break;
+      case 'windup':
+        this.st -= dt;
+        if (this.st <= 0) { this.state = 'recover'; this.st = B.recover; }
+        break;
+      case 'recover':
+        this.st -= dt;
+        if (this.st <= 0) this.state = 'chase';
+        break;
+    }
+  }
+  /** swells, then bursts into a pool: get away from the body */
+  onDeath(g: Game) {
+    const { x, y, tier } = this;
+    const B = BLOATER;
+    g.zone('circle', x, y, B.blastR, {
+      delay: B.fuse, dmg: mobDmg(MOB_ATK.bloater.blast, tier), color: '170,230,90', by: this.name,
+      onBoom: () => { g.addPool(x, y, B.poolR, B.poolLife, mobDmg(MOB_ATK.bloater.pool, tier), '#7ab030', `la ${this.name}`); audio.play('pop'); g.shake(5, 0.15); },
+    });
+  }
+}
+
+const WITCH = MOB_AI.witch;
+export class Witch extends Enemy {
+  kind = 'witch' as const;
+  name = 'Sorcière des Marais';
+  private cd = rand(...WITCH.firstCd);
+  private left = 0;
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('witch', s, tier), tier); this.applyStats('witch'); this.spawnColor = '#c27aff'; }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const W = WITCH;
+    const a = angleTo(this.x, this.y, p.x, p.y);
+    switch (this.state) {
+      case 'chase':
+        this.face = a;
+        this.kite(g, dt, ...W.kite);
+        this.cd -= dt;
+        if (this.cd <= 0 && dist(this.x, this.y, p.x, p.y) < W.range) { this.state = 'chant'; this.st = W.chant; audio.play('charge', 0.35); }
+        break;
+      case 'chant':
+        // each hex lands where you stand at that moment
+        this.st -= dt;
+        this.face = a;
+        if (Math.random() < 0.4) g.fx.particle({ x: this.x + rand(-10, 10), y: this.y - 30, vy: -40, color: '#d090ff', size: 2, life: 0.4, kind: 'ember' });
+        if (this.st <= 0) { this.state = 'hex'; this.st = 0; this.left = W.hexes; }
+        break;
+      case 'hex':
+        this.st -= dt;
+        if (this.st <= 0) {
+          g.zone('circle', p.x, p.y, W.hexR, { delay: W.hexDelay, dmg: mobDmg(MOB_ATK.witch.hex, this.tier), color: '200,110,255', by: this.name });
+          this.left--;
+          this.st = W.hexGap;
+          if (this.left <= 0) { this.state = 'chase'; this.cd = rand(...W.cd); }
+        }
+        break;
+    }
+  }
+}
+
+// ======================================================================
+// BOIS D'OMBRELUNE
+// ======================================================================
+const RANGER = MOB_AI.ranger;
+export class Ranger extends Enemy {
+  kind = 'ranger' as const;
+  name = 'Rôdeur Elfe';
+  private cd = rand(...RANGER.firstCd);
+  private evadeCd = 0;
+  private dir = { x: 0, y: 0 };
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('ranger', s, tier), tier); this.applyStats('ranger'); this.spawnColor = '#9ab8ff'; }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const R = RANGER;
+    const a = angleTo(this.x, this.y, p.x, p.y);
+    const d = dist(this.x, this.y, p.x, p.y);
+    this.evadeCd -= dt;
+    switch (this.state) {
+      case 'chase':
+        this.face = a;
+        this.cd -= dt;
+        this.kite(g, dt, ...R.kite);
+        if (d < R.evadeRange && this.evadeCd <= 0) {
+          // too close: a leap back
+          this.state = 'evade';
+          this.st = R.evade;
+          this.evadeCd = R.evadeCd;
+          this.dir = { x: -Math.cos(a), y: -Math.sin(a) };
+          audio.play('dash', 0.5);
+        } else if (this.cd <= 0 && d < R.range && g.lineOfSight(this.x, this.y, p.x, p.y)) {
+          this.state = 'aim';
+          this.st = R.aim;
+          for (let i = 0; i < R.arrows; i++) g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: R.range, ang: a + (i - (R.arrows - 1) / 2) * R.spread, w: 2, t: 0, max: R.aim, color: '150,190,255', follow: this });
+        }
+        break;
+      case 'evade':
+        this.st -= dt;
+        this.x += this.dir.x * (R.evadeDist / R.evade) * dt;
+        this.y += this.dir.y * (R.evadeDist / R.evade) * dt;
+        if (this.st <= 0) { this.state = 'chase'; this.cd = Math.min(this.cd, R.aim); }
+        break;
+      case 'aim':
+        this.st -= dt;
+        if (this.st > R.lockAt) this.face = a;
+        if (this.st <= 0) {
+          for (let i = 0; i < R.arrows; i++) g.addBullet(this.x, this.y - 12, this.face + (i - (R.arrows - 1) / 2) * R.spread, R.arrowSpeed, mobDmg(MOB_ATK.ranger.arrow, this.tier), '#bcd0ff', R.arrowR, { shape: 'blade' });
+          audio.play('shoot');
+          this.state = 'chase';
+          this.cd = rand(...R.cd);
+        }
+        break;
+    }
+  }
+}
+
+const DRYAD = MOB_AI.dryad;
+export class Dryad extends Enemy {
+  kind = 'dryad' as const;
+  name = 'Dryade';
+  private cd = rand(...DRYAD.firstCd);
+  private roots: { x: number; y: number; ang: number }[] = [];
+  private steps = 0;
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('dryad', s, tier), tier); this.applyStats('dryad'); this.spawnColor = '#7ad070'; }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const D = DRYAD;
+    const a = angleTo(this.x, this.y, p.x, p.y);
+    switch (this.state) {
+      case 'chase':
+        this.face = a;
+        this.kite(g, dt, ...D.kite);
+        this.cd -= dt;
+        if (this.cd <= 0) { this.state = 'channel'; this.st = D.channel; audio.play('charge', 0.3); }
+        break;
+      case 'channel':
+        this.st -= dt;
+        this.face = a;
+        if (this.st <= 0) {
+          this.state = 'roots';
+          this.st = 0;
+          this.steps = 0;
+          this.roots = Array.from({ length: D.lines }, (_, i) => ({ x: this.x, y: this.y, ang: a + (i - (D.lines - 1) / 2) * D.spread }));
+        }
+        break;
+      case 'roots':
+        // each line steps toward where you stand, turning a little at a time
+        this.st -= dt;
+        if (this.st <= 0) {
+          this.st = D.stepDelay;
+          for (const r of this.roots) {
+            const want = angleTo(r.x, r.y, p.x, p.y);
+            r.ang += clamp(angleDiff(r.ang, want), -D.turn, D.turn);
+            r.x += Math.cos(r.ang) * D.spacing;
+            r.y += Math.sin(r.ang) * D.spacing;
+            g.zone('circle', r.x, r.y, D.r, { delay: D.delay, dmg: mobDmg(MOB_ATK.dryad.roots, this.tier), color: '120,200,90', by: this.name });
+          }
+          if (++this.steps >= D.steps) { this.state = 'chase'; this.cd = rand(...D.cd); }
+        }
+        break;
+    }
+  }
+}
+
+const TREANT = MOB_AI.treant;
+export class Treant extends Enemy {
+  kind = 'treant' as const;
+  name = 'Sylvain';
+  private cd = rand(...TREANT.firstCd);
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('treant', s, tier), tier); this.applyStats('treant'); this.spawnColor = '#7ad070'; }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const T = TREANT;
+    const d = dist(this.x, this.y, p.x, p.y);
+    const a = angleTo(this.x, this.y, p.x, p.y);
+    switch (this.state) {
+      case 'chase':
+        this.face = a;
+        this.moveToward(p.x, p.y, this.speed, dt);
+        this.cd -= dt;
+        if (this.cd > 0) break;
+        if (d < T.reach) {
+          this.state = 'windup';
+          this.st = T.slamWindup;
+          g.zone('circle', this.x, this.y, T.slamR, { delay: T.slamWindup, dmg: mobDmg(MOB_ATK.treant.slam, this.tier), color: '150,200,90', follow: this, by: this.name, onBoom: () => { g.shake(6, 0.2); audio.play('slam'); } });
+        } else if (d < T.range) {
+          // three shockwaves through the ground, in a fan toward you
+          this.state = 'windup';
+          this.st = T.waveWindup;
+          for (let i = 0; i < T.waves; i++) {
+            g.zone('line', this.x, this.y, T.waveLength, { ang: a + (i - (T.waves - 1) / 2) * T.waveSpread, w: T.waveWidth, delay: T.waveWindup, dmg: mobDmg(MOB_ATK.treant.wave, this.tier), color: '130,190,80', by: this.name });
+          }
+          audio.play('charge', 0.4);
+        }
+        break;
+      case 'windup':
+        this.st -= dt;
+        if (this.st <= 0) { this.state = 'recover'; this.st = T.recover; }
+        break;
+      case 'recover':
+        this.st -= dt;
+        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(...T.cd); }
+        break;
+    }
+  }
+}
+
+// ======================================================================
+// NÉANT MURMURANT
+// ======================================================================
+const VOIDIMP = MOB_AI.voidimp;
+export class VoidImp extends Enemy {
+  kind = 'voidimp' as const;
+  name = 'Diablotin du Néant';
+  private cd = rand(...VOIDIMP.firstCd);
+  private hide = 0;
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('voidimp', s, tier), tier); this.applyStats('voidimp'); this.spawnColor = '#b47aff'; }
+  get untargetable() { return this.hide > 0.5; }
+  get visAlpha() { return 1 - this.hide; }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const V = VOIDIMP;
+    switch (this.state) {
+      case 'chase':
+        this.face = angleTo(this.x, this.y, p.x, p.y);
+        this.moveToward(p.x, p.y, this.speed, dt);
+        this.cd -= dt;
+        if (this.cd <= 0 && dist(this.x, this.y, p.x, p.y) < V.range) { this.state = 'vanish'; this.st = V.vanish; audio.play('doom', 0.35); }
+        break;
+      case 'vanish':
+        this.st -= dt;
+        this.hide = Math.min(1, 1 - this.st / V.vanish);
+        if (this.st <= 0) {
+          // reappears behind you
+          const room = g.room!;
+          for (let k = 0; k < 12; k++) {
+            const ang = p.facing + Math.PI + (k ? rand(-1.4, 1.4) : 0);
+            const tx = p.x + Math.cos(ang) * V.behind;
+            const ty = p.y + Math.sin(ang) * V.behind;
+            if (room.isFree(tx, ty, this.r)) { this.x = tx; this.y = ty; break; }
+          }
+          g.fx.burst(this.x, this.y - 20, 14, '#b47aff', 220, 3, 0.4);
+          this.face = angleTo(this.x, this.y, p.x, p.y);
+          this.state = 'windup';
+          this.st = V.windup;
+          g.zone('cone', this.x, this.y, V.coneR, { ang: this.face, w: V.coneW, delay: V.windup, dmg: mobDmg(MOB_ATK.voidimp.slash, this.tier), color: '180,110,255', follow: this, by: this.name, onBoom: () => audio.play('swing', 0.6) });
+        }
+        break;
+      case 'windup':
+        this.st -= dt;
+        this.hide = Math.max(0, this.hide - dt / V.appear);
+        if (this.st <= 0) { this.hide = 0; this.state = 'recover'; this.st = V.recover; }
+        break;
+      case 'recover':
+        this.st -= dt;
+        if (this.st <= 0) { this.state = 'chase'; this.cd = rand(...V.cd); }
+        break;
+    }
+  }
+}
+
+const BLOB = MOB_AI.blob;
+export class Blob extends Enemy {
+  kind = 'blob' as const;
+  name = 'Masse Informe';
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('blob', s, tier), tier); this.applyStats('blob'); this.spawnColor = '#b47aff'; }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const B = BLOB;
+    switch (this.state) {
+      case 'chase':
+        this.face = angleTo(this.x, this.y, p.x, p.y);
+        this.moveToward(p.x, p.y, this.speed, dt);
+        if (dist(this.x, this.y, p.x, p.y) < B.reach) {
+          this.state = 'windup';
+          this.st = B.windup;
+          g.zone('circle', this.x, this.y, B.slamR, { delay: B.windup, dmg: mobDmg(MOB_ATK.blob.slam, this.tier), color: '180,110,255', follow: this, by: this.name, onBoom: () => audio.play('slam', 0.5) });
+        }
+        break;
+      case 'windup':
+        this.st -= dt;
+        if (this.st <= 0) { this.state = 'recover'; this.st = B.recover; }
+        break;
+      case 'recover':
+        this.st -= dt;
+        if (this.st <= 0) this.state = 'chase';
+        break;
+    }
+  }
+  onDeath(g: Game) {
+    for (let i = 0; i < BLOB.splits; i++) {
+      const ang = (i / BLOB.splits) * TAU;
+      const m = g.spawnEnemy('splitling', this.x + Math.cos(ang) * 24, this.y + Math.sin(ang) * 24, true);
+      m.spawnT = m.spawnDur = BLOB.splitSpawn;
+    }
+  }
+}
+
+const ASTRO = MOB_AI.astromancer;
+export class Astromancer extends Enemy {
+  kind = 'astromancer' as const;
+  name = 'Astromancien';
+  private cd = rand(...ASTRO.firstCd);
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, ...body('astromancer', s, tier), tier); this.applyStats('astromancer'); this.spawnColor = '#c890ff'; }
+  think(dt: number, g: Game) {
+    const p = g.player;
+    const A = ASTRO;
+    const a = angleTo(this.x, this.y, p.x, p.y);
+    switch (this.state) {
+      case 'chase':
+        this.face = a;
+        this.kite(g, dt, ...A.kite);
+        this.cd -= dt;
+        if (this.cd <= 0 && dist(this.x, this.y, p.x, p.y) < A.range) { this.state = 'channel'; this.st = A.channel; audio.play('charge', 0.35); }
+        break;
+      case 'channel':
+        this.st -= dt;
+        this.face = a;
+        if (Math.random() < 0.5) g.fx.particle({ x: this.x + rand(-8, 8), y: this.y - 34, vy: -30, color: '#e0c0ff', size: 2.5, life: 0.4, kind: 'ember' });
+        if (this.st <= 0) {
+          // a slow star that bursts into a ring of shards
+          g.addBullet(this.x, this.y - 24, a, A.orbSpeed, mobDmg(MOB_ATK.astromancer.orb, this.tier), '#c890ff', A.orbR, {
+            life: A.burstAfter, shape: 'orb', hard: true,
+            burst: { n: A.burstN, speed: A.burstSpeed, dmg: mobDmg(MOB_ATK.astromancer.shards, this.tier), color: '#e0c0ff', r: A.burstR },
+          });
+          audio.play('shoot');
+          this.state = 'chase';
+          this.cd = rand(...A.cd);
+        }
+        break;
+    }
+  }
+}
+
 export function createEnemy(kind: EnemyKind, x: number, y: number, hpScale: number, tier: number): Enemy {
   switch (kind) {
+    case 'thornling': case 'leech': case 'moth': case 'splitling': return new Swarmling(kind, x, y, hpScale, tier);
+    case 'pumpkin': return new Pumpkin(x, y, hpScale, tier);
+    case 'sporecap': return new Sporecap(x, y, hpScale, tier);
+    case 'gardener': return new Gardener(x, y, hpScale, tier);
+    case 'sapper': return new Sapper(x, y, hpScale, tier);
+    case 'burrower': return new Burrower(x, y, hpScale, tier);
+    case 'foreman': return new Foreman(x, y, hpScale, tier);
+    case 'crossbow': return new Crossbow(x, y, hpScale, tier);
+    case 'plaguedoc': return new Plaguedoc(x, y, hpScale, tier);
+    case 'bloater': return new Bloater(x, y, hpScale, tier);
+    case 'witch': return new Witch(x, y, hpScale, tier);
+    case 'ranger': return new Ranger(x, y, hpScale, tier);
+    case 'dryad': return new Dryad(x, y, hpScale, tier);
+    case 'treant': return new Treant(x, y, hpScale, tier);
+    case 'voidimp': return new VoidImp(x, y, hpScale, tier);
+    case 'blob': return new Blob(x, y, hpScale, tier);
+    case 'astromancer': return new Astromancer(x, y, hpScale, tier);
     case 'shaman': return new Shaman(x, y, hpScale, tier);
     case 'horn': return new Hornblower(x, y, hpScale, tier);
     case 'shade': return new Shade(x, y, hpScale, tier);

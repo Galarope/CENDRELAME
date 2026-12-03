@@ -1,6 +1,6 @@
 import { BIOMES, type BiomeDef } from './data';
 import { GODS, RARITY, deName } from './boons';
-import { RUN, TRIAL } from './balance';
+import { RUN, SURVIVOR, TRIAL } from './balance';
 import { TAU, circleRect, dist, rand, randInt, random, rectsOverlap, type Rect } from './math';
 import type { Reward } from './types';
 import { sprites } from './sprites';
@@ -10,7 +10,7 @@ export const FACE = 72;
 export const PILLAR_H = 46;
 export const TILE = 64;
 
-export type RoomKind = 'combat' | 'shop' | 'rest' | 'boss';
+export type RoomKind = 'combat' | 'shop' | 'rest' | 'boss' | 'arena';
 
 export interface Door { x: number; reward: Reward; open: boolean }
 export interface Trap { x: number; y: number; s: number; state: 'idle' | 'warn' | 'up' | 'cool'; t: number; hit: Set<unknown> }
@@ -31,9 +31,11 @@ export class Room {
   seed = Math.floor(random() * 100000);
   B: BiomeDef;
 
-  constructor(public kind: RoomKind, public biome: number, public depth: number) {
+  /** biome: BIOMES index (look); depth: room of the biome; circle: difficulty (traps) */
+  constructor(public kind: RoomKind, public biome: number, public depth: number, public circle = 0) {
     this.B = BIOMES[biome];
     if (kind === 'boss') { this.w = 1500; this.h = 1100; }
+    else if (kind === 'arena') { this.w = SURVIVOR.arenaW; this.h = SURVIVOR.arenaH; }
     else if (kind === 'shop' || kind === 'rest') { this.w = 960; this.h = 720; }
     else { this.w = randInt(11, 15) * TILE; this.h = randInt(10, 14) * TILE; }
     this.entrance = { x: this.w / 2, y: this.h - 70 };
@@ -45,6 +47,12 @@ export class Room {
       { x: this.w, y: 0, w: W, h: this.h },
     ];
     if (kind === 'combat') this.genObstacles();
+    if (kind === 'arena') {
+      // a few pillars to dance around
+      const s = 90;
+      for (const [fx, fy] of [[0.25, 0.3], [0.75, 0.3], [0.25, 0.72], [0.75, 0.72], [0.5, 0.5]]) this.obstacles.push({ x: Math.round(this.w * fx - s / 2), y: Math.round(this.h * fy - s / 2), w: s, h: s });
+      this.entrance = { x: this.w / 2, y: this.h * 0.62 };
+    }
     if (kind === 'boss') {
       const s = 80;
       this.obstacles.push(
@@ -131,8 +139,8 @@ export class Room {
   }
 
   private genTraps() {
-    if (this.depth < 2 && this.biome === 0) return;
-    const n = randInt(0, Math.round(2 + this.biome * 1.5));
+    if (this.depth < 2 && this.circle === 0) return;
+    const n = randInt(0, Math.round(2 + this.circle * 1.5));
     for (let i = 0; i < n * 6 && this.traps.length < n; i++) {
       const x = randInt(1, Math.floor(this.w / TILE) - 2) * TILE;
       const y = randInt(3, Math.floor(this.h / TILE) - 3) * TILE;
@@ -241,7 +249,9 @@ export function rewardColor(r: Reward): string {
     case 'shop': return '#ffd27a';
     case 'rest': return '#7ad7ff';
     case 'boss': return '#ff3030';
-    case 'nextBiome': return '#ffffff';
+    case 'nextBiome': return BIOMES[r.biome].accent;
+    case 'onward': return '#e8d8b8';
+    case 'arena': return '#ffcf6a';
   }
 }
 
@@ -260,6 +270,8 @@ export function rewardGlyph(r: Reward): string {
     case 'rest': return '❖';
     case 'boss': return '☠';
     case 'nextBiome': return '▲';
+    case 'onward': return '➜';
+    case 'arena': return '⚔';
   }
 }
 
@@ -311,7 +323,9 @@ export function rewardName(r: Reward): string {
     case 'shop': return 'Marchand';
     case 'rest': return 'Antichambre';
     case 'boss': return 'Gardien';
-    case 'nextBiome': return 'Cercle suivant';
+    case 'nextBiome': return BIOMES[r.biome].name;
+    case 'onward': return 'Salle suivante';
+    case 'arena': return 'Arène';
   }
 }
 

@@ -23,7 +23,7 @@ const SNAP = BOSS_AI.snap;
 /** Every boss shrugs off this share of elemental damage (boon procs and bonuses). */
 const BOSS_ELEM_RESIST = BOSS.elemResist;
 /** Attack damage of each guardian (balance.ts). */
-const [A, V, N, H, Ae] = BOSS_ATK;
+const [A, V, N, H, Ae, Go, Gr, Ma, Lu, Ny] = BOSS_ATK;
 const pickIn = (r: readonly [number, number]) => rand(r[0], r[1]);
 
 export abstract class Boss extends Enemy {
@@ -52,13 +52,14 @@ export abstract class Boss extends Enemy {
   private idleT: number = C.firstPause;
   private snapT: number = SNAP.firstCd;
 
-  constructor(x: number, y: number, biome: number, hp: number) {
+  /** biome: which guardian (BIOMES index); tier: the circle it guards, which sets its HP and ash */
+  constructor(x: number, y: number, biome: number, s: number, tier: number) {
     const G = BOSS_AI.guardians[biome];
-    super(x, y, hp, G.r, G.speed, biome);
+    super(x, y, Math.round(BOSS.hp[Math.min(tier, BOSS.hp.length - 1)] * s), G.r, G.speed, tier);
     this.biome = biome;
     this.isBoss = true;
     this.heavy = C.heavy;
-    this.ash = BOSS.ash + biome * BOSS.ashPerBiome;
+    this.ash = BOSS.ash + Math.min(tier, BOSS.hp.length - 1) * BOSS.ashPerBiome;
     this.gold = 0;
     this.state = 'idle';
     this.spawnT = this.spawnDur = C.spawnTime;
@@ -229,7 +230,7 @@ class Morthra extends Boss {
   feminine = true;
   protected shotColor = '#c58cff';
   protected shotShape: BulletOpts['shape'] = 'skull';
-  constructor(x: number, y: number, s: number) { super(x, y, 0, Math.round(BOSS.hp[0] * s)); }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 0, s, tier); }
 
   protected patterns(): PatternDef[] {
     return [
@@ -371,7 +372,7 @@ class Vulkar extends Boss {
   title = 'Colosse de Braise';
   protected shotColor = '#ff8030';
   protected shotShape: BulletOpts['shape'] = 'fire';
-  constructor(x: number, y: number, s: number) { super(x, y, 1, Math.round(BOSS.hp[1] * s)); }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 1, s, tier); }
 
   protected patterns(): PatternDef[] {
     return [
@@ -517,7 +518,7 @@ class Nerea extends Boss {
   feminine = true;
   protected shotColor = '#5affd8';
   protected shotShape: BulletOpts['shape'] = 'bubble';
-  constructor(x: number, y: number, s: number) { super(x, y, 2, Math.round(BOSS.hp[2] * s)); }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 2, s, tier); }
 
   protected patterns(): PatternDef[] {
     return [
@@ -695,7 +696,7 @@ class Hrimgar extends Boss {
   title = 'Roi de l’Hiver Éternel';
   protected shotColor = '#cfeeff';
   protected shotShape: BulletOpts['shape'] = 'shard';
-  constructor(x: number, y: number, s: number) { super(x, y, 3, Math.round(BOSS.hp[3] * s)); }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 3, s, tier); }
 
   protected patterns(): PatternDef[] {
     return [
@@ -851,7 +852,7 @@ class Aethon extends Boss {
   title = 'le Souverain Déchu';
   protected shotColor = '#ffe9a0';
   protected shotShape: BulletOpts['shape'] = 'blade';
-  constructor(x: number, y: number, s: number) { super(x, y, 4, Math.round(BOSS.hp[4] * s)); }
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 4, s, tier); }
 
   protected patterns(): PatternDef[] {
     return [
@@ -996,10 +997,742 @@ class Aethon extends Boss {
 
 }
 
-export function createBoss(biome: number, x: number, y: number, hpScale: number): Boss {
-  if (biome === 0) return new Morthra(x, y, hpScale);
-  if (biome === 1) return new Vulkar(x, y, hpScale);
-  if (biome === 2) return new Nerea(x, y, hpScale);
-  if (biome === 3) return new Hrimgar(x, y, hpScale);
-  return new Aethon(x, y, hpScale);
+// ======================================================================
+// Gorgoth — Ogre des Ronces : ronces, piétinement, graines, charge, spores
+// ======================================================================
+const GO = BOSS_AI.guardians[5];
+class Gorgoth extends Boss {
+  name = 'Gorgoth';
+  title = 'Ogre des Ronces';
+  protected shotColor = '#a8e050';
+  protected shotShape: BulletOpts['shape'] = 'shard';
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 5, s, tier); }
+
+  protected patterns(): PatternDef[] {
+    return [
+      { id: 'vines', w: GO.w.vines, run: () => this.vines() },
+      { id: 'stomp', w: GO.w.stomp, range: 'near', run: () => this.stomp() },
+      { id: 'seeds', w: GO.w.seeds, range: 'far', run: () => this.seeds() },
+      { id: 'charge', w: GO.w.charge, range: 'far', run: () => this.charge() },
+      { id: 'spores', w: GO.w.spores, p2: true, run: () => this.spores() },
+      { id: 'summon', w: GO.w.summon, run: () => this.summonPattern() },
+    ];
+  }
+
+  /** Lines of thorns burst from the ground toward the player. */
+  private *vines(): Gen {
+    const g = this.g;
+    const V = GO.vines;
+    const reps = this.ph(V.reps);
+    for (let r = 0; r < reps; r++) {
+      const n = this.ph(V.lines);
+      const base = this.angP() + (r % 2) * V.spread * 0.5;
+      this.face = base;
+      this.raise = 1;
+      for (let i = 0; i < n; i++) {
+        g.zone('line', this.x, this.y, V.length, { ang: base + (i - (n - 1) / 2) * V.spread, w: V.width, delay: V.delay * this.k, dmg: Go.vines.dmg, color: '130,200,60', by: this.name });
+      }
+      audio.play('charge', 0.5);
+      yield V.delay * this.k;
+      this.raise = -1;
+      g.shake(6, 0.2);
+      audio.play('slam', 0.6);
+      yield V.gap * this.k;
+    }
+    this.raise = 0;
+    yield V.end;
+  }
+
+  private *stomp(): Gen {
+    const g = this.g;
+    const S = GO.stomp;
+    const n = this.ph(S.ring);
+    const ring = Array.from({ length: n }, (_, j) => (j / Math.max(1, n)) * TAU + rand(0, 0.3));
+    this.raise = 1;
+    g.zone('circle', this.x, this.y, S.r, { delay: S.windup * this.k, dmg: Go.stomp.dmg, color: '150,210,70', follow: this, by: this.name });
+    if (n > 0) this.warnBurst(this.x, this.y, ring, S.windup * this.k, '168,224,80');
+    yield S.windup * this.k;
+    this.raise = -1;
+    g.shake(12, 0.3);
+    audio.play('slam');
+    g.fx.burst(this.x, this.y, 30, '#8a7a50', 380, 6, 0.6, 'smoke', false);
+    for (const a of ring) g.addBullet(this.x, this.y, a, S.ringSpeed, Go.stompRing.dmg, '#a8e050', S.ringR, { shape: 'shard' });
+    yield S.recover * this.k;
+    this.raise = 0;
+  }
+
+  /** Seeds at the player, where they are heading and around: each leaves a thorn patch. */
+  private *seeds(): Gen {
+    const g = this.g;
+    const room = g.room!;
+    const S = GO.seeds;
+    const n = this.ph(S.count);
+    this.raise = 1;
+    for (let i = 0; i < n; i++) {
+      const d = pickIn(S.flight);
+      const aimed = i < 2;
+      const c = aimed ? this.predict(S.lead[i]) : g.player;
+      const off = aimed ? 0 : pickIn(S.scatter);
+      const a = rand(0, TAU);
+      const tx = clamp(c.x + Math.cos(a) * off, 40, room.w - 40);
+      const ty = clamp(c.y + Math.sin(a) * off, 40, room.h - 40);
+      g.lob(this.x, this.y - 60, tx, ty, d, '#9ad04a', 170, 10);
+      g.zone('circle', tx, ty, S.r, { delay: d, dmg: Go.seeds.dmg, color: '150,210,70', by: this.name, onBoom: () => g.addPool(tx, ty, S.poolR, S.poolLife, Go.seedPool.dmg, '#5a9a2a', 'les ronciers de Gorgoth') });
+      audio.play('shoot', 0.6);
+      yield S.gap * this.k;
+    }
+    this.raise = 0;
+    yield S.end;
+  }
+
+  private *charge(): Gen {
+    const g = this.g;
+    const D = GO.charge;
+    const n = this.ph(D.reps);
+    for (let i = 0; i < n; i++) {
+      const T = D.aim * this.k;
+      this.face = this.angP();
+      this.raise = 1;
+      g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: D.speed * D.time + this.r + D.hitPad, ang: this.face, w: this.r, t: 0, max: T, color: '150,210,70', follow: this });
+      yield* this.during(T, (_dt, e) => {
+        if (e > T * D.lockAt) return;
+        const q = this.predict(D.lead);
+        this.face = angleTo(this.x, this.y, q.x, q.y);
+      });
+      this.raise = -1;
+      const dx = Math.cos(this.face);
+      const dy = Math.sin(this.face);
+      let hit = false;
+      let stopped = false;
+      this.hitWall = false;
+      audio.play('dash');
+      yield* this.during(D.time, (dt) => {
+        if (stopped || this.hitWall) { stopped = true; return; }
+        this.x += dx * D.speed * dt;
+        this.y += dy * D.speed * dt;
+        g.fx.particle({ x: this.x + rand(-14, 14), y: this.y + 10, color: 'rgba(140,170,70,0.6)', size: 6, kind: 'smoke', glow: false, life: 0.4 });
+        if (!hit && this.touchPlayer(g, D.hitPad)) { hit = true; g.damagePlayer(Go.charge.dmg, this.x, this.y, this.name); }
+      });
+      if (stopped) { g.shake(8, 0.2); audio.play('slam', 0.6); }
+      this.raise = 0;
+      yield D.recover * this.k;
+    }
+    yield D.end;
+  }
+
+  private *spores(): Gen {
+    const g = this.g;
+    const S = GO.spores;
+    const ring = (b: number) => Array.from({ length: S.bullets }, (_, i) => (i / S.bullets) * TAU + b * S.twist);
+    this.raise = 1;
+    audio.play('charge');
+    this.warnBurst(this.x, this.y - 40, ring(0), S.warn * this.k, '168,224,80');
+    yield S.warn * this.k;
+    for (let b = 0; b < S.rings; b++) {
+      for (const a of ring(b)) g.addBullet(this.x, this.y - 40, a, S.speed, Go.spores.dmg, '#c8ff6a', S.r, { shape: 'bubble' });
+      if (b + 1 < S.rings) this.warnBurst(this.x, this.y - 40, ring(b + 1), S.gap, '168,224,80');
+      audio.play('pop', 0.6);
+      yield S.gap;
+    }
+    this.raise = 0;
+    yield S.end;
+  }
+}
+
+// ======================================================================
+// Gromm — le Foreur des Profondeurs : forage, dynamite, éboulement, wagonnets, moulinet
+// ======================================================================
+const GR = BOSS_AI.guardians[6];
+class Gromm extends Boss {
+  name = 'Gromm';
+  title = 'le Foreur des Profondeurs';
+  protected shotColor = '#ffc070';
+  protected shotShape: BulletOpts['shape'] = 'shard';
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 6, s, tier); }
+
+  protected patterns(): PatternDef[] {
+    return [
+      { id: 'drill', w: GR.w.drill, range: 'far', run: () => this.drill() },
+      { id: 'dynamite', w: GR.w.dynamite, range: 'far', run: () => this.dynamite() },
+      { id: 'cavein', w: GR.w.cavein, run: () => this.cavein() },
+      { id: 'carts', w: GR.w.carts, run: () => this.carts() },
+      { id: 'sweep', w: GR.w.sweep, range: 'near', run: () => this.sweep() },
+      { id: 'summon', w: GR.w.summon, run: () => this.summonPattern() },
+    ];
+  }
+
+  /** Digs in; his mound follows the player for a moment, then he bursts out. */
+  private *drill(): Gen {
+    const g = this.g;
+    const D = GR.drill;
+    const n = this.ph(D.reps);
+    for (let i = 0; i < n; i++) {
+      audio.play('slam', 0.5);
+      g.fx.burst(this.x, this.y, 20, '#a08060', 260, 5, 0.5, 'smoke', false);
+      yield* this.during(D.sink, (dt) => { this.hidden = Math.min(1, this.hidden + dt / D.sink); });
+      const p = g.player;
+      const T = D.time * this.k;
+      const z = g.zone('circle', p.x, p.y, D.r, { delay: T, dmg: Gr.drill.dmg, color: '220,170,90', by: this.name });
+      const ring = Array.from({ length: D.ring }, (_, j) => (j / D.ring) * TAU + i * D.ringTwist);
+      const lanes = this.warnBurst(z.x, z.y, ring, T, '255,192,112', this.r * 0.5);
+      yield* this.during(T, (_dt, e) => {
+        if (e < T * D.follow) { z.x += (p.x - z.x) * 0.11; z.y += (p.y - z.y) * 0.11; }
+        this.x = z.x;
+        this.y = z.y;
+        lanes.x = z.x;
+        lanes.y = z.y;
+        if (Math.random() < 0.5) g.fx.particle({ x: z.x + rand(-40, 40), y: z.y + rand(-20, 20), vy: -60, color: 'rgba(170,130,90,0.7)', size: 4, life: 0.5, kind: 'smoke', glow: false });
+      });
+      if (!g.room!.isFree(this.x, this.y, this.r)) { this.x = g.room!.w / 2; this.y = g.room!.h / 2; }
+      this.hidden = 0;
+      g.shake(12, 0.35);
+      audio.play('slam', 1);
+      g.fx.burst(this.x, this.y, 40, '#b09070', 420, 6, 0.7, 'smoke', false);
+      for (const a of ring) g.addBullet(this.x, this.y, a, D.ringSpeed, Gr.drillRing.dmg, '#ffc070', D.ringR, { shape: 'shard' });
+      yield D.recover * this.k;
+    }
+  }
+
+  private *dynamite(): Gen {
+    const g = this.g;
+    const room = g.room!;
+    const D = GR.dynamite;
+    const n = this.ph(D.count);
+    const shards = this.ph(D.shards);
+    this.raise = 1;
+    for (let i = 0; i < n; i++) {
+      const d = pickIn(D.flight);
+      const aimed = i < 2;
+      const c = aimed ? this.predict(D.lead[i]) : g.player;
+      const off = aimed ? 0 : pickIn(D.scatter);
+      const a = rand(0, TAU);
+      const tx = clamp(c.x + Math.cos(a) * off, 40, room.w - 40);
+      const ty = clamp(c.y + Math.sin(a) * off, 40, room.h - 40);
+      g.lob(this.x, this.y - 60, tx, ty, d, '#ff5a3a', 150, 7);
+      g.zone('circle', tx, ty, D.r, {
+        delay: d + D.fuse, dmg: Gr.dynamite.dmg, color: '255,140,50', by: this.name,
+        onBoom: () => {
+          g.shake(5, 0.15);
+          g.fx.burst(tx, ty, 20, '#b09070', 300, 5, 0.5, 'smoke', false);
+          for (let j = 0; j < shards; j++) g.addBullet(tx, ty, (j / shards) * TAU + rand(0, 0.5), D.shardSpeed, Gr.dynamiteShard.dmg, '#ffc070', D.shardR, { shape: 'shard' });
+        },
+      });
+      audio.play('shoot', 0.6);
+      yield D.gap * this.k;
+    }
+    this.raise = 0;
+    yield D.end;
+  }
+
+  /** Rows of falling rock across the arena, each with a way through. */
+  private *cavein(): Gen {
+    const g = this.g;
+    const room = g.room!;
+    const C = GR.cavein;
+    const rows = this.ph(C.rows);
+    const p = g.player;
+    audio.play('roar', 0.4);
+    g.shake(6, 0.6);
+    this.raise = 1;
+    for (let i = 0; i < rows; i++) {
+      const y = clamp(p.y + (i - (rows - 1) / 2) * C.spacing, 60, room.h - 60);
+      const gx = clamp(p.x + rand(-C.gapSpread, C.gapSpread), C.gap + 40, room.w - C.gap - 40);
+      const delay = C.delay * this.k + i * C.stepDelay;
+      const boom = () => { for (let k = 0; k < 6; k++) g.fx.burst(rand(0, room.w), y, 4, '#a08060', 160, 4, 0.4, 'smoke', false); };
+      g.zone('line', 0, y, gx - C.gap, { ang: 0, w: C.width, delay, dmg: Gr.cavein.dmg, color: '220,170,90', by: this.name, onBoom: boom });
+      g.zone('line', gx + C.gap, y, room.w - gx - C.gap, { ang: 0, w: C.width, delay, dmg: Gr.cavein.dmg, color: '220,170,90', by: this.name });
+    }
+    yield C.delay * this.k + rows * C.stepDelay;
+    this.raise = 0;
+    yield C.end;
+  }
+
+  /** Rails across the arena light up, then the carts pass: up and down, then side to side. */
+  private *carts(): Gen {
+    const g = this.g;
+    const room = g.room!;
+    const C = GR.carts;
+    for (let r = 0; r < C.reps; r++) {
+      const n = this.ph(C.lines);
+      const q = this.predict(C.lead);
+      const vertical = r % 2 === 0;
+      this.raise = 1;
+      for (let j = 0; j < n; j++) {
+        const off = (j - (n - 1) / 2) * C.spacing;
+        if (vertical) {
+          const x = q.x + off;
+          if (x > 20 && x < room.w - 20) g.zone('line', x, 0, room.h, { ang: Math.PI / 2, w: C.width, delay: C.delay * this.k, dmg: Gr.carts.dmg, color: '255,180,80', by: this.name });
+        } else {
+          const y = q.y + off;
+          if (y > 20 && y < room.h - 20) g.zone('line', 0, y, room.w, { ang: 0, w: C.width, delay: C.delay * this.k, dmg: Gr.carts.dmg, color: '255,180,80', by: this.name });
+        }
+      }
+      audio.play('charge', 0.5);
+      yield C.delay * this.k;
+      audio.play('dash');
+      g.shake(5, 0.2);
+      yield C.gap * this.k;
+    }
+    this.raise = 0;
+    yield C.end;
+  }
+
+  private *sweep(): Gen {
+    const g = this.g;
+    const S = GR.sweep;
+    const n = this.ph(S.spins);
+    for (let i = 0; i < n; i++) {
+      this.raise = 1;
+      g.zone('circle', this.x, this.y, S.r, { delay: S.windup * this.k, dmg: Gr.sweep.dmg, color: '255,160,60', follow: this, by: this.name });
+      yield S.windup * this.k;
+      this.raise = -1;
+      audio.play('swingHeavy');
+      g.shake(6, 0.2);
+      yield S.gap * this.k;
+    }
+    this.raise = 0;
+    yield S.recover * this.k;
+  }
+}
+
+// ======================================================================
+// Malvoisin — Médecin de la Peste : fioles, nuée, seringues, repli, peste
+// ======================================================================
+const MA = BOSS_AI.guardians[7];
+class Malvoisin extends Boss {
+  name = 'Malvoisin';
+  title = 'Médecin de la Peste';
+  protected shotColor = '#b0ff6a';
+  protected shotShape: BulletOpts['shape'] = 'bubble';
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 7, s, tier); }
+
+  protected patterns(): PatternDef[] {
+    return [
+      { id: 'flasks', w: MA.w.flasks, range: 'far', run: () => this.flasks() },
+      { id: 'swarm', w: MA.w.swarm, range: 'far', run: () => this.swarm() },
+      { id: 'syringes', w: MA.w.syringes, run: () => this.syringes() },
+      { id: 'retreat', w: MA.w.retreat, range: 'near', run: () => this.retreat() },
+      { id: 'plague', w: MA.w.plague, p2: true, run: () => this.plague() },
+      { id: 'summon', w: MA.w.summon, run: () => this.summonPattern() },
+    ];
+  }
+
+  private *flasks(): Gen {
+    const g = this.g;
+    const room = g.room!;
+    const F = MA.flasks;
+    const n = this.ph(F.count);
+    this.raise = 1;
+    for (let i = 0; i < n; i++) {
+      const d = pickIn(F.flight);
+      const aimed = i < 2;
+      const c = aimed ? this.predict(F.lead[i]) : g.player;
+      const off = aimed ? 0 : pickIn(F.scatter);
+      const a = rand(0, TAU);
+      const tx = clamp(c.x + Math.cos(a) * off, 40, room.w - 40);
+      const ty = clamp(c.y + Math.sin(a) * off, 40, room.h - 40);
+      g.lob(this.x, this.y - 70, tx, ty, d, '#b0ff6a', 160, 9);
+      g.zone('circle', tx, ty, F.r, { delay: d, dmg: Ma.flasks.dmg, color: '170,230,90', by: this.name, onBoom: () => { g.addPool(tx, ty, F.poolR, F.poolLife, Ma.flaskPool.dmg, '#7ab030', 'les fioles de Malvoisin'); audio.play('pop', 0.5); } });
+      yield F.gap * this.k;
+    }
+    this.raise = 0;
+    yield F.end;
+  }
+
+  /** Slow homing bubbles. */
+  private *swarm(): Gen {
+    const g = this.g;
+    const S = MA.swarm;
+    const v = this.ph(S.volleys);
+    this.raise = 1;
+    for (let i = 0; i < v; i++) {
+      const base = this.angP();
+      for (let j = 0; j < S.n; j++) g.addBullet(this.x, this.y - 50, base + (j - (S.n - 1) / 2) * S.spread, S.speed, Ma.swarm.dmg, '#b0ff6a', S.r, { turn: S.turn, life: S.life, shape: 'bubble' });
+      audio.play('pop', 0.6);
+      yield S.between * this.k;
+    }
+    this.raise = 0;
+    yield S.end;
+  }
+
+  private *syringes(): Gen {
+    const g = this.g;
+    const S = MA.syringes;
+    const v = this.ph(S.volleys);
+    for (let i = 0; i < v; i++) {
+      const base = this.lead(this.x, this.y - 40, S.speed, S.lead) + (i % 2) * S.spread * 0.5;
+      this.face = base;
+      this.raise = 1;
+      for (let j = 0; j < S.n; j++) g.addBullet(this.x, this.y - 40, base + (j - (S.n - 1) / 2) * S.spread, S.speed, Ma.syringes.dmg, '#e0ffd0', S.r, { shape: 'blade' });
+      audio.play('shoot');
+      yield S.between * this.k;
+    }
+    this.raise = 0;
+    yield S.end;
+  }
+
+  /** Leaps away from the player; where he stood, a pool and a ring of bubbles. */
+  private *retreat(): Gen {
+    const g = this.g;
+    const room = g.room!;
+    const R = MA.retreat;
+    this.raise = 1;
+    yield R.windup * this.k;
+    const sx = this.x;
+    const sy = this.y;
+    let tx = sx;
+    let ty = sy;
+    for (let k = 0; k < 10; k++) {
+      const a = this.angP() + Math.PI + rand(-R.spread, R.spread);
+      const x = clamp(sx + Math.cos(a) * R.dist, 120, room.w - 120);
+      const y = clamp(sy + Math.sin(a) * R.dist, 140, room.h - 140);
+      if (room.isFree(x, y, this.r)) { tx = x; ty = y; break; }
+    }
+    const ring = Array.from({ length: R.ring }, (_, j) => (j / R.ring) * TAU + rand(0, 0.3));
+    this.warnBurst(sx, sy, ring, R.time, '176,255,106', 20);
+    g.addPool(sx, sy, R.poolR, R.poolLife, Ma.retreatPool.dmg, '#7ab030', 'la flaque de Malvoisin');
+    audio.play('dash');
+    yield* this.during(R.time, (_dt, e) => {
+      const t = Math.min(1, e / R.time);
+      this.x = sx + (tx - sx) * t;
+      this.y = sy + (ty - sy) * t;
+      this.airborne = 1;
+      this.airH = Math.sin(t * Math.PI) * 120;
+    });
+    this.airborne = 0;
+    this.airH = 0;
+    for (const a of ring) g.addBullet(sx, sy, a, R.ringSpeed, Ma.retreatRing.dmg, '#b0ff6a', R.ringR, { shape: 'bubble' });
+    audio.play('pop');
+    this.raise = 0;
+    yield R.end;
+  }
+
+  private *plague(): Gen {
+    const g = this.g;
+    const S = MA.plague;
+    const rings = this.ph(S.rings);
+    const ring = (b: number) => Array.from({ length: S.bullets }, (_, i) => (i / S.bullets) * TAU + b * S.twist);
+    this.raise = 1;
+    audio.play('charge');
+    this.warnBurst(this.x, this.y - 40, ring(0), S.warn * this.k, '176,255,106');
+    yield S.warn * this.k;
+    for (let b = 0; b < rings; b++) {
+      for (const a of ring(b)) g.addBullet(this.x, this.y - 40, a, S.speed, Ma.plague.dmg, '#b0ff6a', S.r, { shape: 'bubble' });
+      if (b + 1 < rings) this.warnBurst(this.x, this.y - 40, ring(b + 1), S.gap, '176,255,106');
+      audio.play('pop', 0.6);
+      yield S.gap;
+    }
+    this.raise = 0;
+    yield S.end;
+  }
+}
+
+// ======================================================================
+// Lunelle — Reine des Bois : pluie de lune, croissants, racines, envol, ronde d'étoiles
+// ======================================================================
+const LU = BOSS_AI.guardians[8];
+class Lunelle extends Boss {
+  name = 'Lunelle';
+  title = 'Reine des Bois';
+  feminine = true;
+  protected shotColor = '#c8d8ff';
+  protected shotShape: BulletOpts['shape'] = 'shard';
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 8, s, tier); }
+
+  protected patterns(): PatternDef[] {
+    return [
+      { id: 'moonfall', w: LU.w.moonfall, range: 'far', run: () => this.moonfall() },
+      { id: 'crescents', w: LU.w.crescents, range: 'far', run: () => this.crescents() },
+      { id: 'roots', w: LU.w.roots, run: () => this.roots() },
+      { id: 'flit', w: LU.w.flit, range: 'near', run: () => this.flit() },
+      { id: 'stars', w: LU.w.stars, p2: true, run: () => this.stars() },
+      { id: 'summon', w: LU.w.summon, run: () => this.summonPattern() },
+    ];
+  }
+
+  private *moonfall(): Gen {
+    const g = this.g;
+    const room = g.room!;
+    const M = LU.moonfall;
+    const n = this.ph(M.count);
+    this.raise = 1;
+    audio.play('charge', 0.5);
+    for (let i = 0; i < n; i++) {
+      const d = pickIn(M.fall);
+      const aimed = i % M.aimedEvery === 0;
+      const c = aimed ? this.predict(d * M.lead) : g.player;
+      const off = aimed ? 0 : pickIn(M.scatter);
+      const a = rand(0, TAU);
+      const tx = clamp(c.x + Math.cos(a) * off, 40, room.w - 40);
+      const ty = clamp(c.y + Math.sin(a) * off, 40, room.h - 40);
+      g.lob(tx, ty - 700, tx, ty, d, '#dfe8ff', 0, 8);
+      g.zone('circle', tx, ty, M.r, { delay: d, dmg: Lu.moonfall.dmg, color: '200,220,255', by: this.name });
+      yield M.gap * this.k;
+    }
+    this.raise = 0;
+    yield M.end;
+  }
+
+  /** Arcs of bullets aimed at the player; their lanes show during the wind-up. */
+  private *crescents(): Gen {
+    const g = this.g;
+    const C = LU.crescents;
+    const waves = this.ph(C.waves);
+    for (let w = 0; w < waves; w++) {
+      const base = this.lead(this.x, this.y - 40, C.speed, C.lead);
+      const angs = Array.from({ length: C.n }, (_, j) => base + (j / (C.n - 1) - 0.5) * C.arc);
+      this.face = base;
+      this.raise = 1;
+      this.warnBurst(this.x, this.y - 40, angs, C.windup * this.k, '200,216,255');
+      yield C.windup * this.k;
+      this.raise = -1;
+      for (const a of angs) g.addBullet(this.x, this.y - 40, a, C.speed, Lu.crescents.dmg, '#dfe8ff', C.r, { shape: 'shard' });
+      audio.play('shoot');
+      yield C.between * this.k;
+    }
+    this.raise = 0;
+    yield C.end;
+  }
+
+  /** Lines of roots march toward the player, turning a little at each step. */
+  private *roots(): Gen {
+    const g = this.g;
+    const R = LU.roots;
+    const n = this.ph(R.lines);
+    const a0 = this.angP();
+    const lines = Array.from({ length: n }, (_, i) => ({ x: this.x, y: this.y, ang: a0 + (i - (n - 1) / 2) * R.spread }));
+    this.raise = 1;
+    audio.play('charge', 0.4);
+    for (let s = 0; s < R.steps; s++) {
+      const p = g.player;
+      for (const l of lines) {
+        l.ang += clamp(angleDiff(l.ang, angleTo(l.x, l.y, p.x, p.y)), -R.turn, R.turn);
+        l.x += Math.cos(l.ang) * R.spacing;
+        l.y += Math.sin(l.ang) * R.spacing;
+        g.zone('circle', l.x, l.y, R.r, { delay: R.delay, dmg: Lu.roots.dmg, color: '120,200,140', by: this.name });
+      }
+      yield R.stepDelay;
+    }
+    this.raise = 0;
+    yield R.delay + R.end;
+  }
+
+  /** Vanishes and reappears away from the player; where she stood, a burst of stars. */
+  private *flit(): Gen {
+    const g = this.g;
+    const room = g.room!;
+    const F = LU.flit;
+    const n = this.ph(F.reps);
+    for (let i = 0; i < n; i++) {
+      audio.play('doom', 0.4);
+      yield* this.during(F.vanish, (dt) => { this.hidden = Math.min(1, this.hidden + dt / F.vanish); });
+      const sx = this.x;
+      const sy = this.y;
+      const p = g.player;
+      for (let k = 0; k < 14; k++) {
+        const a = rand(0, TAU);
+        const d = pickIn(F.dist);
+        const tx = clamp(p.x + Math.cos(a) * d, 120, room.w - 120);
+        const ty = clamp(p.y + Math.sin(a) * d, 140, room.h - 140);
+        if (room.isFree(tx, ty, this.r)) { this.x = tx; this.y = ty; break; }
+      }
+      const ring = Array.from({ length: F.burst }, (_, j) => (j / F.burst) * TAU + rand(0, 0.3));
+      this.warnBurst(sx, sy - 30, ring, F.warn, '200,216,255', 16);
+      yield* this.during(F.appear, (dt) => { this.hidden = Math.max(0, this.hidden - dt / F.appear); });
+      this.hidden = 0;
+      yield Math.max(0.05, F.warn - F.appear);
+      for (const a of ring) g.addBullet(sx, sy - 30, a, F.burstSpeed, Lu.flit.dmg, '#dfe8ff', F.burstR, { shape: 'shard' });
+      g.fx.burst(sx, sy - 30, 20, '#dfe8ff', 260, 3, 0.4);
+      audio.play('shatter', 0.5);
+      yield F.recover * this.k;
+    }
+  }
+
+  private *stars(): Gen {
+    const g = this.g;
+    const S = LU.stars;
+    let spin = rand(0, TAU);
+    let emit = 0;
+    this.raise = 1;
+    audio.play('charge');
+    this.warnBurst(this.x, this.y - 40, Array.from({ length: S.arms }, (_, k) => spin + (k / S.arms) * TAU), S.warn * this.k, '200,216,255');
+    yield S.warn * this.k;
+    yield* this.during(S.time, (dt) => {
+      spin += dt * S.spin;
+      emit -= dt;
+      if (emit <= 0) {
+        emit = S.every;
+        for (let k = 0; k < S.arms; k++) g.addBullet(this.x, this.y - 40, spin + (k / S.arms) * TAU, S.speed, Lu.stars.dmg, '#dfe8ff', S.r, { shape: 'shard' });
+      }
+    });
+    this.raise = 0;
+    yield S.end;
+  }
+}
+
+// ======================================================================
+// Nyxar — l'Œil du Néant : puits, lances, échos, déchirure, ondes
+// ======================================================================
+const NY = BOSS_AI.guardians[9];
+class Nyxar extends Boss {
+  name = 'Nyxar';
+  title = 'l’Œil du Néant';
+  protected shotColor = '#c890ff';
+  protected shotShape: BulletOpts['shape'] = 'orb';
+  constructor(x: number, y: number, s: number, tier: number) { super(x, y, 9, s, tier); }
+
+  protected patterns(): PatternDef[] {
+    return [
+      { id: 'well', w: NY.w.well, range: 'far', run: () => this.well() },
+      { id: 'lances', w: NY.w.lances, range: 'far', run: () => this.lances() },
+      { id: 'echoes', w: NY.w.echoes, run: () => this.echoes() },
+      { id: 'rift', w: NY.w.rift, range: 'near', run: () => this.rift() },
+      { id: 'nova', w: NY.w.nova, p2: true, run: () => this.nova() },
+      { id: 'summon', w: NY.w.summon, run: () => this.summonPattern() },
+    ];
+  }
+
+  /** A well where the player is heading: it pulls them in and spits rings, then implodes. */
+  private *well(): Gen {
+    const g = this.g;
+    const room = g.room!;
+    const W = NY.well;
+    const q = this.predict(W.lead);
+    const cx = clamp(q.x, 160, room.w - 160);
+    const cy = clamp(q.y, 160, room.h - 160);
+    this.raise = 1;
+    g.zone('circle', cx, cy, W.r, { delay: W.warn * this.k, dmg: 0, color: '180,120,255' });
+    audio.play('doom', 0.6);
+    yield W.warn * this.k;
+    const dur = this.ph(W.time);
+    let emit = 0;
+    let rot = rand(0, TAU);
+    yield* this.during(dur, (dt) => {
+      const p = g.player;
+      const d = dist(p.x, p.y, cx, cy);
+      if (p.alive && d > 20 && p.dashing <= 0) {
+        p.x += ((cx - p.x) / d) * W.pull * dt;
+        p.y += ((cy - p.y) / d) * W.pull * dt;
+      }
+      emit -= dt;
+      if (emit <= 0) {
+        emit = W.ringEvery;
+        rot += 0.3;
+        for (let k = 0; k < W.ringN; k++) g.addBullet(cx, cy, rot + (k / W.ringN) * TAU, W.ringSpeed, Ny.well.dmg, '#c890ff', W.ringR);
+      }
+      if (Math.random() < 0.6) {
+        const a = rand(0, TAU);
+        g.fx.particle({ x: cx + Math.cos(a) * 130, y: cy + Math.sin(a) * 130, vx: -Math.cos(a) * 200, vy: -Math.sin(a) * 200, color: '#d8b0ff', size: 2, life: 0.6, kind: 'ember' });
+      }
+    });
+    g.zone('circle', cx, cy, W.implodeR, { delay: W.implodeDelay, dmg: Ny.implode.dmg, color: '200,120,255', by: this.name, onBoom: () => { g.shake(10, 0.3); audio.play('explode', 0.7); } });
+    yield W.implodeDelay;
+    this.raise = 0;
+    yield W.end;
+  }
+
+  /** Two lances crossing where the player stands. */
+  private *lances(): Gen {
+    const g = this.g;
+    const L = NY.lances;
+    const n = this.ph(L.reps);
+    this.raise = 1;
+    for (let i = 0; i < n; i++) {
+      const q = this.predict(L.lead);
+      const a0 = rand(0, Math.PI);
+      for (const a of [a0, a0 + Math.PI / 2]) {
+        g.zone('line', q.x - Math.cos(a) * L.length / 2, q.y - Math.sin(a) * L.length / 2, L.length, { ang: a, w: L.width, delay: L.delay * this.k, dmg: Ny.lances.dmg, color: '180,110,255', by: this.name });
+      }
+      audio.play('charge', 0.4);
+      yield L.gap * this.k;
+    }
+    yield L.delay * this.k;
+    this.raise = 0;
+    yield L.end;
+  }
+
+  /** Echoes of him appear around the player; each fires an aimed volley along the lanes it shows. */
+  private *echoes(): Gen {
+    const g = this.g;
+    const room = g.room!;
+    const E = NY.echoes;
+    const n = this.ph(E.count);
+    const p = g.player;
+    const rot = rand(0, TAU);
+    const T = E.windup * this.k;
+    const spots: { x: number; y: number; angs: number[] }[] = [];
+    for (let i = 0; i < n; i++) {
+      const a = rot + (i / n) * TAU;
+      const x = clamp(p.x + Math.cos(a) * E.dist, 60, room.w - 60);
+      const y = clamp(p.y + Math.sin(a) * E.dist, 80, room.h - 60);
+      const q = this.predict(T + (E.dist / E.speed) * E.lead);
+      const base = angleTo(x, y, q.x, q.y);
+      const angs = Array.from({ length: E.shots }, (_, j) => base + (j - (E.shots - 1) / 2) * E.spread);
+      spots.push({ x, y, angs });
+      g.zone('circle', x, y, 30, { delay: T, dmg: 0, color: '180,120,255' });
+      this.warnBurst(x, y, angs, T, '200,144,255', 20);
+      g.fx.burst(x, y - 20, 14, '#b47aff', 200, 3, 0.4);
+    }
+    this.raise = 1;
+    audio.play('doom', 0.5);
+    yield T;
+    for (const s of spots) for (const a of s.angs) g.addBullet(s.x, s.y, a, E.speed, Ny.echoes.dmg, '#c890ff', E.r);
+    audio.play('shoot');
+    this.raise = 0;
+    yield E.end;
+  }
+
+  private *rift(): Gen {
+    const g = this.g;
+    const R = NY.rift;
+    this.face = this.angP();
+    this.raise = 1;
+    const ring = Array.from({ length: R.rays }, (_, j) => (j / R.rays) * TAU + rand(0, 0.3));
+    g.zone('cone', this.x, this.y, R.coneR, { ang: this.face, w: R.coneW, delay: R.windup * this.k, dmg: Ny.rift.dmg, color: '190,110,255', follow: this, by: this.name, onBoom: () => audio.play('swingHeavy') });
+    this.warnBurst(this.x, this.y, ring, R.windup * this.k, '200,144,255');
+    yield R.windup * this.k;
+    this.raise = -1;
+    for (const a of ring) g.addBullet(this.x, this.y, a, R.raySpeed, Ny.riftRays.dmg, '#c890ff', R.rayR);
+    g.shake(8, 0.2);
+    yield R.recover * this.k;
+    this.raise = 0;
+  }
+
+  /** Rings with a way through, never where the player stands. */
+  private *nova(): Gen {
+    const g = this.g;
+    const N2 = NY.nova;
+    const waves = this.ph(N2.waves);
+    let gap = this.angP() + Math.PI * 0.5 * (Math.random() < 0.5 ? 1 : -1);
+    for (let w = 0; w < waves; w++) {
+      const lanes = Array.from({ length: N2.bullets }, (_, j) => (j / N2.bullets) * TAU).filter((a) => Math.abs(angleDiff(a, gap)) >= N2.gap);
+      this.raise = 1;
+      this.warnBurst(this.x, this.y, lanes, N2.windup, '200,144,255');
+      yield N2.windup;
+      this.raise = -1;
+      for (const a of lanes) g.addBullet(this.x, this.y, a, N2.speed, Ny.nova.dmg, '#c890ff', N2.r);
+      gap += Math.PI * pickIn(N2.swing) * (Math.random() < 0.5 ? 1 : -1);
+      g.fx.ring(this.x, this.y, 20, 140, '#d8b0ff', 0.4, 10);
+      audio.play('slam', 0.6);
+      yield N2.between * this.k;
+    }
+    this.raise = 0;
+    yield N2.end;
+  }
+}
+
+/** The guardian of a biome (BIOMES index), guarding circle `tier`: its HP and ash follow the circle. */
+export function createBoss(biome: number, x: number, y: number, hpScale: number, tier: number): Boss {
+  switch (biome) {
+    case 0: return new Morthra(x, y, hpScale, tier);
+    case 1: return new Vulkar(x, y, hpScale, tier);
+    case 2: return new Nerea(x, y, hpScale, tier);
+    case 3: return new Hrimgar(x, y, hpScale, tier);
+    case 4: return new Aethon(x, y, hpScale, tier);
+    case 5: return new Gorgoth(x, y, hpScale, tier);
+    case 6: return new Gromm(x, y, hpScale, tier);
+    case 7: return new Malvoisin(x, y, hpScale, tier);
+    case 8: return new Lunelle(x, y, hpScale, tier);
+    default: return new Nyxar(x, y, hpScale, tier);
+  }
 }

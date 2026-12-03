@@ -99,7 +99,8 @@ export class Input {
       this.down.delete(c);
       this.releasedSet.add(c);
     });
-    target.addEventListener('contextmenu', (e) => e.preventDefault());
+    // no browser menu on a right click anywhere (game, or a choice that popped up under the cursor)
+    window.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('blur', () => {
       for (const c of this.down) this.releasedSet.add(c);
       this.down.clear();

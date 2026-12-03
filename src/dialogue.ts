@@ -4,10 +4,10 @@
 import type { Element } from './boons';
 import type { MetaSave, WeaponId } from './data';
 
-/** Who speaks, and when. Guardians: boss0 … boss4. */
+/** Who speaks, and when. Guardians: boss0 … boss9 (BIOMES index). */
 export type TalkKey =
   | `${Element}:offer`
-  | `boss${0 | 1 | 2 | 3 | 4}:${'intro' | 'defeat' | 'victory'}`
+  | `boss${number}:${'intro' | 'defeat' | 'victory'}`
   | 'merchant:shop'
   | 'pact:offer';
 
@@ -184,6 +184,92 @@ const LINES: Partial<Record<TalkKey, Line[]>> = {
   'boss4:victory': [
     { id: 'av0', text: 'La surface reste interdite. Comme pour moi.' },
     { id: 'av1', text: 'Si proche du ciel… et si bas, maintenant.' },
+  ],
+
+  'boss5:intro': [
+    { id: 'go0', prio: 5, when: first, text: 'Grr… Un petit pied dans MON jardin. Gorgoth plante les pieds. Les pieds poussent pas. Gorgoth essaie quand même.' },
+    { id: 'go1', text: 'Tout pourrit ici. Toi aussi, bientôt.' },
+    { id: 'go2', text: 'Les ronces ont soif. Toi, tu es plein.' },
+    { id: 'go3', prio: 3, when: (c) => c.kills >= 1, text: 'Toi encore ! Gorgoth a replanté tout le jardin depuis. Ne marche pas sur les choux.' },
+    { id: 'go4', prio: 3, when: (c) => c.deaths >= 1 && c.kills === 0, text: 'Ton dernier corps a fait de l’engrais. Merci, petit pied.' },
+    { id: 'go5', prio: 2, when: has('fire'), text: 'Du feu ? DANS MON JARDIN ?!' },
+  ],
+  'boss5:defeat': [
+    { id: 'god0', prio: 5, when: (c) => c.kills === 0, text: 'Gorgoth… retourne… à la terre…' },
+    { id: 'god1', text: 'Les ronces… repousseront…' },
+    { id: 'god2', text: 'Arrose… mes citrouilles…' },
+  ],
+  'boss5:victory': [
+    { id: 'gov0', text: 'Engrais. Bon engrais.' },
+    { id: 'gov1', text: 'Les ronces gardent toujours ce qu’elles prennent.' },
+  ],
+  'boss6:intro': [
+    { id: 'gr0', prio: 5, when: first, text: 'Halte ! Galerie privée. Ici on creuse, on ne remonte pas. Personne ne remonte. C’est le règlement.' },
+    { id: 'gr1', text: 'Encore un éboulement à déblayer. Toi.' },
+    { id: 'gr2', text: 'Le filon est profond. Ta tombe le sera aussi.' },
+    { id: 'gr3', prio: 3, when: (c) => c.kills >= 1, text: 'J’ai renforcé les étais depuis ta dernière visite. Et affûté la foreuse.' },
+    { id: 'gr4', prio: 3, when: (c) => c.deaths >= 1 && c.kills === 0, text: 'On t’a retrouvé sous trois tonnes de roche, la dernière fois. Tu veux battre le record ?' },
+    { id: 'gr5', prio: 2, when: (c) => c.weapon === 'axe', text: 'Une hache ? Joli outil. Le mien a un moteur.' },
+  ],
+  'boss6:defeat': [
+    { id: 'grd0', prio: 5, when: (c) => c.kills === 0, text: 'La galerie… s’effondre… sur moi…' },
+    { id: 'grd1', text: 'Fin… de… poste…' },
+    { id: 'grd2', text: 'Qui va… creuser… maintenant ?' },
+  ],
+  'boss6:victory': [
+    { id: 'grv0', text: 'Rebouchez le puits. Un de plus.' },
+    { id: 'grv1', text: 'La roche gagne toujours. Il suffit d’attendre.' },
+  ],
+  'boss7:intro': [
+    { id: 'ma0', prio: 5, when: first, text: 'Ah, un patient. Respirez profondément… Voilà. Les miasmes feront le reste. Je ne facture que l’âme.' },
+    { id: 'ma1', text: 'Votre teint est affreux. Laissez-moi vous soigner. Définitivement.' },
+    { id: 'ma2', text: 'Le marais guérit tout. Surtout la vie.' },
+    { id: 'ma3', prio: 3, when: (c) => c.kills >= 1, text: 'Vous m’avez laissé une cicatrice. Je l’ai étudiée. Fascinant. Voyons la vôtre.' },
+    { id: 'ma4', prio: 3, when: (c) => c.deaths >= 1 && c.kills === 0, text: 'Rechute, déjà ? Le pronostic n’était pourtant pas bon.' },
+    { id: 'ma5', prio: 2, when: (c) => c.hpRatio < 0.4, text: 'Vous saignez. Excellent : la fièvre entrera plus vite.' },
+  ],
+  'boss7:defeat': [
+    { id: 'mad0', prio: 5, when: (c) => c.kills === 0, text: 'Diagnostic… fatal… pour le médecin…' },
+    { id: 'mad1', text: 'Notez… l’heure du décès…' },
+    { id: 'mad2', text: 'Le remède… était… vous…' },
+  ],
+  'boss7:victory': [
+    { id: 'mav0', text: 'Le patient n’a pas survécu. Comme prévu.' },
+    { id: 'mav1', text: 'Suivant !' },
+  ],
+  'boss8:intro': [
+    { id: 'lu0', prio: 5, when: first, text: 'Chut. Les arbres dorment, et toi tu cours. Reste un peu. Mes racines adorent les visiteurs… elles ne les laissent jamais repartir.' },
+    { id: 'lu1', text: 'La lune te regarde. Elle aime les fins tragiques.' },
+    { id: 'lu2', text: 'Danse avec moi, petite ombre.' },
+    { id: 'lu3', prio: 3, when: (c) => c.kills >= 1, text: 'Tu as brisé mon cercle de fées, la dernière fois. Je ne suis pas rancunière. Juste très patiente.' },
+    { id: 'lu4', prio: 3, when: (c) => c.deaths >= 1 && c.kills === 0, text: 'Tu as poussé de si jolies fleurs, là où tu es tombé.' },
+    { id: 'lu5', prio: 2, when: has('wind'), text: 'Le vent de Zéphyra dans mes branches ? Comme c’est indiscret.' },
+  ],
+  'boss8:defeat': [
+    { id: 'lud0', prio: 5, when: (c) => c.kills === 0, text: 'La lune… se couche… si tôt…' },
+    { id: 'lud1', text: 'Les bois… se souviendront de toi…' },
+    { id: 'lud2', text: 'Encore une danse… une autre nuit…' },
+  ],
+  'boss8:victory': [
+    { id: 'luv0', text: 'Dors, maintenant. Les racines te bercent.' },
+    { id: 'luv1', text: 'Une fleur de plus dans mes bois.' },
+  ],
+  'boss9:intro': [
+    { id: 'ny0', prio: 5, when: first, text: 'JE TE VOIS. JE T’AI TOUJOURS VU. CHAQUE PAS, CHAQUE CHUTE. AU BOUT DU CHEMIN, IL N’Y A QUE MOI.' },
+    { id: 'ny1', text: 'LE NÉANT N’A PAS DE SORTIE.' },
+    { id: 'ny2', text: 'REGARDE-MOI. TU NE PEUX PLUS DÉTOURNER LES YEUX.' },
+    { id: 'ny3', prio: 3, when: (c) => c.kills >= 1, text: 'TU M’AS FERMÉ, UNE FOIS. UN ŒIL SE ROUVRE TOUJOURS.' },
+    { id: 'ny4', prio: 3, when: (c) => c.deaths >= 1 && c.kills === 0, text: 'TU ES REVENU. JE L’AVAIS VU AUSSI.' },
+    { id: 'ny5', prio: 2, when: (c) => c.heat >= 8, text: 'TANT DE CHAÎNES. LE VIDE LES ALLÈGE TOUTES.' },
+  ],
+  'boss9:defeat': [
+    { id: 'nyd0', prio: 5, when: (c) => c.kills === 0, text: 'L’ŒIL… SE FERME… ENFIN…' },
+    { id: 'nyd1', text: 'JE NE VOIS… PLUS RIEN…' },
+    { id: 'nyd2', text: 'LE VIDE… ATTENDRA…' },
+  ],
+  'boss9:victory': [
+    { id: 'nyv0', text: 'RIEN. COMME TOUT LE RESTE.' },
+    { id: 'nyv1', text: 'JE L’AVAIS VU.' },
   ],
 
   // ------------------------------------------------------------------ others

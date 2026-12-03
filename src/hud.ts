@@ -134,6 +134,10 @@ export function drawHUD(g: Game, ctx: CanvasRenderingContext2D) {
     ctx.font = `bold 14px ${font}`;
     ctx.fillStyle = '#9ad0ff';
     hudText(ctx, 'Entraînement — aucune récompense', x, yy);
+  } else if (run.surv) {
+    ctx.font = `bold 14px ${font}`;
+    ctx.fillStyle = '#6affc8';
+    hudText(ctx, `Mode Survie · ${run.kills} ennemis vaincus`, x, yy);
   } else {
     hudText(ctx, `¤ ${p.gold}`, x, yy);
     ctx.fillStyle = '#ff9a6a';
@@ -171,7 +175,7 @@ export function drawHUD(g: Game, ctx: CanvasRenderingContext2D) {
   hudText(ctx, run.daily ? `${B.name} · Défi du jour` : B.name, g.vw - 24, 30);
   ctx.font = `14px ${font}`;
   ctx.fillStyle = '#a89888';
-  hudText(ctx, g.training ? `Entraînement · ${B.bossName}` : `${g.roomLabel()} · Profondeur ${run.depth}`, g.vw - 24, 52);
+  hudText(ctx, g.training ? `Entraînement · ${B.bossName}` : run.surv ? g.roomLabel() : `${g.roomLabel()} · Profondeur ${run.depth}`, g.vw - 24, 52);
   if (g.roomReward && !g.cleared) {
     drawRewardIcon(ctx, g.roomReward, g.vw - 40, 86, 15);
     ctx.fillStyle = '#c8c0d8';
@@ -264,6 +268,27 @@ export function drawHUD(g: Game, ctx: CanvasRenderingContext2D) {
     ctx.font = `12px ${font}`;
     ctx.fillStyle = 'rgba(216,203,184,0.55)';
     hudText(ctx, `${keyLabel('pause')} : détails`, 24, by - 30);
+  }
+
+  // ---- mode survie: experience toward the next level
+  if (run.surv) {
+    const sv = run.surv;
+    const bw = Math.min(520, g.vw * 0.45);
+    const bx = g.vw / 2 - bw / 2;
+    const y = 14;
+    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+    ctx.fillRect(bx - 3, y - 3, bw + 6, 16);
+    ctx.fillStyle = '#0c3a30';
+    ctx.fillRect(bx, y, bw, 10);
+    ctx.fillStyle = '#6affc8';
+    ctx.fillRect(bx, y, bw * clamp(sv.xp / g.xpNeed(sv.level), 0, 1), 10);
+    ctx.strokeStyle = '#3aa888';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx - 3, y - 3, bw + 6, 16);
+    ctx.textAlign = 'center';
+    ctx.font = `bold 15px ${font}`;
+    ctx.fillStyle = '#c8ffe8';
+    hudText(ctx, `Niveau ${sv.level} · ${mmss(run.time)}`, g.vw / 2, y + 30);
   }
 
   // ---- boss bar, or the champion's

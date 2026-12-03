@@ -17,7 +17,12 @@ export type Reward =
   | { kind: 'shop' }
   | { kind: 'rest' }
   | { kind: 'boss' }
-  | { kind: 'nextBiome' };
+  /** after a guardian: on to one of the next circle's biomes (BIOMES index) */
+  | { kind: 'nextBiome'; biome: number }
+  /** mode sans fin: on to the next room (no reward) */
+  | { kind: 'onward' }
+  /** mode survie: the arena */
+  | { kind: 'arena' };
 
 export interface Hitbox {
   shape: 'arc' | 'circle' | 'rect';
@@ -163,7 +168,7 @@ export interface Telegraph {
   follow?: { x: number; y: number; alive: boolean; face?: number };
 }
 
-export type PickupKind = 'gold' | 'heal' | 'crystal' | 'reward';
+export type PickupKind = 'gold' | 'heal' | 'crystal' | 'reward' | 'xp';
 
 export interface Pickup {
   kind: PickupKind;

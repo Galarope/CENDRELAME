@@ -1,6 +1,7 @@
 import { audio } from './audio';
-import { checkDerived, record, unlock, type AchievementDef } from './achievements';
-import { AFFIX, AXE, BOSS, BOSS_AI, BOW, BULLETS, BURN, CAST, CHAIN, CHAMPION, COMBUSTION_RADIUS, DAILY, DASH_BLAST, ELITE, ELITE_ROOM, FIRESTORM_BURN, FIRESTORM_RADIUS, FORGE_VALUES, HIT_GRACE, ICE, META, MOBS, PACT, PLAYER, REAPER_THRESHOLD, ROOMS, RUN, SHOP, TRIAL } from './balance';
+import { checkDerived, hasAch, record, unlock, type AchievementDef } from './achievements';
+import { perkRank, randomPerk, type PerkDef } from './perks';
+import { AFFIX, AXE, BOSS, BOSS_AI, BOW, BULLETS, BURN, CAST, CHAIN, CHAMPION, COMBUSTION_RADIUS, DAILY, DASH_BLAST, ELITE, ELITE_ROOM, ENDLESS, SURVIVOR, FIRESTORM_BURN, FIRESTORM_RADIUS, FORGE_VALUES, HIT_GRACE, ICE, META, MOBS, PACT, PLAYER, REAPER_THRESHOLD, ROOMS, RUN, SHOP, TRIAL } from './balance';
 import { CURSES, CURSE_PHASE2, TIMER_DPS, TIMER_LIMITS, curseRank, curseValue, heat, heatAshMult, type CurseRanks } from './curses';
 import { RunLog } from './runlog';
 import { options, saveOptions } from './options';
@@ -9,11 +10,11 @@ import { REVIVE_FX_TIME as HUD_REVIVE_FX_TIME, drawHUD } from './hud';
 import { renderWiki } from './wiki';
 import { recall, remember, say, type TalkCtx, type TalkKey } from './dialogue';
 import {
-  BOONS, DOOM_CAP, DOOM_SPLASH, DOOM_SPLASH_R, DOOM_STACK, ELEMENTS, GODS, OFF_BALANCE_DMG, OFF_BALANCE_HEAVY, OFF_BALANCE_TIME,
+  BOONS, DOOM_CAP, DOOM_SPLASH, FEAST_SURVIVOR_EVERY, DOOM_SPLASH_R, DOOM_STACK, ELEMENTS, GODS, OFF_BALANCE_DMG, OFF_BALANCE_HEAVY, OFF_BALANCE_TIME,
   RARITY, deName, makeOffer, makeUpgradeOffer, windImpact, WIND_CARRY, WIND_CHAIN_DMG, WIND_CHAIN_WINDOW, WIND_KEEP, WIND_KNOCK, WIND_WINDOW, type Element, type Offer, type OwnedBoon, type Rarity, type Slot,
 } from './boons';
 import { Boss, createBoss } from './boss';
-import { BIOMES, SUPPORT_KINDS, COMBAT_ROOMS_PER_BIOME, FORGE, HISTORY_MAX, META_UPGRADES, WEAPONS, loadMeta, metaLvl, saveMeta, type EnemyKind, type MetaSave, type WeaponId } from './data';
+import { BIOMES, CIRCLES, biomesOfCircle, SUPPORT_KINDS, COMBAT_ROOMS_PER_BIOME, FORGE, HISTORY_MAX, META_UPGRADES, WEAPONS, loadMeta, metaLvl, saveMeta, type EnemyKind, type MetaSave, type WeaponId } from './data';
 import { AFFIXES, DOOM_TIME, Enemy, createEnemy, type Affix } from './enemies';
 import { Fx } from './fx';
 import { Input, keyLabel } from './input';
@@ -32,9 +33,9 @@ const MOB_HP_MULT = MOBS.roomHp;
 const MOB_DMG_MULT = MOBS.roomDmg;
 const SHATTER_STACKS = ICE.stacks;
 const FOUNTAIN_HEAL = RUN.fountainHeal;
-/** Champion of each biome: the heaviest enemy of its pool. */
-const CHAMPION_KIND: EnemyKind[] = ['brute', 'golem', 'crab', 'yeti', 'knight'];
 /** Damage log labels. */
+/** Enemies that keep their distance: a wave places them farther from the player. */
+const RANGED_KINDS: EnemyKind[] = ['archer', 'seraph', 'prism', 'siren', 'wisp', 'sentinel', 'gardener', 'sapper', 'crossbow', 'plaguedoc', 'witch', 'ranger', 'dryad', 'astromancer'];
 const SLOT_LABEL: Record<Exclude<Slot, 'passive'>, string> = { attack: 'Attaque', special: 'Attaque puissante', cast: 'Sort', dash: 'Ruée' };
 const ELEM_LABEL: Record<Element, string> = { fire: 'Brûlure', ice: 'Éclat de Gel', lightning: 'Éclair', wind: 'Rafale (impacts)', shadow: 'Fatalité' };
 
@@ -61,8 +62,32 @@ function saveTraining(c: TrainingConfig) {
 
 type GState = 'title' | 'play' | 'modal' | 'paused' | 'dead' | 'end';
 
+/** Mode survie: time, level and experience, what comes next. */
+interface SurvivorState {
+  level: number;
+  xp: number;
+  /** level-ups waiting for their choice */
+  pending: number;
+  spawnT: number;
+  bossT: number;
+  bosses: number;
+  /** kills toward the next heal of Festin des Ombres */
+  feast: number;
+}
+
 interface RunState {
+  /** BIOMES index of the current biome */
   biome: number;
+  /** circle reached (0 = first): sets the difficulty; past the last one in the mode sans fin */
+  circle: number;
+  /** mode sans fin: chosen after the last guardian (the escape is already counted) */
+  endless: boolean;
+  /** rooms entered in the mode sans fin */
+  endlessRooms: number;
+  /** the escape is already counted (once per adventure) */
+  escaped?: boolean;
+  /** mode survie */
+  surv: SurvivorState | null;
   roomInBiome: number;
   depth: number;
   kills: number;
@@ -254,10 +279,31 @@ export class Game {
       altar: () => { audio.ensure(); this.showAltar(); },
       controls: () => { audio.ensure(); this.ui.controls(() => this.goTitle()); },
       training: () => { audio.ensure(); audio.play('select'); this.showTraining(); },
+      survivor: () => { audio.ensure(); audio.play('select'); this.showSurvivorPrep(); },
       progress: () => { audio.ensure(); audio.play('select'); this.ui.progress(this.meta, () => this.goTitle()); },
       settings: () => { audio.ensure(); audio.play('select'); this.showSettings(() => this.goTitle()); },
       wiki: () => { audio.ensure(); audio.play('select'); this.ui.wiki(renderWiki(), () => this.goTitle()); },
     });
+  }
+
+  private showSurvivorPrep(cfg = this.prepCfg()) {
+    this.ui.prep(this.meta, cfg, () => {
+      const m = this.meta;
+      m.lastStyle._weapon = cfg.weapon;
+      m.lastStyle[cfg.weapon] = cfg.style;
+      saveMeta(m);
+      this.startSurvivor(cfg.weapon, cfg.style);
+    }, () => this.goTitle(), (id) => {
+      const s = STYLES.find((x) => x.id === id);
+      if (!s || this.meta.styles.includes(id)) return;
+      if (this.meta.ash < s.cost) { audio.play('deny'); return; }
+      this.meta.ash -= s.cost;
+      this.meta.styles.push(id);
+      cfg.style = id;
+      saveMeta(this.meta);
+      audio.play('buy');
+      this.showSurvivorPrep(cfg);
+    }, (w) => { cfg.weapon = w; cfg.style = this.ownedStyle(this.meta.lastStyle[w], w); }, 'survivor');
   }
 
   private showSettings(onBack: () => void) {
@@ -370,7 +416,7 @@ export class Game {
     this.player = p;
     this.log = new RunLog();
     this.genRng = Math.random;
-    this.run = { biome: cfg.boss, roomInBiome: 0, depth: 0, kills: 0, time: 0, ash: 0, forgeTaken: true, shopSeen: true, weapon: cfg.weapon, style: cfg.style, curses: {}, daily: null, guardians: 0, specialSeen: [], rerolls: metaLvl(meta, 'reroll') * META.rerollsPerLevel };
+    this.run = { biome: cfg.boss, circle: BIOMES[cfg.boss].circle, endless: false, endlessRooms: 0, surv: null, roomInBiome: 0, depth: 0, kills: 0, time: 0, ash: 0, forgeTaken: true, shopSeen: true, weapon: cfg.weapon, style: cfg.style, curses: {}, daily: null, guardians: 0, specialSeen: [], rerolls: metaLvl(meta, 'reroll') * META.rerollsPerLevel };
     this.state = 'play';
     this.deathT = 0;
     this.lastHitBy = '';
@@ -432,7 +478,9 @@ export class Game {
     if (daily) this.player.gold = 0;
     this.log = new RunLog();
     this.genRng = daily ? seededRandom(hashString('gen:' + daily)) : Math.random;
-    this.run = { biome: 0, roomInBiome: 0, depth: 0, kills: 0, time: 0, ash: 0, forgeTaken: false, shopSeen: false, weapon, style, curses: { ...curses }, daily, guardians: 0, specialSeen: [], rerolls: metaLvl(this.meta, 'reroll') * META.rerollsPerLevel };
+    // the first circle's biome is drawn at random (from the date for the Défi du jour)
+    const biome = this.gen(() => pick(biomesOfCircle(0)));
+    this.run = { biome, circle: 0, endless: false, endlessRooms: 0, surv: null, roomInBiome: 0, depth: 0, kills: 0, time: 0, ash: 0, forgeTaken: false, shopSeen: false, weapon, style, curses: { ...curses }, daily, guardians: 0, specialSeen: [], rerolls: metaLvl(this.meta, 'reroll') * META.rerollsPerLevel };
     this.state = 'play';
     this.deathT = 0;
     this.lastHitBy = '';
@@ -440,9 +488,39 @@ export class Game {
     this.hintT = 14;
     this.fade = 0;
     this.fadeDir = 0;
-    audio.startMusic(0);
+    audio.startMusic(biome);
     this.enterRoom(null);
-    this.showBanner(BIOMES[0].name, daily ? `Défi du jour — ${daily}` : BIOMES[0].subtitle, '#e8d8b8');
+    this.showBanner(BIOMES[biome].name, daily ? `Défi du jour — ${daily}` : BIOMES[biome].subtitle, '#e8d8b8');
+  }
+
+  /** Mode survie: an open arena, endless waves, a level-up choice of boons. No reward. */
+  startSurvivor(weapon: WeaponId, style: string) {
+    audio.ensure();
+    this.ui.hide();
+    this.training = null;
+    this.trainEndT = 0;
+    this.player = new Player(weapon, this.meta, style, {});
+    this.player.gold = 0;
+    this.log = new RunLog();
+    this.genRng = Math.random;
+    const biome = randInt(0, BIOMES.length - 1);
+    const S = SURVIVOR;
+    this.run = {
+      biome, circle: 0, endless: false, endlessRooms: 0, roomInBiome: 0, depth: 0, kills: 0, time: 0, ash: 0, forgeTaken: true, shopSeen: true,
+      weapon, style, curses: {}, daily: null, guardians: 0, specialSeen: [], rerolls: metaLvl(this.meta, 'reroll') * META.rerollsPerLevel,
+      surv: { level: 1, xp: 0, pending: 0, spawnT: S.spawnEvery[0], bossT: S.bossEvery, bosses: 0, feast: 0 },
+    };
+    this.state = 'play';
+    this.deathT = 0;
+    this.lastHitBy = '';
+    this.victoryT = 0;
+    this.hintT = 0;
+    this.fade = 0;
+    this.fadeDir = 0;
+    audio.stopMusic();
+    audio.startMusic(biome);
+    this.enterRoom({ kind: 'arena' });
+    this.showBanner('Mode Survie', 'Tenez le plus longtemps possible', '#ffcf6a');
   }
 
   /** Runs level generation on the run's seeded stream (Défi du jour), so a given date always builds the same rooms. */
@@ -467,7 +545,7 @@ export class Game {
       heat: heat(r.curses), daily: !!r.daily, weapon: r.weapon,
       gods: [...new Set(p.boons.filter((b) => b.def.slot !== 'passive').map((b) => b.def.god))],
       lastDeath: last && !last.win ? last.cause ?? '' : '',
-      hpRatio: p.hp / p.maxHp, gold: p.gold, biome: r.biome,
+      hpRatio: p.hp / p.maxHp, gold: p.gold, biome: r.circle,
     };
   }
 
@@ -532,23 +610,65 @@ export class Game {
     return r.depth * DAILY.perRoom + r.kills * DAILY.perKill + r.guardians * DAILY.perGuardian + (win ? DAILY.win + Math.max(0, Math.round(DAILY.timeRef - r.time)) : 0);
   }
 
+  /** An escape: counted once, when the last guardian falls (even if the mode sans fin follows). */
+  private recordWin() {
+    const m = this.meta;
+    const r = this.run;
+    if (r.escaped) return;
+    r.escaped = true;
+    const h = heat(r.curses);
+    m.wins++;
+    m.bestHeat = Math.max(m.bestHeat, h);
+    this.grant([
+      unlock(m, `win_${r.weapon}`),
+      h >= 5 ? unlock(m, 'heat_5') : null,
+      h >= 12 ? unlock(m, 'heat_12') : null,
+      CURSES.every((c) => curseRank(r.curses, c.id) >= c.max) ? unlock(m, 'heat_max') : null,
+      r.daily ? unlock(m, 'daily_win') : null,
+    ]);
+    saveMeta(m);
+  }
+
+  /** The last guardian is down: back to the surface, or on into the mode sans fin. */
+  private askEndless() {
+    this.openModal();
+    this.recordWin();
+    this.ui.confirm('Évasion réussie !', `La surface est à portée de main… mais les Profondeurs n’ont pas de fond.<br><br><b>Mode sans fin</b> : les cercles s’enchaînent, de plus en plus durs, jusqu’à votre mort. Plus aucun bienfait : seulement un Fruit d’Éther (une amélioration) après chaque gardien, celui-ci compris.`,
+      'Continuer sans fin', () => {
+        const r = this.run;
+        r.endless = true;
+        this.closeModal();
+        this.openNextCircle(this.boss);
+        this.showBanner('Mode sans fin', 'Choisissez le cercle suivant', '#ffcf6a');
+      }, () => { this.ui.hide(); this.endRun(true); }, 'Remonter à la surface');
+  }
+
+  /** Doors to the biomes of the next circle (wrapping around in the mode sans fin).
+   *  In the mode sans fin, the guardian leaves a Fruit d'Éther where it fell: the doors open once it is picked up. */
+  private openNextCircle(fallen?: Boss | null) {
+    const room = this.room!;
+    const next = biomesOfCircle(this.run.circle + 1);
+    const fruit = this.run.endless && !!fallen;
+    room.doors = next.map((b, i) => ({ x: (room.w * (i + 1)) / (next.length + 1), reward: { kind: 'nextBiome', biome: b }, open: !fruit }));
+    if (fruit) {
+      const reward: Reward = { kind: 'fruit' };
+      const { x, y } = this.freeSpot(fallen!.x, fallen!.y, 30);
+      this.pickups.push({ kind: 'reward', x, y, vx: 0, vy: 0, value: 0, t: 0, reward, dead: false });
+      this.fx.ring(x, y, 10, 90, rewardColor(reward), 0.6, 6);
+    } else audio.play('door');
+  }
+
   private endRun(win: boolean, cause?: string) {
     this.state = 'end';
     const m = this.meta;
     const r = this.run;
+    if (r.surv) { this.endSurvivor(cause); return; }
     m.runs++;
     const h = heat(r.curses);
-    if (win) {
-      m.wins++;
-      m.bestHeat = Math.max(m.bestHeat, h);
-      this.grant([
-        unlock(m, `win_${r.weapon}`),
-        h >= 5 ? unlock(m, 'heat_5') : null,
-        h >= 12 ? unlock(m, 'heat_12') : null,
-        CURSES.every((c) => curseRank(r.curses, c.id) >= c.max) ? unlock(m, 'heat_max') : null,
-        r.daily ? unlock(m, 'daily_win') : null,
-      ]);
-    }
+    // a death in the mode sans fin still ends an escape
+    const escaped = win || r.endless;
+    if (win) this.recordWin();
+    win = escaped;
     let daily: { score: number; best: number; rank: number } | undefined;
     if (r.daily) {
       const score = this.dailyScore(win);
@@ -562,15 +682,15 @@ export class Game {
     }
     // a guardian who wins has the last word
     let quote: { name: string; text: string; color: string } | undefined;
-    if (!win && cause !== 'Abandon' && this.room?.kind === 'boss' && this.boss) {
+    if (cause && cause !== 'Abandon' && this.room?.kind === 'boss' && this.boss) {
       remember(m, `death:boss${r.biome}`);
-      const text = this.line(`boss${r.biome as 0 | 1 | 2 | 3 | 4}:victory`);
+      const text = this.line(`boss${r.biome}:victory`);
       if (text) quote = { name: BIOMES[r.biome].bossName, text, color: '#ff8a7a' };
     }
     const log = this.log.summary();
     m.history.unshift({
       date: new Date().toISOString(), win, weapon: r.weapon, style: r.style, heat: h, daily: r.daily,
-      depth: r.depth, biome: r.biome, kills: r.kills, time: Math.round(r.time), ash: r.ash, cause,
+      depth: r.depth, biome: r.biome, circle: r.circle, endless: r.endless, kills: r.kills, time: Math.round(r.time), ash: r.ash, cause,
       boons: this.player.boons.map((b) => ({ id: b.def.id, level: b.level, rarity: b.rarity })),
       forge: [...this.player.forge], bosses: log.bosses.map((b) => ({ name: b.name, time: Math.round(b.time) })),
       dealt: log.dealt.slice(0, 5), totalDealt: log.totalDealt, totalTaken: log.totalTaken,
@@ -581,18 +701,37 @@ export class Game {
     saveMeta(m);
     audio.intensity = 0;
     this.ui.endScreen(win, {
-      depth: r.depth, kills: r.kills, time: r.time, ash: r.ash, biome: r.biome,
+      depth: r.depth, kills: r.kills, time: r.time, ash: r.ash, biome: r.biome, endless: r.endless ? r.circle + 1 : undefined,
       weapon: r.weapon, boons: this.player.boons, cause, heat: h, daily, log, quote,
+    }, () => this.goTitle());
+  }
+
+  /** Mode survie over: the best time is kept, nothing else. */
+  private endSurvivor(cause?: string) {
+    const m = this.meta;
+    const r = this.run;
+    const sv = r.surv!;
+    const record = r.time > m.survivorBest;
+    if (record) m.survivorBest = Math.round(r.time);
+    m.survivorLevel = Math.max(m.survivorLevel, sv.level);
+    m.totalKills += r.kills;
+    saveMeta(m);
+    audio.intensity = 0;
+    this.ui.endScreen(false, {
+      depth: r.depth, kills: r.kills, time: r.time, ash: 0, biome: r.biome, weapon: r.weapon, boons: this.player.boons, cause, heat: 0,
+      log: this.log.summary(), survivor: { level: sv.level, best: m.survivorBest, record, bosses: sv.bosses },
     }, () => this.goTitle());
   }
 
   roomLabel(): string {
     if (!this.room) return '';
+    if (this.run.surv) return `Survie · ${Math.floor(this.run.time / 60)}:${Math.floor(this.run.time % 60).toString().padStart(2, '0')} · Niveau ${this.run.surv.level}`;
     if (this.room.kind === 'boss') return 'Gardien';
     if (this.room.kind === 'rest') return 'Antichambre';
     if (this.room.kind === 'shop' && this.interactables.some((i) => i.kind === 'shrine')) return 'Autel du Pacte';
     const mode = this.roomMode === 'trial' ? ' · Épreuve' : this.roomMode === 'elite' ? ' · Élites' : this.roomMode === 'champion' ? ' · Champion' : '';
-    return `Salle ${this.run.roomInBiome} / ${COMBAT_ROOMS_PER_BIOME}${mode}`;
+    const circle = this.run.endless ? ` · Cercle ${this.run.circle + 1}` : '';
+    return `Salle ${this.run.roomInBiome} / ${COMBAT_ROOMS_PER_BIOME}${mode}${circle}`;
   }
 
   // =====================================================================
@@ -622,7 +761,8 @@ export class Game {
     this.timerTick = 0;
     const run = this.run;
     if (reward?.kind === 'nextBiome') {
-      run.biome++;
+      run.circle++;
+      run.biome = reward.biome;
       run.roomInBiome = 0;
       run.forgeTaken = false;
       run.shopSeen = false;
@@ -630,12 +770,13 @@ export class Game {
       audio.stopMusic();
       audio.startMusic(run.biome);
       const B = BIOMES[run.biome];
-      this.showBanner(B.name, B.subtitle, '#e8d8b8');
+      this.showBanner(B.name, run.endless ? `Mode sans fin — cercle ${run.circle + 1}` : B.subtitle, '#e8d8b8');
     }
-    const kind = reward?.kind === 'shop' || reward?.kind === 'event' ? 'shop' : reward?.kind === 'rest' ? 'rest' : reward?.kind === 'boss' ? 'boss' : 'combat';
+    const kind = reward?.kind === 'shop' || reward?.kind === 'event' ? 'shop' : reward?.kind === 'rest' ? 'rest' : reward?.kind === 'boss' ? 'boss' : reward?.kind === 'arena' ? 'arena' : 'combat';
     if (kind === 'combat' || kind === 'shop') run.roomInBiome++;
+    if (kind === 'combat' && run.endless) run.endlessRooms++;
     run.depth++;
-    const room = this.gen(() => { const r = new Room(kind, run.biome, run.roomInBiome); r.render(); return r; });
+    const room = this.gen(() => { const r = new Room(kind, run.biome, run.roomInBiome, run.circle); r.render(); return r; });
     this.room = room;
     const p = this.player;
     p.x = room.entrance.x;
@@ -662,7 +803,9 @@ export class Game {
           this.showBanner('Épreuve', `Survivez ${TRIAL.duration} secondes`, '#ffb347');
         } else this.showBanner('Salle d’élite', 'Les meilleurs combattants des Profondeurs', '#ffd84a');
       } else {
-        if (!reward || reward.kind === 'nextBiome') this.roomReward = this.gen(() => ({ kind: 'boon', god: pick(ELEMENTS) }));
+        // mode sans fin: no boon (the guardians leave an upgrade)
+        if (run.endless) this.roomReward = null;
+        else if (!reward || reward.kind === 'nextBiome') this.roomReward = this.gen(() => ({ kind: 'boon', god: pick(ELEMENTS) }));
         else this.roomReward = reward;
         if (!this.training && run.roomInBiome >= CHAMPION.room && !run.specialSeen.includes('champion')) {
           run.specialSeen.push('champion');
@@ -690,8 +833,10 @@ export class Game {
       this.showBanner('Antichambre', 'Reprenez votre souffle…', '#7ad7ff');
     } else if (kind === 'boss') {
       const c = run.curses;
-      const hpScale = (1 + curseValue(c, 'hp')) * (1 + curseValue(c, 'boss'));
-      const b = createBoss(run.biome, room.w / 2, room.h * 0.36, hpScale);
+      // past the last circle (mode sans fin), every guardian is tougher
+      const deeper = 1 + Math.max(0, run.circle - (CIRCLES - 1)) * ENDLESS.bossHpPerCircle;
+      const hpScale = (1 + curseValue(c, 'hp')) * (1 + curseValue(c, 'boss')) * deeper;
+      const b = createBoss(run.biome, room.w / 2, room.h * 0.36, hpScale, run.circle);
       if (curseRank(c, 'boss') > 0) b.phase2At = CURSE_PHASE2;
       b.haste *= 1 + curseValue(c, 'haste');
       this.boss = b;
@@ -701,7 +846,9 @@ export class Game {
       audio.intensity = 2;
       const B = BIOMES[run.biome];
       this.showBanner(B.bossName, this.training ? 'Entraînement — aucune récompense' : B.bossTitle, '#ff6a5a');
-      this.speak(B.bossName, this.line(`boss${run.biome as 0 | 1 | 2 | 3 | 4}:intro`), '#ff8a7a');
+      this.speak(B.bossName, this.line(`boss${run.biome}:intro`), '#ff8a7a');
+    } else if (kind === 'arena') {
+      this.cleared = true;
     }
     this.gen(() => this.genDoors());
     if (this.cleared) for (const d of room.doors) d.open = true;
@@ -712,9 +859,9 @@ export class Game {
   private eliteChance() {
     const run = this.run;
     const r = run.roomInBiome;
-    if (run.biome < ELITE.fromBiome) return 0;
+    if (run.circle < ELITE.fromBiome) return 0;
     if (this.roomMode === 'elite') return ELITE_ROOM.eliteChance;
-    const base = ELITE.chanceBase + run.biome * ELITE.chancePerBiome;
+    const base = ELITE.chanceBase + run.circle * ELITE.chancePerBiome;
     return base + curseValue(run.curses, 'elite');
   }
 
@@ -722,13 +869,13 @@ export class Game {
     const run = this.run;
     const B = BIOMES[run.biome];
     const r = run.roomInBiome;
-    let nWaves = run.biome === 0 && r <= ROOMS.earlyUpTo ? ROOMS.wavesEarly : r >= ROOMS.lateFrom ? ROOMS.wavesLate : ROOMS.waves;
+    let nWaves = run.circle === 0 && r <= ROOMS.earlyUpTo ? ROOMS.wavesEarly : r >= ROOMS.lateFrom ? ROOMS.wavesLate : ROOMS.waves;
     if (this.roomMode === 'trial') nWaves = TRIAL.waves;
-    const base = ROOMS.waveBase + r * ROOMS.wavePerRoom + run.biome * ROOMS.wavePerBiome;
+    const base = ROOMS.waveBase + r * ROOMS.wavePerRoom + run.circle * ROOMS.wavePerBiome;
     const eliteP = this.eliteChance();
     if (this.roomMode === 'champion') {
       // the champion comes alone; one ordinary wave follows
-      this.waves.push([{ kind: CHAMPION_KIND[run.biome], elite: true, champion: true }]);
+      this.waves.push([{ kind: B.champion, elite: true, champion: true }]);
       nWaves = 1;
     }
     for (let w = 0; w < nWaves; w++) this.waves.push(this.makeWave(B.pool.filter((p) => p.minDepth <= r), base * rand(1 - ROOMS.waveSpread, 1 + ROOMS.waveSpread) + w * ROOMS.wavePerIndex, eliteP));
@@ -758,7 +905,7 @@ export class Game {
       for (let i = 0; i < 50; i++) {
         const tx = rand(80, room.w - 80);
         const ty = rand(110, room.h - 110);
-        const minD = s.champion ? MOBS.spawnDistChampion : ['archer', 'seraph', 'prism', 'siren', 'wisp', 'sentinel'].includes(s.kind) ? MOBS.spawnDistRanged : MOBS.spawnDist;
+        const minD = s.champion ? MOBS.spawnDistChampion : RANGED_KINDS.includes(s.kind) ? MOBS.spawnDistRanged : MOBS.spawnDist;
         if (dist(tx, ty, p.x, p.y) < minD) continue;
         if (!room.isFree(tx, ty, s.champion ? 50 : 30)) continue;
         if (this.enemies.some((e) => dist(e.x, e.y, tx, ty) < MOBS.spawnSpacing)) continue;
@@ -766,7 +913,7 @@ export class Game {
         y = ty;
         break;
       }
-      const e = createEnemy(s.kind, x, y, hpScale, this.run.biome);
+      const e = createEnemy(s.kind, x, y, hpScale, this.run.circle);
       const affixes = shuffle(AFFIXES.map((a) => a.id)) as Affix[];
       if (s.champion) {
         e.makeChampion(affixes.slice(0, 2));
@@ -784,8 +931,11 @@ export class Game {
     const room = this.room!;
     const run = this.run;
     const doors: Reward[] = [];
-    if (room.kind === 'boss') {
+    if (room.kind === 'boss' || room.kind === 'arena') {
       // added on victory
+    } else if (run.endless) {
+      // mode sans fin: straight on to the guardian
+      doors.push(run.roomInBiome >= COMBAT_ROOMS_PER_BIOME ? { kind: 'boss' } : { kind: 'onward' });
     } else if (room.kind === 'rest') {
       doors.push({ kind: 'boss' });
     } else if (run.roomInBiome >= COMBAT_ROOMS_PER_BIOME) {
@@ -807,7 +957,7 @@ export class Game {
           { item: 'fruit', w: this.player.boons.some((b) => !b.def.unique) && !used.has('fruit') ? W.fruit : 0 },
           { item: 'shop', w: !run.shopSeen && !used.has('shop') && r >= 2 && r <= 4 ? W.shop : 0 },
           { item: 'trial', w: !seen('trial') && r >= 2 && r <= COMBAT_ROOMS_PER_BIOME - 2 ? W.trial : 0 },
-          { item: 'elite', w: !seen('elite') && r >= 2 && run.biome >= ELITE.fromBiome ? W.elite : 0 },
+          { item: 'elite', w: !seen('elite') && r >= 2 && run.circle >= ELITE.fromBiome ? W.elite : 0 },
           { item: 'event', w: !seen('event') && r >= 1 && r <= 4 ? W.event : 0 },
         ];
         const k = weightedPick(opts);
@@ -890,20 +1040,18 @@ export class Game {
       this.trainEndT = 2.6;
       return;
     }
+    if (this.run.surv) { this.survivorBossDown(b); return; }
     this.log.bosses.push({ name: b.name, time: this.run.time - this.log.bossStart });
     this.run.guardians++;
-    this.speak(b.name, this.line(`boss${b.biome as 0 | 1 | 2 | 3 | 4}:defeat`), '#ffcf6a');
+    this.speak(b.name, this.line(`boss${b.biome}:defeat`), '#ffcf6a');
     remember(this.meta, `kill:boss${b.biome}`);
     this.player.heal(this.player.maxHp * BOSS.victoryHeal, this);
     this.addAsh(b.ash, b.x, b.y - 80);
     this.grant([unlock(this.meta, `boss_${b.biome}`)]);
-    this.showBanner(`${b.name} est vaincu${b.feminine ? 'e' : ''}`, b.biome >= BIOMES.length - 1 ? 'La surface vous attend…' : 'Le passage vers le cercle suivant s’ouvre.', '#ffcf6a');
-    if (this.run.biome >= BIOMES.length - 1) {
-      this.victoryT = 3.2;
-    } else {
-      room.doors = [{ x: room.w / 2, reward: { kind: 'nextBiome' }, open: true }];
-      audio.play('door');
-    }
+    const last = !this.run.endless && this.run.circle >= CIRCLES - 1;
+    this.showBanner(`${b.name} est vaincu${b.feminine ? 'e' : ''}`, last ? 'La surface vous attend…' : 'Choisissez le cercle suivant.', '#ffcf6a');
+    if (last) this.victoryT = 3.2;
+    else this.openNextCircle(b);
   }
 
   // =====================================================================
@@ -917,14 +1065,14 @@ export class Game {
   }
 
   addGold(n: number) {
-    if (this.training) return 0;
+    if (this.training || this.run.surv) return 0;
     const v = this.scaleGain(n * this.greed());
     this.player.gold += v;
     return v;
   }
 
   addAsh(n: number, x?: number, y?: number) {
-    if (this.training) return;
+    if (this.training || this.run.surv) return;
     // Fardeau: every point of curses raises the ash earned
     const v = this.scaleGain(n * heatAshMult(this.run.curses) * RUN.ashMult);
     if (v <= 0) return;
@@ -974,7 +1122,8 @@ export class Game {
   }
 
   /** remake draws a new offer of the same kind (Fil du Destin) */
-  private showBoonChoice(offers: Offer[], remake: () => Offer[], after?: () => void, title?: string) {
+  /** `perks` (mode survie): aptitudes shown with the boons; a reroll takes the new ones from this.levelPerks. */
+  private showBoonChoice(offers: Offer[], remake: () => Offer[], after?: () => void, title?: string, perks?: PerkDef[]) {
     const reroll = this.run.rerolls > 0 ? {
       left: this.run.rerolls,
       go: () => {
@@ -982,21 +1131,39 @@ export class Game {
         if (next.length === 0) return;
         this.run.rerolls--;
         audio.play('boon');
-        this.showBoonChoice(next, remake, after, title);
+        this.showBoonChoice(next, remake, after, title, perks ? this.levelPerks : undefined);
       },
     } : undefined;
-    this.ui.boonChoice(offers, this.player.boons, (o) => this.pickOffer(o, offers, remake, after, title), title, title ? null : this.boonQuote, reroll);
+    const pk = perks ?? [];
+    const ranks = this.player.perks;
+    this.ui.boonChoice(offers, this.player.boons, (o) => this.pickOffer(o, offers, remake, after, title, perks), title, title ? null : this.boonQuote, reroll,
+      pk.map((def) => ({ def, rank: perkRank(ranks, def.id), max: SURVIVOR.perks[def.id].max })), (i) => this.takePerk(pk[i], after));
   }
 
   /** A third boon in a full slot asks which one to replace. */
-  private pickOffer(o: Offer, offers: Offer[], remake: () => Offer[], after?: () => void, title?: string) {
+  private pickOffer(o: Offer, offers: Offer[], remake: () => Offer[], after?: () => void, title?: string, perks?: PerkDef[]) {
     const existing: OwnedBoon[] = this.player.inSlot(o.def.slot);
     if (o.def.slot !== 'passive' && !o.upgrade && existing.length >= SLOT_CAP) {
       audio.play('deny', 0.6);
-      this.ui.replacePrompt(o, existing, (i) => this.takeBoon(o, after, existing[i].def.id), () => this.showBoonChoice(offers, remake, after, title));
+      this.ui.replacePrompt(o, existing, (i) => this.takeBoon(o, after, existing[i].def.id), () => this.showBoonChoice(offers, remake, after, title, perks));
       return;
     }
     this.takeBoon(o, after);
+  }
+
+  /** Mode survie: one rank of an aptitude, for this run. */
+  private takePerk(def: PerkDef, after?: () => void) {
+    const p = this.player;
+    p.perks[def.id] = perkRank(p.perks, def.id) + 1;
+    if (def.id === 'vigor') p.baseMaxHp += SURVIVOR.perks.vigor.hp;
+    p.recompute();
+    if (def.id === 'dash') p.dashCharges = p.stats.dashMax;
+    if (def.id === 'cast') p.castAmmo = p.stats.castMax;
+    this.fx.burst(p.x, p.y, 40, '#6affc8', 400, 3, 0.8);
+    this.fx.ring(p.x, p.y, 10, 120, '#6affc8', 0.6, 6);
+    audio.play('heal');
+    this.closeModal();
+    after?.();
   }
 
   private takeBoon(o: Offer, after?: () => void, replaceId?: string) {
@@ -1018,13 +1185,14 @@ export class Game {
     this.showBoonChoice(offers, () => makeUpgradeOffer(this.player.boons), after, 'Fruit d’Éther');
   }
 
-  private offerForge() {
+  /** Three upgrades of your weapon; false when none is left. */
+  private offerForge(title = 'Marteau de la Forge') {
     const p = this.player;
     this.run.forgeTaken = true;
     const opts = this.gen(() => shuffle(FORGE.filter((f) => f.weapon === p.weapon && !p.forge.has(f.id))).slice(0, 3));
-    if (opts.length === 0) { this.addGold(80); return; }
+    if (opts.length === 0) { this.addGold(80); return false; }
     this.openModal();
-    this.ui.choice('Marteau de la Forge', `Modifiez durablement votre ${WEAPONS[p.weapon].name}.`, '#c8d0e0',
+    this.ui.choice(title, `Modifiez durablement votre ${WEAPONS[p.weapon].name}.`, '#c8d0e0',
       opts.map((f) => ({ name: f.name, desc: f.desc, color: '#c8d0e0', tag: 'Arme' })),
       (i) => {
         p.forge.add(opts[i].id);
@@ -1034,6 +1202,7 @@ export class Game {
         this.fx.burst(p.x, p.y, 30, '#e0e8ff', 300, 3, 0.6);
         this.closeModal();
       });
+    return true;
   }
 
   private buildShop() {
@@ -1237,7 +1406,7 @@ export class Game {
       }
       if (!ok) { x = room.w / 2; y = room.h / 2; }
     }
-    const e = createEnemy(kind, x, y, this.mobHpScale(), this.run.biome);
+    const e = createEnemy(kind, x, y, this.mobHpScale(), this.run.circle);
     e.haste *= 1 + curseValue(this.run.curses, 'haste');
     if (minion) { e.minion = true; e.ash = 0; e.gold = 0; }
     this.enemies.push(e);
@@ -1247,7 +1416,21 @@ export class Game {
   /** Room enemies: base HP bonus, then a gentle per-room growth; outside boss fights, MOB_HP_MULT on top; Chair de Pierre on everything. */
   private mobHpScale() {
     const roomMul = this.room?.kind === 'boss' ? 1 : MOB_HP_MULT;
-    return MOBS.baseHp * roomMul * (1 + Math.max(0, this.run.depth - 1) * MOBS.hpPerRoom) * (1 + curseValue(this.run.curses, 'hp'));
+    return MOBS.baseHp * roomMul * (1 + Math.max(0, this.run.depth - 1) * MOBS.hpPerRoom) * (1 + curseValue(this.run.curses, 'hp')) * this.dangerHp();
+  }
+
+  /** Mode sans fin (per room) and mode survie (per minute): enemies get tougher… */
+  private dangerHp() {
+    const r = this.run;
+    if (r.surv) return 1 + (r.time / 60) * SURVIVOR.hpPerMinute;
+    return r.endless ? 1 + r.endlessRooms * ENDLESS.hpPerRoom : 1;
+  }
+
+  /** …and hit harder. */
+  private dangerDmg() {
+    const r = this.run;
+    if (r.surv) return SURVIVOR.dmgStart + (r.time / 60) * SURVIVOR.dmgPerMinute;
+    return r.endless ? 1 + r.endlessRooms * ENDLESS.dmgPerRoom : 1;
   }
 
   /**
@@ -1712,7 +1895,7 @@ export class Game {
     if (e.affixes.includes('volatile')) {
       const prevM = this.dmgMult;
       const prevBy = this.curBy;
-      this.dmgMult = MOB_DMG_MULT;
+      this.dmgMult = MOB_DMG_MULT * this.dangerDmg();
       this.curBy = e.fullName;
       for (let i = 0; i < AFFIX.volatileCount; i++) this.addBullet(e.x, e.y - 10, (i / AFFIX.volatileCount) * TAU, 200, AFFIX.volatileDmg + e.tier * AFFIX.volatileDmgPerBiome, '#ff5aa0', 8, { hard: true });
       this.dmgMult = prevM;
@@ -1725,7 +1908,7 @@ export class Game {
       this.showBanner('Champion vaincu', `${e.name} tombe`, '#ffd84a');
       if (!this.training) {
         this.addAsh(e.ash, e.x, e.y - 60);
-        const n = Math.round((CHAMPION.gold + CHAMPION.goldPerBiome * this.run.biome) / 2);
+        const n = Math.round((CHAMPION.gold + CHAMPION.goldPerBiome * this.run.circle) / 2);
         for (let i = 0; i < n; i++) {
           const a = rand(0, TAU);
           this.pickups.push({ kind: 'gold', x: e.x, y: e.y, vx: Math.cos(a) * rand(80, 260), vy: Math.sin(a) * rand(80, 260), value: 2, t: 0, dead: false });
@@ -1736,8 +1919,21 @@ export class Game {
       const a = Math.floor(e.ash * MOBS.ashDrop + Math.random());
       if (a > 0) this.addAsh(a);
     }
-    if (p.stats.healOnKill > 0) p.heal(p.stats.healOnKill, this);
+    if (p.stats.healOnKill > 0) {
+      // Festin des Ombres: in the mode survie, only one kill in FEAST_SURVIVOR_EVERY heals
+      const sv = this.run.surv;
+      if (!sv || ++sv.feast % FEAST_SURVIVOR_EVERY === 0) p.heal(p.stats.healOnKill, this);
+    }
     if (this.training) { e.onDeath(this); if (e instanceof Boss) this.bossDefeated(e); return; }
+    if (this.run.surv) {
+      const S = SURVIVOR;
+      const xp = e.isBoss ? S.xpBoss : Math.max(1, e.ash) * S.xpPerAsh * (e.elite ? S.xpElite : 1);
+      this.pickups.push({ kind: 'xp', x: e.x, y: e.y, vx: rand(-60, 60), vy: rand(-60, 60), value: xp, t: 0, dead: false });
+      if (chance(S.healDrop)) this.pickups.push({ kind: 'heal', x: e.x, y: e.y, vx: 0, vy: 0, value: RUN.potionHeal, t: 0, dead: false });
+      e.onDeath(this);
+      if (e instanceof Boss) this.bossDefeated(e);
+      return;
+    }
     const coins = e.gold + (chance(MOBS.bonusCoinChance) ? randInt(...MOBS.bonusCoins) : 0);
     for (let i = 0; i < coins; i++) {
       const a = rand(0, TAU);
@@ -1746,6 +1942,134 @@ export class Game {
     if (chance((e.minion ? RUN.healDropMinion : RUN.healDropKill) * HEAL_DROP_MULT)) this.pickups.push({ kind: 'heal', x: e.x, y: e.y, vx: 0, vy: 0, value: RUN.potionHeal, t: 0, dead: false });
     e.onDeath(this);
     if (e instanceof Boss) this.bossDefeated(e);
+  }
+
+  // =====================================================================
+  // Mode survie
+  // =====================================================================
+  /** A SURVIVOR ramp: from r[0] to r[1] over `over` seconds of survival. */
+  private ramp(r: readonly [number, number], over: number) {
+    return r[0] + (r[1] - r[0]) * Math.min(1, this.run.time / over);
+  }
+
+  /** Experience needed to go from `level` to the next. */
+  xpNeed(level: number) {
+    return Math.round(SURVIVOR.xpBase * Math.pow(SURVIVOR.xpGrowth, level - 1));
+  }
+
+  private updateSurvivor(dt: number) {
+    const S = SURVIVOR;
+    const sv = this.run.surv!;
+    const room = this.room!;
+    // a level-up pauses the game for its choice
+    if (sv.pending > 0 && this.state === 'play' && !this.ui.visible) { sv.pending--; this.offerLevel(); return; }
+    // the enemies come from the circles reached so far, and hit as hard as there
+    for (const t of S.achieveAt) if (this.run.time >= t && !hasAch(this.meta, `surv_${t}`)) this.grant([unlock(this.meta, `surv_${t}`)]);
+    const tier = Math.min(CIRCLES - 1, Math.floor(this.run.time / S.tierEvery));
+    this.run.circle = tier;
+    const bossAlive = !!this.boss && this.boss.alive;
+    sv.spawnT -= dt * (bossAlive ? S.bossSpawnMult : 1);
+    if (sv.spawnT <= 0) {
+      sv.spawnT = this.ramp(S.spawnEvery, S.spawnRamp);
+      const alive = this.enemies.filter((e) => e.alive && !e.isBoss).length;
+      const n = Math.min(Math.round(this.ramp(S.maxAlive, S.maxRamp)) - alive, Math.round(this.ramp(S.spawnGroup, S.spawnRamp)));
+      const pool = BIOMES.filter((b) => b.circle <= tier).flatMap((b) => b.pool);
+      for (let i = 0; i < n; i++) {
+        const def = weightedPick(pool.map((q) => ({ item: q, w: q.w })));
+        const spot = this.survivorSpot();
+        if (!spot) continue;
+        const e = createEnemy(def.kind, spot.x, spot.y, this.mobHpScale(), tier);
+        if (def.kind !== 'bomber' && chance(this.ramp(S.eliteChance, S.eliteRamp))) e.makeElite(shuffle(AFFIXES.map((a) => a.id)).slice(0, 1) as Affix[]);
+        this.enemies.push(e);
+      }
+      if (n > 0) audio.play('spawn', 0.4);
+    }
+    sv.bossT -= dt;
+    if (sv.bossT <= 0 && !bossAlive) {
+      sv.bossT = S.bossEvery;
+      const biome = pick(BIOMES.map((b, i) => ({ b, i })).filter(({ b }) => b.circle <= tier).map(({ i }) => i));
+      const spot = this.survivorSpot() ?? { x: room.w / 2, y: room.h / 2 };
+      const b = createBoss(biome, spot.x, spot.y, S.bossHp * this.dangerHp(), tier);
+      this.boss = b;
+      this.enemies.push(b);
+      this.log.bossStart = this.run.time;
+      audio.play('roar');
+      audio.intensity = 2;
+      this.showBanner(BIOMES[biome].bossName, BIOMES[biome].bossTitle, '#ff6a5a');
+    }
+  }
+
+  /** A free spot off screen, around the player. */
+  private survivorSpot() {
+    const room = this.room!;
+    const p = this.player;
+    const S = SURVIVOR;
+    for (let i = 0; i < 12; i++) {
+      const a = rand(0, TAU);
+      const d = rand(...S.spawnDist);
+      const x = clamp(p.x + Math.cos(a) * d, 80, room.w - 80);
+      const y = clamp(p.y + Math.sin(a) * d, 110, room.h - 110);
+      if (dist(x, y, p.x, p.y) < S.spawnDist[0] / 2) continue;
+      if (room.isFree(x, y, 30)) return { x, y };
+    }
+    return null;
+  }
+
+  private survivorBossDown(b: Boss) {
+    this.log.bosses.push({ name: b.name, time: this.run.time - this.log.bossStart });
+    this.run.surv!.bosses++;
+    this.run.guardians++;
+    this.boss = null;
+    this.player.heal(this.player.maxHp * BOSS.victoryHeal, this);
+    this.showBanner(`${b.name} est vaincu${b.feminine ? 'e' : ''}`, 'La horde revient…', '#ffcf6a');
+  }
+
+  private gainXp(v: number) {
+    const sv = this.run.surv;
+    if (!sv) return;
+    sv.xp += v;
+    while (sv.xp >= this.xpNeed(sv.level)) {
+      sv.xp -= this.xpNeed(sv.level);
+      sv.level++;
+      sv.pending++;
+      this.fx.text(this.player.x, this.player.y - 80, `Niveau ${sv.level} !`, '#6affc8', 24, 1.4);
+      this.fx.ring(this.player.x, this.player.y, 10, 120, '#6affc8', 0.6, 6);
+      audio.play('boon');
+    }
+  }
+
+  /** Level-up: a new boon or an upgrade of one you hold; every SURVIVOR.forgeEvery levels, a Forge upgrade. */
+  private offerLevel() {
+    const sv = this.run.surv!;
+    const level = sv.level - sv.pending;
+    // the choice ignores input for a moment: no pick by accident in the middle of a fight
+    if (level % SURVIVOR.forgeEvery === 0 && this.offerForge(`Niveau ${level} — Marteau de la Forge`)) { this.ui.lockInput(SURVIVOR.choiceLock); return; }
+    const offers = this.levelOffers();
+    if (!offers.length && !this.levelPerks.length) { this.player.heal(this.player.maxHp * SHOP.potionHeal, this); return; }
+    this.openModal();
+    this.showBoonChoice(offers, () => this.levelOffers(), undefined, `Niveau ${level}`, this.levelPerks);
+    this.ui.lockInput(SURVIVOR.choiceLock);
+  }
+
+  /** Aptitudes of the current level-up choice (set by levelOffers). */
+  private levelPerks: PerkDef[] = [];
+
+  /** Two new boons of different gods and one upgrade (three new boons when nothing can be upgraded);
+   *  with SURVIVOR.perkChance, an aptitude takes the place of a new boon. */
+  private levelOffers(): Offer[] {
+    const owned = this.player.boons;
+    const luck = metaLvl(this.meta, 'favor');
+    const perk = chance(SURVIVOR.perkChance) ? randomPerk(this.player.perks) : null;
+    this.levelPerks = perk ? [perk] : [];
+    const cards = 3 - this.levelPerks.length;
+    const ups = makeUpgradeOffer(owned);
+    const fresh: Offer[] = [];
+    for (const god of shuffle([...ELEMENTS])) {
+      if (fresh.length >= (ups.length ? cards - 1 : cards)) break;
+      const o = makeOffer(god, owned, luck).find((x) => !x.upgrade && !fresh.some((f) => f.def.id === x.def.id));
+      if (o) fresh.push(o);
+    }
+    return shuffle([...fresh, ...ups.slice(0, cards - fresh.length)]);
   }
 
   /** `unparryable`: pools, traps (Contre-Lame cannot parry the ground). */
@@ -1920,7 +2244,7 @@ export class Game {
 
     if (this.victoryT > 0) {
       this.victoryT -= dt;
-      if (this.victoryT <= 0) { this.endRun(true); return; }
+      if (this.victoryT <= 0) { this.askEndless(); return; }
     }
     if (this.trainEndT > 0) {
       this.trainEndT -= dt;
@@ -1930,6 +2254,8 @@ export class Game {
     this.computeAim();
     p.update(dt, this);
     this.collideCircle(p, true);
+
+    if (this.run.surv) this.updateSurvivor(dt);
 
     // waves
     if (!this.cleared && room.kind === 'combat') {
@@ -1951,7 +2277,7 @@ export class Game {
     // enemies
     for (const e of this.enemies) {
       if (!e.alive) continue;
-      this.dmgMult = e.isBoss ? BOSS.dmg : room.kind === 'boss' ? 1 : MOB_DMG_MULT;
+      this.dmgMult = (e.isBoss ? BOSS.dmg : room.kind === 'boss' ? 1 : MOB_DMG_MULT) * this.dangerDmg();
       this.curBy = e.fullName;
       e.update(dt, this);
       if (e.alive && e.spawnT <= 0 && !(e instanceof Boss && e.airborne > 0)) this.collideEnemy(e);
@@ -1988,7 +2314,8 @@ export class Game {
 
     this.updateCamera(dt);
     this.fx.update(dt);
-    if (room.kind === 'boss') audio.intensity = this.cleared ? 0 : 2;
+    if (room.kind === 'arena') audio.intensity = this.boss?.alive ? 2 : 1;
+    else if (room.kind === 'boss') audio.intensity = this.cleared ? 0 : 2;
     else audio.intensity = !this.cleared && this.enemies.length > 0 ? 1 : 0;
   }
 
@@ -2023,7 +2350,7 @@ export class Game {
     if (this.waveDelay > 0 || alive >= TRIAL.maxAlive) return;
     const r = this.run.roomInBiome;
     const wave = this.waveIdx < this.waves.length ? this.waves[this.waveIdx++]
-      : this.makeWave(BIOMES[this.run.biome].pool.filter((p) => p.minDepth <= r), TRIAL.waveBase + r * TRIAL.wavePerRoom + this.run.biome * TRIAL.wavePerBiome, this.eliteChance());
+      : this.makeWave(BIOMES[this.run.biome].pool.filter((p) => p.minDepth <= r), TRIAL.waveBase + r * TRIAL.wavePerRoom + this.run.circle * TRIAL.wavePerBiome, this.eliteChance());
     this.spawnWave(wave);
     this.waveDelay = TRIAL.waveEvery;
   }
@@ -2111,6 +2438,7 @@ export class Game {
     if (inside) { hit = true; nx = inside.x; ny = inside.y; }
     if (hit) {
       e.hitWall = true;
+      e.wallN = { x: nx, y: ny };
       const sp = Math.hypot(e.kvx, e.kvy);
       if (e.windSlam > 0 && sp > 180) this.windSlamHit(e, e.x - nx * e.r, e.y - ny * e.r);
       // cancel the velocity component going into the wall
@@ -2210,7 +2538,7 @@ export class Game {
   private breakUrn(u: { x: number; y: number; alive: boolean }) {
     u.alive = false;
     audio.play('break', 0.7);
-    this.fx.burst(u.x, u.y - 8, 14, ({ crypt: '#8a7060', forge: '#8a7060', abyss: '#4a8078', frost: '#b8d0e0', citadel: '#c8a070' } as const)[BIOMES[this.run.biome].theme], 220, 4, 0.5, 'shard', false);
+    this.fx.burst(u.x, u.y - 8, 14, BIOMES[this.run.biome].rubble, 220, 4, 0.5, 'shard', false);
     if (this.training) return;
     if (chance(RUN.urnGoldChance)) {
       const n = randInt(...RUN.urnCoins);
@@ -2424,7 +2752,7 @@ export class Game {
     const hh = this.vh / 2 / this.scale + 40;
     while (this.motes.length < 46) {
       const life = rand(3, 7);
-      const up = B.mote === 'ember' ? rand(-40, -15) : B.mote === 'light' ? rand(-14, -4) : B.mote === 'bubble' ? rand(-26, -10) : B.mote === 'snow' ? rand(14, 34) : rand(-4, 4);
+      const up = B.mote === 'ember' ? rand(-40, -15) : B.mote === 'light' || B.mote === 'spore' ? rand(-14, -4) : B.mote === 'bubble' || B.mote === 'void' ? rand(-26, -10) : B.mote === 'snow' ? rand(14, 34) : B.mote === 'firefly' ? rand(-12, 12) : rand(-4, 4);
       const vx = B.mote === 'snow' ? rand(4, 22) : rand(-8, 8);
       this.motes.push({ x: this.cam.x + rand(-hw, hw), y: this.cam.y + rand(-hh, hh), vx, vy: up, life, max: life, s: B.mote === 'snow' ? rand(1, 2.8) : rand(0.8, 2.4) });
     }
@@ -2455,7 +2783,7 @@ export class Game {
           break;
         case 'up':
           t.t -= dt;
-          if (p.alive && on(p.x, p.y) && !t.hit.has(p)) { t.hit.add(p); this.damagePlayer(RUN.trapDmg + Math.round(this.run.biome * RUN.trapDmgPerBiome), t.x + 32, t.y + 32, 'un piège à pointes', true); }
+          if (p.alive && on(p.x, p.y) && !t.hit.has(p)) { t.hit.add(p); this.damagePlayer(RUN.trapDmg + Math.round(this.run.circle * RUN.trapDmgPerBiome), t.x + 32, t.y + 32, 'un piège à pointes', true); }
           for (const e of this.enemies) if (this.targetable(e) && !e.isBoss && on(e.x, e.y) && !t.hit.has(e)) { t.hit.add(e); this.damageEnemy(e, RUN.trapDmgToEnemies, { slot: null, raw: true, color: '#ff8080', src: 'Pièges' }); }
           if (t.t <= 0) { t.state = 'cool'; t.t = RUN.trapCool; }
           break;
@@ -2485,7 +2813,7 @@ export class Game {
       k.y += k.vy * dt;
       k.vx *= Math.exp(-5 * dt);
       k.vy *= Math.exp(-5 * dt);
-      const magnet = k.kind === 'gold' ? (k.t > 0.4 && d < 170) : k.kind === 'crystal' ? (k.t > 0.5 && d < 90) || k.t > 2.5 : d < 80;
+      const magnet = k.kind === 'gold' ? (k.t > 0.4 && d < 170) : k.kind === 'xp' ? k.t > 0.3 && d < SURVIVOR.magnet * (1 + perkRank(p.perks, 'magnet') * SURVIVOR.perks.magnet.value) : k.kind === 'crystal' ? (k.t > 0.5 && d < 90) || k.t > 2.5 : d < 80;
       if (magnet) {
         const a = angleTo(k.x, k.y, p.x, p.y);
         const sp = k.kind === 'crystal' && k.t > 2.5 ? 900 : 650;
@@ -2497,6 +2825,7 @@ export class Game {
         if (k.kind === 'gold') { const v = this.addGold(k.value); audio.play('coin', 0.6); if (v > 0) this.fx.text(p.x, p.y - 40, `+${v} ¤`, '#ffcf3a', 14, 0.6); }
         else if (k.kind === 'heal') { p.heal(k.value, this); audio.play('heal', 0.6); }
         else if (k.kind === 'crystal') { p.castAmmo = Math.min(p.stats.castMax, p.castAmmo + 1); audio.play('select'); }
+        else if (k.kind === 'xp') this.gainXp(k.value);
       }
     }
     this.pickups = this.pickups.filter((k) => !k.dead);
@@ -3094,7 +3423,7 @@ export class Game {
 
   private drawMotes(ctx: CanvasRenderingContext2D) {
     const kind = BIOMES[this.run.biome].mote;
-    const col = kind === 'ember' ? '#ff9a3a' : kind === 'light' ? '#fff0b0' : kind === 'bubble' ? '#8affe0' : kind === 'snow' ? '#ffffff' : '#c8b8a0';
+    const col = ({ ember: '#ff9a3a', light: '#fff0b0', bubble: '#8affe0', snow: '#ffffff', dust: '#c8b8a0', spore: '#b8ff7a', firefly: '#e8ff8a', void: '#c890ff' } as const)[kind];
     ctx.save();
     ctx.globalCompositeOperation = kind === 'dust' || kind === 'snow' ? 'source-over' : 'lighter';
     ctx.fillStyle = col;
@@ -3156,6 +3485,8 @@ export class Game {
       sprites.drawFlask(ctx, k.x, k.y + bob);
     } else if (k.kind === 'crystal') {
       magicOrb(ctx, k.x, k.y - 14 + bob, 9, this.castColor(), this.time);
+    } else if (k.kind === 'xp') {
+      magicOrb(ctx, k.x, k.y - 8 + bob, k.value >= SURVIVOR.xpBoss ? 10 : k.value > 2 ? 6 : 4, '#6affc8', this.time);
     }
   }
 

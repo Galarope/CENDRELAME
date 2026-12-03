@@ -3,20 +3,21 @@
 // balance.ts and the wiki follows. When you add a mechanic, describe it here.
 import {
   AFFIX, AXE, BOSS, BOSS_AI, BOSS_ATK, BOW, BURN, CAST, CHAIN, CHAMPION, COMBUSTION_RADIUS, CYCLONE_WINDOW, DAILY, DASH_BLAST,
-  ELITE, ELITE_ROOM, FIRESTORM_BURN, FIRESTORM_RADIUS, FORGE_VALUES, HIT_GRACE, ICE, META, MOB_AI, MOB_ATK, MOBS, PACT, PLAYER, REAPER_THRESHOLD,
-  ROOMS, RUN, SHOP, SPEAR, STORM, SWORD, TRIAL, mobDmg, type MobAttack,
+  ELITE, ELITE_ROOM, ENDLESS, FIRESTORM_BURN, FIRESTORM_RADIUS, FORGE_VALUES, HIT_GRACE, ICE, META, MOB_AI, MOB_ATK, MOBS, PACT, PLAYER, REAPER_THRESHOLD,
+  ROOMS, RUN, SHOP, SPEAR, STORM, SURVIVOR, SWORD, TRIAL, mobDmg, type MobAttack,
 } from './balance';
 import {
-  BOONS, DOOM_CAP, DOOM_SPLASH, DOOM_SPLASH_R, DOOM_STACK, DOOM_TIME, ELEMENT_INFO, GODS, OFF_BALANCE_DMG, OFF_BALANCE_HEAVY,
+  BOONS, DOOM_CAP, DOOM_SPLASH, DOOM_SPLASH_R, DOOM_STACK, DOOM_TIME, ELEMENT_INFO, FEAST_SURVIVOR_EVERY, GODS, OFF_BALANCE_DMG, OFF_BALANCE_HEAVY,
   OFF_BALANCE_TIME, RARITY, SECOND_EFF, SLOT_MAX, SLOT_NAMES, WIND_CARRY, WIND_CHAIN_DMG, WIND_CHAIN_WINDOW, WIND_IMPACT_BASE,
   WIND_IMPACT_MULT, WIND_KNOCK, WIND_WINDOW, boonValue, rarityChances,
   type BoonDef, type Slot,
 } from './boons';
 import { CURSES, HEAT_ASH, MAX_HEAT, TIMER_DPS, TIMER_LIMITS } from './curses';
-import { BIOMES, FORGE, META_UPGRADES, WEAPONS, type EnemyKind, type WeaponId } from './data';
+import { BIOMES, CIRCLES, FORGE, META_UPGRADES, WEAPONS, biomesOfCircle, type EnemyKind, type WeaponId } from './data';
 import { AFFIXES, createEnemy } from './enemies';
 import { createBoss } from './boss';
 import { STYLES } from './styles';
+import { PERKS } from './perks';
 import type { WikiSection } from './ui';
 
 // ---------------------------------------------------------------- formatting
@@ -42,7 +43,7 @@ const SLOTS: Slot[] = ['attack', 'special', 'cast', 'dash', 'passive'];
 // ---------------------------------------------------------------- pages
 function basics(): string {
   return [
-    p('Cendrelame est un roguelike d’action : chaque aventure traverse cinq cercles, chacun gardé par un gardien. À la mort, on recommence depuis le début, mais les <b>cendres</b> récoltées achètent des améliorations permanentes à l’Autel.'),
+    p(`Cendrelame est un roguelike d’action : chaque aventure traverse ${CIRCLES} cercles, chacun gardé par un gardien. Chaque cercle offre le choix entre ${biomesOfCircle(0).length} régions, chacune avec ses ennemis et son gardien. À la mort, on recommence depuis le début, mais les <b>cendres</b> récoltées achètent des améliorations permanentes à l’Autel.`),
     h3('Le personnage'),
     dl([
       ['PV de départ', `${PLAYER.baseHp} (+${META.vigorHp} par niveau de Vigueur)`],
@@ -182,7 +183,8 @@ function enemies(): string {
     p(`Une salle compte ${ROOMS.waves} vagues (${ROOMS.wavesEarly} jusqu’à la salle ${ROOMS.earlyUpTo} du premier cercle, ${ROOMS.wavesLate} à partir de la salle ${ROOMS.lateFrom} d’un cercle). La première arrive après ${s(ROOMS.firstWaveDelay)}, chaque suivante ${s(ROOMS.waveDelay)} après qu’il ne reste plus qu’un ennemi. Les ennemis apparaissent à au moins ${MOBS.spawnDist} px de vous (${MOBS.spawnDistRanged} px pour les tireurs, ${MOBS.spawnDistChampion} px pour un Champion) et mettent ${s(MOBS.spawnTime)} à surgir, sans pouvoir agir ni être touchés.`),
     p(`Une attaque au sol vous touche si ${pct(HIT_GRACE.circle)} de votre rayon entre dans un cercle (${pct(HIT_GRACE.line)} pour une ligne, ${pct(HIT_GRACE.cone)} pour un cône), un projectile si ${pct(HIT_GRACE.bullet)} de votre rayon le touche. L’alerte d’un bond ou d’une charge montre exactement jusqu’où l’ennemi ira ; celle du Prisme montre la trajectoire de chacun de ses projectiles.`),
   ];
-  BIOMES.forEach((B, tier) => {
+  BIOMES.forEach((B) => {
+    const tier = B.circle;
     const first = tier * perBiome + 1;
     const last = first + ROOMS.combatPerBiome - 1;
     const hpAt = (base: number, depth: number) => Math.round(base * (1 + Math.max(0, depth - 1) * MOBS.hpPerRoom));
@@ -203,7 +205,7 @@ function enemies(): string {
         pool ? `dès la salle ${Math.max(1, pool.minDepth)}` : '—',
       ];
     });
-    parts.push(h3(`${B.name} <span class="dim">— ${B.subtitle}</span>`));
+    parts.push(h3(`${B.name} <span class="dim">— cercle ${B.circle + 1} · ${B.subtitle}</span>`));
     parts.push(table(['Ennemi', `PV (1re → ${ROOMS.combatPerBiome}e salle)`, 'Vitesse', 'Poids', 'Attaques (dégâts)', 'Apparition'], rows));
   });
   const SH = MOB_AI.shaman;
@@ -217,7 +219,7 @@ function enemies(): string {
   parts.push(h3('Élites'));
   parts.push(dl([
     ['Statistiques', `PV ×${n(ELITE.hp)}, armure = ${pct(ELITE.armor)} de leurs PV, vitesse ×${n(ELITE.speed)}, ${ELITE.ash} cendres.`],
-    ['Chance', `Aucune élite avant le cercle ${ELITE.fromBiome + 1} (${BIOMES[ELITE.fromBiome].name}). Ensuite ${pct(ELITE.chanceBase)} + ${pct(ELITE.chancePerBiome, 1)} × n° du cercle (le premier compte 0), soit ${BIOMES.slice(ELITE.fromBiome).map((_, i) => pct(ELITE.chanceBase + (i + ELITE.fromBiome) * ELITE.chancePerBiome, 1)).join(' / ')}. Les Bombes ne sont jamais élites. Le Champion fait exception : il apparaît dans chaque cercle, le premier compris.`],
+    ['Chance', `Aucune élite avant le cercle ${ELITE.fromBiome + 1}. Ensuite ${pct(ELITE.chanceBase)} + ${pct(ELITE.chancePerBiome, 1)} × n° du cercle (le premier compte 0), soit ${Array.from({ length: CIRCLES - ELITE.fromBiome }, (_, i) => pct(ELITE.chanceBase + (i + ELITE.fromBiome) * ELITE.chancePerBiome, 1)).join(' / ')}. Les Bombes ne sont jamais élites. Le Champion fait exception : il apparaît dans chaque cercle, le premier compris.`],
     ['Variante', 'Chaque élite porte une variante au hasard :'],
   ]));
   parts.push(table(['Variante', 'Effet'], AFFIXES.map((a) => [`<span style="color:${a.color}">${a.symbol} ${a.name}</span>`, a.desc])));
@@ -228,10 +230,10 @@ function enemies(): string {
     ['Régénérant', `après ${s(AFFIX.wardDelay)} sans être touché, regagne ${pct(AFFIX.wardRegen)} de son armure par seconde.`],
   ]));
   parts.push(h3('Champions'));
-  const champs = ['brute', 'golem', 'crab', 'yeti', 'knight'] as EnemyKind[];
   parts.push(p(`Une fois par cercle, premier cercle compris, à partir de la salle ${CHAMPION.room}, un <b>Champion</b> arrive seul avant une vague ordinaire : une élite avec <b>deux</b> variantes, PV ×${n(CHAMPION.hp)} de plus, armure réduite de moitié, taille ×${n(CHAMPION.scale)}, poids ${n(CHAMPION.heavy)}. Récompense : ${CHAMPION.ash} cendres et environ ${CHAMPION.gold} + ${CHAMPION.goldPerBiome} par cercle pièces d’or.`));
-  parts.push(table(['Cercle', 'Champion', 'PV (1re salle possible)'], BIOMES.map((B, tier) => {
-    const e = createEnemy(champs[tier], 0, 0, MOBS.baseHp * MOBS.roomHp, tier);
+  parts.push(table(['Région', 'Champion', 'PV (1re salle possible)'], BIOMES.map((B) => {
+    const tier = B.circle;
+    const e = createEnemy(B.champion, 0, 0, MOBS.baseHp * MOBS.roomHp, tier);
     e.makeChampion([]);
     return [B.name, e.name, Math.round(e.maxHp * (1 + (tier * perBiome + CHAMPION.room - 1) * MOBS.hpPerRoom))];
   })));
@@ -240,14 +242,14 @@ function enemies(): string {
 
 function guardians(): string {
   const parts = [
-    p(`Chaque cercle se termine par un gardien. Ses attaques infligent ×${n(BOSS.dmg)} les valeurs ci-dessous ; il résiste à ${pct(BOSS.elemResist)} des dégâts élémentaires. Sous <b>${pct(BOSS.phase2)}</b> de ses PV, il entre en <b>phase 2</b> : ses gestes sont ${pct(1 - BOSS.phase2Speed)} plus rapides et il débloque de nouvelles attaques. Le vaincre soigne <b>${pct(BOSS.victoryHeal)}</b> de vos PV max et rapporte ${BOSS.ash} + ${BOSS.ashPerBiome} par cercle cendres.`),
+    p(`Chaque région a son gardien ; ses PV et ses cendres dépendent du cercle qu’il garde (valeurs ci-dessous pour son cercle). Ses attaques infligent ×${n(BOSS.dmg)} les valeurs ci-dessous ; il résiste à ${pct(BOSS.elemResist)} des dégâts élémentaires. Sous <b>${pct(BOSS.phase2)}</b> de ses PV, il entre en <b>phase 2</b> : ses gestes sont ${pct(1 - BOSS.phase2Speed)} plus rapides et il débloque de nouvelles attaques. Le vaincre soigne <b>${pct(BOSS.victoryHeal)}</b> de vos PV max et rapporte ${BOSS.ash} + ${BOSS.ashPerBiome} par cercle cendres.`),
     p(`<b>Salve visée</b> : entre deux attaques, un gardien tire sur un joueur resté à plus de ${BOSS_AI.common.far} px une salve de ${BOSS_AI.snap.shots[0]} projectiles (${BOSS_AI.snap.shots[1]} en phase 2) qui visent où vous allez, ${BOSS_AI.snap.dmg} dégâts de base chacun (${Math.round(BOSS_AI.snap.dmg * BOSS.dmg)} subis). Garder ses distances accélère aussi son attaque suivante, et il favorise alors ses attaques à distance.`),
     p(`<b>Salves en anneau</b> : avant qu’un gardien lâche des projectiles tout autour de lui ou d’un point, la trajectoire de chacun s’affiche au sol (des rayons) ; les espaces entre les rayons sont sûrs. Nova d’âmes : ${s(BOSS_AI.guardians[0].nova.warn * BOSS_AI.common.tempo)} avant le premier anneau, puis chaque anneau suivant s’affiche dès que le précédent part. Vague de lave : ${s(BOSS_AI.guardians[1].wave.windup)}, brèche comprise. Halo : ${s(BOSS_AI.guardians[4].halo.warn * BOSS_AI.common.tempo)}, au départ des bras (la spirale tourne ensuite à vitesse constante). Bond, Plongée et Prison (phase 2) : pendant toute leur alerte au sol. En phase 2, celles de la Nova (premier anneau), du Halo, du Bond, de la Plongée et de la Prison raccourcissent comme le reste des gestes du gardien.`),
   ];
   BIOMES.forEach((B, i) => {
-    const b = createBoss(i, 0, 0, 1);
+    const b = createBoss(i, 0, 0, 1, B.circle);
     const atks = BOSS_ATK[i] as Record<string, MobAttack>;
-    parts.push(h3(`${B.bossName}, ${B.bossTitle} <span class="dim">— ${B.name}</span>`));
+    parts.push(h3(`${B.bossName}, ${B.bossTitle} <span class="dim">— ${B.name}, cercle ${B.circle + 1}</span>`));
     parts.push(dl([
       ['PV', `${b.maxHp.toLocaleString('fr-FR')}`],
       ['Poids', n(b.heavy)],
@@ -263,6 +265,8 @@ function run(): string {
   const totalCount = ROOMS.doorCount.reduce((t, [, w]) => t + w, 0);
   return [
     p(`Un cercle compte <b>${ROOMS.combatPerBiome}</b> salles (combats et salles spéciales), puis l’<b>Antichambre</b> (fontaine : +${pct(RUN.fountainHeal)} des PV, et un marchand), puis le <b>gardien</b>.`),
+    p(`L’aventure commence dans une région du premier cercle tirée au hasard. Après chaque gardien, ${biomesOfCircle(0).length} portes mènent aux régions du cercle suivant : à vous de choisir. Les ennemis, les élites, les pièges et le gardien dépendent du <b>cercle</b>, pas de la région choisie.`),
+    table(['Cercle', 'Régions (gardien)'], Array.from({ length: CIRCLES }, (_, c) => [c + 1, biomesOfCircle(c).map((i) => `${BIOMES[i].name} (${BIOMES[i].bossName})`).join(' · ')])),
     h3('Portes'),
     p(`Après chaque salle : ${ROOMS.doorCount.map(([c, w]) => `${c} porte${c > 1 ? 's' : ''} (${pct(w / totalCount)})`).join(', ')}. Chaque porte annonce sa récompense ; avec 2 portes ou plus, au moins une offre un bienfait. Une même récompense n’apparaît qu’une fois par choix.`),
     table(['Récompense', 'Poids', 'Condition'], [
@@ -358,6 +362,33 @@ function daily(): string {
   ].join('');
 }
 
+function modes(): string {
+  const S = SURVIVOR;
+  return [
+    h3('Mode sans fin'),
+    p(`Après le dernier gardien, l’évasion est acquise (elle compte comme telle, cendres comprises). Vous pouvez alors remonter à la surface, ou <b>continuer sans fin</b> : les cercles s’enchaînent en boucle (les mêmes régions, au choix) jusqu’à votre mort.`),
+    dl([
+      ['Salles', `${ROOMS.combatPerBiome} salles de combat par cercle, puis directement le gardien (pas d’Antichambre ni de salle spéciale).`],
+      ['Récompenses', `Plus aucun bienfait ni marchand : chaque gardien vaincu (celui qui ouvre le mode sans fin compris) laisse un <b>Fruit d’Éther</b> (un bienfait gagne un niveau) ; les portes du cercle suivant s’ouvrent quand vous le ramassez. Les ennemis lâchent toujours leurs cendres (et leur or, sans plus rien pour le dépenser) ; un Champion apparaît toujours une fois par cercle.`],
+      ['Difficulté', `Chaque salle traversée en mode sans fin donne aux ennemis +${pct(ENDLESS.hpPerRoom, 1)} de PV et +${pct(ENDLESS.dmgPerRoom, 1)} de dégâts (cumulés, en plus de la progression normale), soit +${pct(ENDLESS.hpPerRoom * ROOMS.combatPerBiome)} de PV par cercle. Les gardiens ont les PV de ceux du dernier cercle, +${pct(ENDLESS.bossHpPerCircle)} par cercle au-delà.`],
+    ]),
+    h3('Mode Survie'),
+    p(`Accessible depuis le menu. Une grande arène, une arme et son style, aucun bienfait au départ, et des ennemis qui arrivent sans fin. <b>Aucune récompense</b> (ni cendres, ni or) : seuls votre meilleur temps et votre meilleur niveau sont gardés. L’Autel des Cendres s’applique.`),
+    dl([
+      ['Apparitions', `Un groupe toutes les ${s(S.spawnEvery[0])}, puis de plus en plus souvent jusqu’à toutes les ${s(S.spawnEvery[1])} après ${s(S.spawnRamp)} ; de ${S.spawnGroup[0]} à ${S.spawnGroup[1]} ennemis par groupe sur la même durée. Au plus ${S.maxAlive[0]} ennemis en vie au début, ${S.maxAlive[1]} après ${s(S.maxRamp)}. Ils surgissent à ${S.spawnDist[0]} – ${S.spawnDist[1]} px de vous.`],
+      ['Ennemis', `Toutes les ${s(S.tierEvery)}, les ennemis des régions du cercle suivant se joignent à la horde (jusqu’au cercle ${CIRCLES}), et frappent comme dans ce cercle. Chaque minute leur donne +${pct(S.hpPerMinute)} de PV. Leurs dégâts (gardiens compris) commencent à <b>${pct(S.dmgStart)}</b> de la normale et gagnent +${pct(S.dmgPerMinute)} par minute : ${[2, 5, 10].map((m) => `${pct(S.dmgStart + m * S.dmgPerMinute)} à ${m} min`).join(", ")}.`],
+      ['Élites', `${pct(S.eliteChance[0])} de chances par ennemi au début, ${pct(S.eliteChance[1])} après ${s(S.eliteRamp)} ; une variante au hasard.`],
+      ['Gardiens', `Toutes les ${s(S.bossEvery)}, un gardien d’un cercle déjà atteint surgit, avec ${pct(S.bossHp)} de ses PV (et le bonus de PV par minute). Tant qu’il est en vie, les apparitions ralentissent (×${n(S.bossSpawnMult)}). Le vaincre soigne ${pct(BOSS.victoryHeal)} de vos PV max.`],
+      ['Expérience', `Chaque ennemi lâche un éclat d’âme : ${S.xpPerAsh} point par cendre qu’il porte (au moins 1), ×${S.xpElite} pour une élite, ${S.xpBoss} pour un gardien. Les éclats volent vers vous à moins de ${S.magnet} px. Passer du niveau n au suivant demande ${S.xpBase} × ${n(S.xpGrowth)}^(n − 1) points.`],
+      ['Niveaux', `À chaque niveau, le jeu s’arrête : choisissez entre deux nouveaux bienfaits (de dieux différents) et l’amélioration d’un bienfait que vous avez (trois nouveaux bienfaits si rien ne peut monter). Tous les ${S.forgeEvery} niveaux, c’est le <b>Marteau de la Forge</b> qui propose 3 améliorations de votre arme (des bienfaits s’il n’en reste plus). Pendant les ${s(S.choiceLock)} qui suivent l’apparition du choix, clics et touches sont ignorés (une barre se remplit) : impossible de choisir par accident en plein combat.`],
+      ['Festin des Ombres', `Ne soigne qu’une fois tous les ${FEAST_SURVIVOR_EVERY} ennemis vaincus (voir le bienfait).`],
+      ['Soins', `Un ennemi tué lâche une potion (+${RUN.potionHeal} PV) avec ${pct(S.healDrop, 1)} de chances. Vaincre un gardien soigne aussi.`],
+      ['Aptitudes', `À un passage de niveau, avec ${pct(S.perkChance)} de chances, une <b>aptitude</b> prend la place d’un nouveau bienfait : une amélioration pour cette partie seulement. ${PERKS.map((k) => `<b>${k.name}</b> (${strip(k.desc)} — ${S.perks[k.id].max} rangs)`).join(' ; ')}.`],
+      ['Succès', `Survivre ${S.achieveAt.map((t) => s(t)).join(', ')}.`],
+    ]),
+  ].join('');
+}
+
 /** Every page of the wiki, in order. */
 export function renderWiki(): WikiSection[] {
   return [
@@ -372,5 +403,6 @@ export function renderWiki(): WikiSection[] {
     { id: 'altar', title: 'Autel des Cendres', html: altar() },
     { id: 'curses', title: 'Malédictions & Fardeau', html: curses() },
     { id: 'daily', title: 'Défi du jour', html: daily() },
+    { id: 'modes', title: 'Modes sans fin & Survie', html: modes() },
   ];
 }

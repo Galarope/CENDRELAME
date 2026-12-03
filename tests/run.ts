@@ -1,10 +1,13 @@
 // Unit tests: `npm test` (built with Vite in SSR mode, then run with Node).
 // The game modules are pure data + logic at import time; only drawing touches the DOM.
 import assert from 'node:assert/strict';
-import { BOSS, CYCLONE_WINDOW, ICE, MOB_ATK, PLAYER, ROOMS, STYLE_DPS_RANGE } from '../src/balance';
+import { BOSS, CYCLONE_WINDOW, ICE, MOB_ATK, PLAYER, ROOMS, STYLE_DPS_RANGE, SURVIVOR } from '../src/balance';
+import { ACHIEVEMENTS } from '../src/achievements';
 import { BOONS, SLOT_MAX, boonValue, makeOffer, rarityChances, type OwnedBoon } from '../src/boons';
 import { CURSES, HEAT_ASH, MAX_HEAT, cleanCurses, heat, heatAshMult } from '../src/curses';
-import { BIOMES, META_UPGRADES, WEAPONS, type RunRecord, type WeaponId } from '../src/data';
+import { BIOMES, CIRCLES, META_UPGRADES, WEAPONS, biomesOfCircle, type RunRecord, type WeaponId } from '../src/data';
+import { createBoss } from '../src/boss';
+import { createEnemy } from '../src/enemies';
 import { GUARDIAN, NO_BOONS, TYPICAL_BOONS, dpsTable, vsBase } from '../src/dps';
 import { historyStats } from '../src/runlog';
 import { hashString, random, resolveCircleRect, seededRandom, withRandom } from '../src/math';
@@ -137,6 +140,37 @@ test('every enemy that spawns has its attacks in balance.ts', () => {
   }
   assert.equal(ROOMS.doorCount.length, 3);
 });
+test('every circle offers two regions, each with its own enemies and guardian', () => {
+  const seen = new Set<string>();
+  for (let c = 0; c < CIRCLES; c++) {
+    const list = biomesOfCircle(c);
+    assert.equal(list.length, 2, `circle ${c}`);
+    for (const i of list) assert.equal(BIOMES[i].circle, c);
+  }
+  // the mode sans fin loops over the circles
+  assert.deepEqual(biomesOfCircle(CIRCLES), biomesOfCircle(0));
+  BIOMES.forEach((B, i) => {
+    const b = createBoss(i, 0, 0, 1, B.circle);
+    assert.equal(b.biome, i);
+    assert.equal(b.maxHp, BOSS.hp[B.circle], B.bossName);
+    assert.ok(!seen.has(b.name), `unique guardian ${b.name}`);
+    seen.add(b.name);
+    assert.ok(B.pool.some((p) => p.kind === B.champion), `${B.name}: champion from its pool`);
+    for (const p of B.pool) createEnemy(p.kind, 0, 0, 1, B.circle);
+  });
+  // a guardian past the last circle keeps the last circle's HP
+  assert.equal(createBoss(0, 0, 0, 1, CIRCLES + 3).maxHp, BOSS.hp[BOSS.hp.length - 1]);
+});
+test('one achievement per survival time, unique ids', () => {
+  for (const s of SURVIVOR.achieveAt) assert.ok(ACHIEVEMENTS.some((a) => a.id === `surv_${s}` && !a.desc.includes('undefined')), `surv_${s}`);
+  assert.equal(new Set(ACHIEVEMENTS.map((a) => a.id)).size, ACHIEVEMENTS.length);
+});
+test('the survival arena is open and has no trap', () => {
+  const r = new Room('arena', 0, 0, 0);
+  assert.ok(r.w > 2000 && r.h > 1500);
+  assert.ok(r.isFree(r.entrance.x, r.entrance.y, 20));
+  assert.equal(r.traps.length, 0);
+});
 
 console.log('Dialogues & historique');
 const ctx: Omit<TalkCtx, 'met'> = { runs: 3, wins: 0, kills: 0, deaths: 0, heat: 0, daily: false, weapon: 'sword', gods: [], lastDeath: '', hpRatio: 1, gold: 100, biome: 0 };
@@ -144,6 +178,7 @@ test('a new save starts empty', () => {
   const m = loadMeta();
   assert.deepEqual(m.history, []);
   assert.deepEqual(m.talk, { counts: {}, seen: [] });
+  assert.equal(m.survivorBest, 0);
 });
 test('the first meeting line comes first, then new lines, then repeats', () => {
   const m = loadMeta();
@@ -166,7 +201,7 @@ test('guardians remember being beaten', () => {
 });
 test('every character has lines', () => {
   const keys: TalkKey[] = ['fire:offer', 'ice:offer', 'lightning:offer', 'wind:offer', 'shadow:offer', 'merchant:shop', 'pact:offer'];
-  for (let b = 0; b < 5; b++) for (const e of ['intro', 'defeat', 'victory']) keys.push(`boss${b}:${e}` as TalkKey);
+  for (let b = 0; b < BIOMES.length; b++) for (const e of ['intro', 'defeat', 'victory']) keys.push(`boss${b}:${e}` as TalkKey);
   for (const k of keys) {
     assert.ok(lineCount(k) >= 2, k);
     assert.ok(say(loadMeta(), k, { ...ctx, lastDeath: 'Morthra' }), k);
@@ -223,7 +258,7 @@ test('history trends: abandons left out, averages per boon and style', () => {
 console.log('Wiki');
 test('the wiki builds every page from the data, with no holes', () => {
   const pages = renderWiki();
-  assert.equal(pages.length, 11);
+  assert.equal(pages.length, 12);
   for (const pg of pages) {
     assert.ok(pg.html.length > 200, `${pg.id} is empty`);
     for (const bad of ['undefined', 'NaN', '[object Object]']) assert.ok(!pg.html.includes(bad), `${pg.id} contains "${bad}"`);
