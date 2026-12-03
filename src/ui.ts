@@ -302,6 +302,7 @@ export class UI {
             <div class="tghead">Options</div>
             <button class="btn" data-nav id="b-set">Paramètres</button>
             <button class="btn" data-nav id="b-ctrl">Commandes</button>
+            <a class="btn kofi" data-nav href="https://ko-fi.com/galarope" target="_blank" rel="noopener noreferrer">☕ Soutenir sur Ko-fi</a>
           </section>
         </div>
         <div class="stats">Tentatives : ${meta.runs} · Évasions : ${meta.wins} · Ennemis vaincus : ${meta.totalKills}${meta.bestHeat > 0 ? ` · Fardeau record : ${meta.bestHeat}` : ''}</div>
