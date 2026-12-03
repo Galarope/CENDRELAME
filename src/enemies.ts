@@ -84,7 +84,7 @@ export abstract class Enemy {
     this.speed *= 1.1;
   }
 
-  get slow() { return this.chillT > 0 ? 0.55 : 1; }
+  get slow() { return this.chillT > 0 ? 0.7 : 1; } // Gel: -30% on everything the enemy does (was -45%)
   get active() { return this.spawnT <= 0 && this.alive; }
   get untargetable() { return false; }
 
@@ -251,7 +251,7 @@ export abstract class Enemy {
       }
       if (this.chill > 0) {
         ctx.fillStyle = '#9fe9ff';
-        for (let i = 0; i < this.chill; i++) ctx.fillRect(bx + i * 7, by + 6, 5, 3);
+        for (let i = 0; i < this.chill; i++) ctx.fillRect(bx + i * 6, by + 6, 4, 3); // 6 pips fit the 34 px bar
       }
     }
   }

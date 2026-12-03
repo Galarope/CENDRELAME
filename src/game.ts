@@ -23,8 +23,10 @@ const RESOURCE_MULT = 0.8;
 /** Chance of a health potion dropping from kills and urns, relative to the base rates. */
 const HEAL_DROP_MULT = 0.8;
 /** Enemies of ordinary rooms (not boss summons): extra HP and damage. */
-const MOB_HP_MULT = 1.1;
-const MOB_DMG_MULT = 1.08;
+const MOB_HP_MULT = 1.21;
+const MOB_DMG_MULT = 1.18;
+/** Gel stacks needed for an Éclat (was 5: it procced too often). */
+const SHATTER_STACKS = 6;
 /** Fountain of the antechamber, before each boss: share of max HP restored. */
 const FOUNTAIN_HEAL = 0.35;
 
@@ -647,8 +649,7 @@ export class Game {
       case 'boon': this.offerBoon(r.god); break;
       case 'maxhp':
         p.baseMaxHp += 25;
-        p.recompute();
-        p.heal(25, this);
+        p.recompute(); // recompute already raises hp by the max-HP gain
         this.fx.text(p.x, p.y - 60, '+25 PV max', '#ff6a7a', 24, 1.4);
         audio.play('heal');
         break;
@@ -752,7 +753,7 @@ export class Game {
     }
     extras.push({
       opt: { name: 'Cœur de Titan', desc: '<b>+25</b> PV max.', color: '#ff4a5a', tag: 'Vitalité', price: 75 },
-      buy: () => { p.baseMaxHp += 25; p.recompute(); p.heal(25, this); audio.play('heal'); }, sold: false,
+      buy: () => { p.baseMaxHp += 25; p.recompute(); audio.play('heal'); }, sold: false,
     });
     if (p.boons.some((b) => !b.def.unique)) {
       extras.push({
@@ -1085,9 +1086,9 @@ export class Game {
         e.burnT = 3;
         break;
       case 'ice':
-        e.chill = Math.min(5, e.chill + 1);
+        e.chill = Math.min(SHATTER_STACKS, e.chill + 1);
         e.chillT = 3;
-        if (e.chill >= 5) this.shatter(e);
+        if (e.chill >= SHATTER_STACKS) this.shatter(e);
         break;
       case 'lightning':
         this.chainLightning(e, power);
@@ -1151,8 +1152,8 @@ export class Game {
   private shatter(e: Enemy) {
     e.chill = 0;
     e.chillT = 0;
-    const R = 140;
-    const dmg = 35 + this.player.stats.shatterBonus;
+    const R = 120;
+    const dmg = 30 + this.player.stats.shatterBonus;
     this.fx.burst(e.x, e.y - e.r, 30, '#bff2ff', 380, 4, 0.6, 'shard');
     this.fx.ring(e.x, e.y, 10, R, '#9fe9ff', 0.35, 6);
     this.fx.text(e.x, e.y - e.r * 2 - 24, 'Éclat !', '#9fe9ff', 18, 0.9);
@@ -1489,7 +1490,27 @@ export class Game {
     for (const s of room.obstacles) resolveCircleRect(c, s);
     for (const u of room.urns) if (u.alive) this.pushCircle(c, u.x, u.y, u.r);
     for (const it of this.interactables) this.pushCircle(c, it.x, it.y, it.r);
+    this.keepInside(c);
     void isPlayer;
+  }
+
+  /**
+   * Clamps a circle to the room's floor. The four wall rects meet at the corners:
+   * a deep enough step into a corner (a diagonal dash on a lag spike, dt 0.05)
+   * gets pushed out of one wall into the other, then out the back of it.
+   * Returns the inward normal when it had to clamp.
+   */
+  private keepInside(c: { x: number; y: number; r: number }): { x: number; y: number } | null {
+    const room = this.room!;
+    const x = clamp(c.x, c.r, room.w - c.r);
+    const y = clamp(c.y, c.r, room.h - c.r);
+    if (x === c.x && y === c.y) return null;
+    const nx = Math.sign(x - c.x);
+    const ny = Math.sign(y - c.y);
+    const l = Math.hypot(nx, ny);
+    c.x = x;
+    c.y = y;
+    return { x: nx / l, y: ny / l };
   }
 
   private pushCircle(c: { x: number; y: number; r: number }, ox: number, oy: number, or: number) {
@@ -1512,6 +1533,8 @@ export class Game {
     for (const s of room.obstacles) { const n = resolveCircleRect(e, s); if (n) { hit = true; nx = n.x; ny = n.y; } }
     for (const u of room.urns) if (u.alive) this.pushCircle(e, u.x, u.y, u.r);
     for (const it of this.interactables) this.pushCircle(e, it.x, it.y, it.r);
+    const inside = this.keepInside(e);
+    if (inside) { hit = true; nx = inside.x; ny = inside.y; }
     if (hit) {
       e.hitWall = true;
       const sp = Math.hypot(e.kvx, e.kvy);

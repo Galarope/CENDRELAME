@@ -483,7 +483,7 @@ class Nerea extends Boss {
   feminine = true;
   protected shotColor = '#5affd8';
   protected shotShape: BulletOpts['shape'] = 'bubble';
-  constructor(x: number, y: number, s: number) { super(x, y, 2, Math.round(9600 * s), 40, 115); }
+  constructor(x: number, y: number, s: number) { super(x, y, 2, Math.round(11500 * s), 40, 115); }
 
   protected patterns(): PatternDef[] {
     return [
@@ -654,7 +654,7 @@ class Hrimgar extends Boss {
   title = 'Roi de l’Hiver Éternel';
   protected shotColor = '#cfeeff';
   protected shotShape: BulletOpts['shape'] = 'shard';
-  constructor(x: number, y: number, s: number) { super(x, y, 3, Math.round(10900 * s), 46, 100); }
+  constructor(x: number, y: number, s: number) { super(x, y, 3, Math.round(14000 * s), 46, 100); }
 
   protected patterns(): PatternDef[] {
     return [
@@ -802,7 +802,7 @@ class Aethon extends Boss {
   title = 'le Souverain Déchu';
   protected shotColor = '#ffe9a0';
   protected shotShape: BulletOpts['shape'] = 'blade';
-  constructor(x: number, y: number, s: number) { super(x, y, 4, Math.round(12650 * s), 42, 125); }
+  constructor(x: number, y: number, s: number) { super(x, y, 4, Math.round(17500 * s), 42, 125); }
 
   protected patterns(): PatternDef[] {
     return [

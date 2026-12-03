@@ -50,7 +50,7 @@ export const FORGE: ForgeDef[] = [
   { id: 'spear_spin', weapon: 'spear', name: 'Tourbillon', desc: 'Le coup tournoyant inflige <b>+100%</b> de dégâts et a <b>+40%</b> de portée.' },
   { id: 'spear_fast', weapon: 'spear', name: 'Lance Vive', desc: 'Vos Attaques sont <b>30%</b> plus rapides.' },
   { id: 'bow_pierce', weapon: 'bow', name: 'Flèches Perforantes', desc: 'Vos flèches <b>traversent</b> tous les ennemis.' },
-  { id: 'bow_triple', weapon: 'bow', name: 'Triple Tir', desc: 'Votre tir chargé décoche <b>3 flèches</b>.' },
+  { id: 'bow_triple', weapon: 'bow', name: 'Triple Tir', desc: 'Votre tir chargé décoche <b>3 flèches</b> (celles des côtés infligent <b>50%</b> des dégâts).' },
   { id: 'bow_volley', weapon: 'bow', name: 'Salve Étendue', desc: 'Votre Volée décoche <b>9 flèches</b> et inflige <b>+30%</b> de dégâts.' },
   { id: 'bow_quick', weapon: 'bow', name: 'Corde Tendue', desc: 'Votre Attaque se charge <b>45%</b> plus vite.' },
 ];

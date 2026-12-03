@@ -58,7 +58,7 @@ const pctFr = (x: number) => `${Math.round(x * 100)} %`;
 
 export const ELEMENT_INFO: Record<Element, string> = {
   fire: 'Brûlure : dégâts continus, cumulable 3 fois.',
-  ice: 'Gel : ralentit. À 5 cumuls, l’ennemi Éclate et blesse ses voisins.',
+  ice: 'Gel : ralentit de 30 %. À 6 cumuls, l’ennemi Éclate et blesse ses voisins.',
   lightning: 'Éclair en chaîne : rebondit sur les ennemis proches.',
   wind: `Rafale : projette les ennemis ; un impact contre un mur ou un autre ennemi blesse les deux. Les ennemis lourds et les gardiens sont Déséquilibrés : +${pctFr(OFF_BALANCE_DMG)} de dégâts subis pendant ${OFF_BALANCE_TIME} s.`,
   shadow: `Fatalité : une marque qui explose après 1 s. Chaque coup sur la cible marquée la renforce (jusqu’à ×${String(DOOM_CAP).replace('.', ',')}). L’explosion inflige ${pctFr(DOOM_SPLASH)} de ses dégâts autour d’elle, et se déclenche aussitôt si la cible meurt.`,
@@ -134,7 +134,7 @@ export const BOONS: BoonDef[] = [
   { id: 'shadow_spc', god: 'shadow', slot: 'special', name: 'Ombre Fatale', base: 70, perLevel: 22, desc: (v) => `Votre Attaque puissante inflige Fatalité : <b>${v}</b> dégâts après 1 s, jusqu’à <b>${Math.round(v * DOOM_CAP)}</b> si vous continuez de frapper.` },
   { id: 'shadow_cast', god: 'shadow', slot: 'cast', name: 'Puits d’Ombre', base: 80, perLevel: 25, desc: (v) => `Votre Sort explose en ténèbres et inflige Fatalité : <b>${v}</b> dégâts.` },
   { id: 'shadow_dash', god: 'shadow', slot: 'dash', name: 'Ruée Spectrale', base: 40, perLevel: 12, desc: (v) => `Votre Ruée marque les ennemis proches de Fatalité : <b>${v}</b> dégâts.` },
-  { id: 'shadow_p1', god: 'shadow', slot: 'passive', name: 'Festin des Ombres', base: 2, perLevel: 1, desc: (v) => `Chaque ennemi vaincu vous rend <b>${v}</b> PV.` },
+  { id: 'shadow_p1', god: 'shadow', slot: 'passive', name: 'Festin des Ombres', base: 1, perLevel: 1, desc: (v) => `Chaque ennemi vaincu vous rend <b>${v}</b> PV.` },
   { id: 'shadow_p2', god: 'shadow', slot: 'passive', name: 'Sceau du Destin', base: 35, perLevel: 12, desc: (v) => `La Fatalité inflige <b>+${v}%</b> de dégâts.`, requires: hasElem('shadow') },
 ];
 

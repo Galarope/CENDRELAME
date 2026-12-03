@@ -416,7 +416,8 @@ export class Player {
     const n = this.forge.has('bow_triple') && frac >= 1 ? 3 : 1;
     for (let i = 0; i < n; i++) {
       const a = this.aim + (i - (n - 1) / 2) * 0.13;
-      g.shootArrow(this.x, this.y, a, dmg, 'attack', frac >= 1 ? 1 : 0, perfect, 1300 + 500 * frac);
+      // Triple Tir: the side arrows hit for half
+      g.shootArrow(this.x, this.y, a, n > 1 && i !== 1 ? dmg * 0.5 : dmg, 'attack', frac >= 1 ? 1 : 0, perfect, 1300 + 500 * frac);
     }
     if (perfect) {
       g.fx.text(this.x, this.y - 44, 'Tir parfait !', '#e4c3ff', 16, 0.6);
