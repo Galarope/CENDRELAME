@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://cendrelame.galarope.workers.dev/sitemap.xml

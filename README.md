@@ -3,6 +3,8 @@
 Un roguelike d'action en vue du dessus. Traversez cinq cercles infernaux, recevez les bienfaits
 d'esprits élémentaires et affrontez leurs gardiens.
 
+**Jouer en ligne : <https://cendrelame.galarope.workers.dev/>**
+
 Tous les chiffres du jeu (dégâts, PV, chances, prix…) et le détail de chaque règle sont dans le
 **Wiki**, accessible depuis l'écran titre : il est généré à partir des données du jeu, il est donc
 toujours à jour. Ce README donne la vue d'ensemble.
@@ -113,6 +115,9 @@ La même vérification tourne sur GitHub à chaque envoi (`.github/workflows/che
   passe par les étapes de `MIGRATIONS` au chargement.
 - **Performances** : les halos lumineux sont des textures précalculées, la résolution interne est plafonnée à 1,5× la
   densité de pixels de l'écran, et elle baisse par paliers si le jeu ralentit pendant deux secondes. F3 affiche les FPS.
+- **Référencement** : balises de description, d'aperçu de partage et données structurées dans `index.html` ; icônes,
+  image de partage, `robots.txt`, `sitemap.xml` et manifeste dans `public/`. L'adresse du site y est écrite en entier :
+  à changer partout si le jeu déménage.
 
 | Fichier                 | Rôle                                                          |
 |-------------------------|---------------------------------------------------------------|

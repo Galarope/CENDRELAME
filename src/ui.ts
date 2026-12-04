@@ -282,8 +282,8 @@ export class UI {
   title(meta: MetaSave, h: { play: () => void; daily: () => void; altar: () => void; controls: () => void; training: () => void; survivor: () => void; progress: () => void; settings: () => void; wiki: () => void }) {
     this.show(`
       <div class="title-wrap">
-        <div class="logo">CENDRELAME</div>
-        <div class="tagline">Fuir les Profondeurs</div>
+        <h1 class="logo">CENDRELAME</h1>
+        <p class="tagline">Fuir les Profondeurs</p>
         <div class="tmenu">
           <section class="tgroup play">
             <div class="tghead">Jouer</div>

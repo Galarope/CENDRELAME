@@ -1,0 +1,17 @@
+{
+  "name": "Cendrelame, fuir les profondeurs",
+  "short_name": "Cendrelame",
+  "description": "Roguelike d'action gratuit, jouable dans le navigateur.",
+  "lang": "fr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#07050a",
+  "theme_color": "#07050a",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
