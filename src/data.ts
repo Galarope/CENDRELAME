@@ -90,32 +90,24 @@ export const SUPPORT_KINDS: EnemyKind[] = ['shaman', 'horn'];
 export type Theme = 'crypt' | 'forge' | 'abyss' | 'frost' | 'citadel' | 'garden' | 'mine' | 'swamp' | 'grove' | 'void';
 
 export interface BiomeDef {
+  /** its floor, walls, pillars and props are painted in decor.ts */
   theme: Theme;
   /** circle (0 = first) where this biome can be met: each circle has two biomes, one is chosen */
   circle: number;
   name: string;
   subtitle: string;
-  floorA: string;
-  floorB: string;
-  grout: string;
-  wallTop: string;
-  wallFace: string;
-  wallDark: string;
+  /** colour of the region's banners, and of its door */
   accent: string;
+  /** halo of the torches, and what the edges of the screen fade to ('rgba(r,g,b,') */
   light: string;
   ambient: string;
   mote: 'dust' | 'ember' | 'light' | 'bubble' | 'snow' | 'spore' | 'firefly' | 'void';
   /** torch flame colour */
   flame: string;
-  /** colouring of the shared dungeon tiles (multiply), and an optional light wash (screen) */
-  tint: string;
-  wash?: string;
-  /** shards of a broken urn */
+  /** urns, and their shards */
   rubble: string;
-  banner: 'wall_banner_blue' | 'wall_banner_red' | 'wall_banner_green' | 'wall_banner_yellow';
+  /** what the wall fountains pour */
   fountain: 'red' | 'blue';
-  /** scattered floor prop */
-  prop?: 'skull' | 'hole';
   /** the mid-biome Champion */
   champion: EnemyKind;
   pool: { kind: EnemyKind; w: number; cost: number; minDepth: number }[];
@@ -130,11 +122,9 @@ export const BIOMES: BiomeDef[] = [
     circle: 0,
     name: 'Les Catacombes Oubliées',
     subtitle: 'Premier cercle',
-    floorA: '#33323f', floorB: '#3a3848', grout: '#1c1b24',
-    wallTop: '#4a4658', wallFace: '#2a2733', wallDark: '#121118',
     accent: '#6f8cff', light: 'rgba(255,170,90,', ambient: 'rgba(8,6,18,',
     mote: 'dust', flame: '#ff9a3a',
-    tint: '#b9b6d8', rubble: '#8a7060', banner: 'wall_banner_blue', fountain: 'blue', prop: 'skull', champion: 'brute',
+    rubble: '#8a7060', fountain: 'blue', champion: 'brute',
     pool: [
       { kind: 'shade', w: 5, cost: 1, minDepth: 0 },
       { kind: 'archer', w: 3, cost: 1.5, minDepth: 1 },
@@ -149,11 +139,9 @@ export const BIOMES: BiomeDef[] = [
     circle: 1,
     name: 'La Fournaise Ardente',
     subtitle: 'Deuxième cercle',
-    floorA: '#3a221b', floorB: '#432820', grout: '#170908',
-    wallTop: '#5e3428', wallFace: '#3a1d16', wallDark: '#150806',
     accent: '#ff6a2a', light: 'rgba(255,110,40,', ambient: 'rgba(20,4,2,',
     mote: 'ember', flame: '#ff9a3a',
-    tint: '#e8987a', rubble: '#8a7060', banner: 'wall_banner_red', fountain: 'red', prop: 'hole', champion: 'golem',
+    rubble: '#8a7060', fountain: 'red', champion: 'golem',
     pool: [
       { kind: 'charger', w: 3, cost: 2, minDepth: 0 },
       { kind: 'bomber', w: 3, cost: 1, minDepth: 0 },
@@ -169,11 +157,9 @@ export const BIOMES: BiomeDef[] = [
     circle: 2,
     name: 'Les Abysses Englouties',
     subtitle: 'Troisième cercle',
-    floorA: '#1d3a40', floorB: '#22444a', grout: '#0b191c',
-    wallTop: '#2f5c60', wallFace: '#1a3538', wallDark: '#071214',
     accent: '#3affd0', light: 'rgba(80,255,210,', ambient: 'rgba(2,14,20,',
     mote: 'bubble', flame: '#5affd8',
-    tint: '#7fc8c0', rubble: '#4a8078', banner: 'wall_banner_green', fountain: 'blue', champion: 'crab',
+    rubble: '#4a8078', fountain: 'blue', champion: 'crab',
     pool: [
       { kind: 'toad', w: 3, cost: 1.5, minDepth: 0 },
       { kind: 'jelly', w: 3, cost: 1, minDepth: 0 },
@@ -188,11 +174,9 @@ export const BIOMES: BiomeDef[] = [
     circle: 3,
     name: 'Les Cimes de Givre',
     subtitle: 'Quatrième cercle',
-    floorA: '#9fb6c8', floorB: '#93abbf', grout: '#62788c',
-    wallTop: '#d2e2ee', wallFace: '#7891a8', wallDark: '#263445',
     accent: '#bfe8ff', light: 'rgba(190,230,255,', ambient: 'rgba(8,16,34,',
     mote: 'snow', flame: '#9fdcff',
-    tint: '#d8ecff', wash: 'rgba(215,236,255,0.42)', rubble: '#b8d0e0', banner: 'wall_banner_blue', fountain: 'blue', champion: 'yeti',
+    rubble: '#b8d0e0', fountain: 'blue', champion: 'yeti',
     pool: [
       { kind: 'wolf', w: 4, cost: 1, minDepth: 0 },
       { kind: 'wisp', w: 2.5, cost: 1.5, minDepth: 0 },
@@ -208,11 +192,9 @@ export const BIOMES: BiomeDef[] = [
     circle: 4,
     name: 'La Citadelle Céleste',
     subtitle: 'Dernier cercle',
-    floorA: '#d6cdb7', floorB: '#c6bca3', grout: '#8c8170',
-    wallTop: '#ece4d0', wallFace: '#a39880', wallDark: '#4a4336',
     accent: '#ffd36b', light: 'rgba(255,230,160,', ambient: 'rgba(30,24,50,',
     mote: 'light', flame: '#ffe9a0',
-    tint: '#fff2d8', wash: 'rgba(255,236,190,0.32)', rubble: '#c8a070', banner: 'wall_banner_yellow', fountain: 'blue', champion: 'knight',
+    rubble: '#c8a070', fountain: 'blue', champion: 'knight',
     pool: [
       { kind: 'knight', w: 3, cost: 2.5, minDepth: 0 },
       { kind: 'seraph', w: 3, cost: 1.5, minDepth: 0 },
@@ -229,11 +211,9 @@ export const BIOMES: BiomeDef[] = [
     circle: 0,
     name: 'Les Jardins Putrides',
     subtitle: 'Premier cercle',
-    floorA: '#2e3a24', floorB: '#344229', grout: '#141a0f',
-    wallTop: '#4a5a36', wallFace: '#28321c', wallDark: '#0e130a',
     accent: '#9ad04a', light: 'rgba(190,230,120,', ambient: 'rgba(6,14,4,',
     mote: 'spore', flame: '#c8ff6a',
-    tint: '#b8d89a', rubble: '#6a7a40', banner: 'wall_banner_green', fountain: 'blue', champion: 'sporecap',
+    rubble: '#6a7a40', fountain: 'blue', champion: 'sporecap',
     pool: [
       { kind: 'pumpkin', w: 4, cost: 1.2, minDepth: 0 },
       { kind: 'gardener', w: 3, cost: 1.5, minDepth: 1 },
@@ -248,11 +228,9 @@ export const BIOMES: BiomeDef[] = [
     circle: 1,
     name: 'Les Mines Hurlantes',
     subtitle: 'Deuxième cercle',
-    floorA: '#3a3128', floorB: '#42382c', grout: '#18130e',
-    wallTop: '#5a4a38', wallFace: '#33291e', wallDark: '#120d08',
     accent: '#ffb84a', light: 'rgba(255,190,100,', ambient: 'rgba(16,10,4,',
     mote: 'dust', flame: '#ffb050',
-    tint: '#d8b890', rubble: '#8a7050', banner: 'wall_banner_yellow', fountain: 'red', prop: 'hole', champion: 'foreman',
+    rubble: '#8a7050', fountain: 'red', champion: 'foreman',
     pool: [
       { kind: 'sapper', w: 3, cost: 1.2, minDepth: 0 },
       { kind: 'crossbow', w: 3, cost: 1.5, minDepth: 0 },
@@ -268,11 +246,9 @@ export const BIOMES: BiomeDef[] = [
     circle: 2,
     name: 'Le Bourbier Pestilentiel',
     subtitle: 'Troisième cercle',
-    floorA: '#2a3226', floorB: '#2f3a2a', grout: '#10140c',
-    wallTop: '#46503a', wallFace: '#262e1e', wallDark: '#0b0f08',
     accent: '#c27aff', light: 'rgba(180,255,120,', ambient: 'rgba(10,6,16,',
     mote: 'spore', flame: '#b0ff6a',
-    tint: '#a8c890', rubble: '#5a6a40', banner: 'wall_banner_green', fountain: 'blue', champion: 'bloater',
+    rubble: '#5a6a40', fountain: 'blue', champion: 'bloater',
     pool: [
       { kind: 'plaguedoc', w: 3, cost: 1.5, minDepth: 0 },
       { kind: 'witch', w: 2.5, cost: 2, minDepth: 0 },
@@ -288,11 +264,9 @@ export const BIOMES: BiomeDef[] = [
     circle: 3,
     name: 'Les Bois d’Ombrelune',
     subtitle: 'Quatrième cercle',
-    floorA: '#1f2a2c', floorB: '#243134', grout: '#0b1214',
-    wallTop: '#34484a', wallFace: '#1c2a2c', wallDark: '#070d0f',
     accent: '#9ab8ff', light: 'rgba(170,200,255,', ambient: 'rgba(4,8,20,',
     mote: 'firefly', flame: '#c8e0ff',
-    tint: '#a0b8c8', rubble: '#4a6050', banner: 'wall_banner_blue', fountain: 'blue', champion: 'treant',
+    rubble: '#4a6050', fountain: 'blue', champion: 'treant',
     pool: [
       { kind: 'ranger', w: 3, cost: 1.5, minDepth: 0 },
       { kind: 'dryad', w: 2.5, cost: 2, minDepth: 0 },
@@ -308,11 +282,9 @@ export const BIOMES: BiomeDef[] = [
     circle: 4,
     name: 'Le Néant Murmurant',
     subtitle: 'Dernier cercle',
-    floorA: '#221a30', floorB: '#281f38', grout: '#0c0814',
-    wallTop: '#3c2e54', wallFace: '#22183a', wallDark: '#08050f',
     accent: '#b47aff', light: 'rgba(200,150,255,', ambient: 'rgba(10,4,24,',
     mote: 'void', flame: '#c890ff',
-    tint: '#b8a0e0', rubble: '#5a4080', banner: 'wall_banner_blue', fountain: 'blue', champion: 'blob',
+    rubble: '#5a4080', fountain: 'blue', champion: 'blob',
     pool: [
       { kind: 'voidimp', w: 3, cost: 1.2, minDepth: 0 },
       { kind: 'astromancer', w: 3, cost: 1.8, minDepth: 0 },

@@ -52,6 +52,10 @@ export abstract class Boss extends Enemy {
   private last = '';
   private idleT: number = C.firstPause;
   private snapT: number = SNAP.firstCd;
+  private orbitDir = 1;
+  private orbitT = 0;
+  /** what a zone follows to stay on him without turning with him */
+  protected readonly anchor = ((b: Boss) => ({ get x() { return b.x; }, get y() { return b.y; }, get alive() { return b.alive; } }))(this);
 
   /** biome: which guardian (BIOMES index); tier: the circle it guards, which sets its HP and ash */
   constructor(x: number, y: number, biome: number, s: number, tier: number) {
@@ -74,6 +78,8 @@ export abstract class Boss extends Enemy {
   /** The phase 1 or phase 2 value. */
   protected ph<P1, P2>(v: readonly [P1, P2]): P1 | P2 { return this.phase === 2 ? v[1] : v[0]; }
   protected abstract patterns(): PatternDef[];
+  /** His attacks, for the wiki and the tests. */
+  get moves() { return this.patterns().map(({ id, w, p2 }) => ({ id, w, p2: !!p2 })); }
 
   resistTo(el: Element) { return this.resist[el]; }
 
@@ -111,6 +117,26 @@ export abstract class Boss extends Enemy {
   /** Shows the lane of each projectile of a burst fired from (x, y) in `delay` seconds. */
   protected warnBurst(x: number, y: number, angs: number[], delay: number, color: string, inner = this.r) {
     return this.g.rays(x, y, angs, { inner, len: BULLETS.rays.length, w: BULLETS.rays.width, delay, color });
+  }
+  /** A free spot between `range` px from (x, y), or that point itself when nothing is free. */
+  protected spotNear(x: number, y: number, range: readonly [number, number], r: number, ang?: number): { x: number; y: number } {
+    const room = this.g.room!;
+    for (let i = 0; i < 24; i++) {
+      const a = (ang ?? 0) + (ang === undefined || i > 8 ? rand(0, TAU) : rand(-0.5, 0.5));
+      const d = pickIn(range);
+      const q = { x: clamp(x + Math.cos(a) * d, 60, room.w - 60), y: clamp(y + Math.sin(a) * d, 70, room.h - 60) };
+      if (room.isFree(q.x, q.y, r)) return q;
+    }
+    return { x, y };
+  }
+  /** Moves him to the closest free spot (after a trip underground). */
+  protected unstick() {
+    const room = this.g.room!;
+    for (let d = 0; d < 400; d += 20) for (let k = 0; k < 12; k++) {
+      const x = this.x + Math.cos((k / 12) * TAU) * d;
+      const y = this.y + Math.sin((k / 12) * TAU) * d;
+      if (room.isFree(x, y, this.r)) { this.x = x; this.y = y; return; }
+    }
   }
   protected stepTo(tx: number, ty: number, speed: number, dt: number) { this.moveToward(tx, ty, speed, dt); }
 
@@ -167,18 +193,27 @@ export abstract class Boss extends Enemy {
       this.airH = 0;
       this.hidden = 0;
       this.raise = 0;
+      // the attack under way stops there (its `finally` cleans up what it left)
+      this.co?.return();
       this.co = this.roar();
       this.wait = 0;
     }
     this.snapT -= dt;
     if (this.co) { this.runCo(dt); return; }
-    // idle: drift to a comfortable distance and face the player
+    // idle: keep the distance he likes, facing the player
     this.face = this.angP();
     const d = this.distP();
     const p = g.player;
     const kiting = d > C.far;
-    if (d > C.approach) this.stepTo(p.x, p.y, this.speed * (kiting ? C.chaseBoost : 1), dt);
-    else if (d < C.retreat) this.stepTo(this.x - Math.cos(this.face) * 100, this.y - Math.sin(this.face) * 100, this.speed * C.backOffSpeed, dt);
+    const M = BOSS_AI.guardians[this.biome].move;
+    if (d > M.approach) this.stepTo(p.x, p.y, this.speed * (kiting ? C.chaseBoost : 1), dt);
+    else if (d < M.retreat) this.stepTo(this.x - Math.cos(this.face) * 100, this.y - Math.sin(this.face) * 100, this.speed * C.backOffSpeed, dt);
+    if (M.orbit > 0) {
+      this.orbitT -= dt;
+      if (this.orbitT <= 0 || this.hitWall) { this.orbitDir *= -1; this.orbitT = pickIn(C.orbitSwitch); this.hitWall = false; }
+      const a = this.face + (Math.PI / 2) * this.orbitDir;
+      this.stepTo(this.x + Math.cos(a) * 100, this.y + Math.sin(a) * 100, this.speed * M.orbit, dt);
+    }
     // a kiting player gets less breathing room and a quick aimed volley
     this.idleT -= dt * (kiting ? C.kitingPause : 1);
     if (kiting && this.snapT <= 0 && this.idleT > SNAP.minPause && this.spawnT <= 0) {

@@ -1,7 +1,7 @@
-// Morthra — Gardienne des Cryptes : faux, téléportation, âmes, tombes
+// Morthra — Gardienne des Cryptes : la faux et les âmes (téléportation, crânes qui vous suivent, tombes, rappel)
 import { audio } from '../audio';
 import { BOSS_AI } from '../balance';
-import { TAU, rand } from '../math';
+import { TAU, angleTo, rand } from '../math';
 import type { BulletOpts } from '../types';
 import { A, Boss, type Gen, type PatternDef } from './base';
 
@@ -21,7 +21,7 @@ export class Morthra extends Boss {
       { id: 'souls', w: MO.w.souls, range: 'far', run: () => this.souls() },
       { id: 'graves', w: MO.w.graves, range: 'far', run: () => this.graves() },
       { id: 'summon', w: MO.w.summon, run: () => this.summonPattern() },
-      { id: 'nova', w: MO.w.nova, p2: true, run: () => this.nova() },
+      { id: 'recall', w: MO.w.recall, p2: true, run: () => this.recall() },
     ];
   }
 
@@ -122,25 +122,41 @@ export class Morthra extends Boss {
     yield G.end;
   }
 
-  private *nova(): Gen {
+  /** Rings of skulls fly out and hang in the air, then all of them come back to her: every ring is crossed twice. */
+  private *recall(): Gen {
     const g = this.g;
-    const S = MO.nova;
-    const ring = (b: number) => Array.from({ length: S.bullets }, (_, i) => (i / S.bullets) * TAU + b * S.twist);
+    const S = MO.recall;
+    const ox = this.x;
+    const oy = this.y - 40;
+    const color = '192,112,255';
+    const far = S.out * S.speed;
     this.raise = 1;
     audio.play('charge');
-    this.warnBurst(this.x, this.y - 40, ring(0), S.warn * this.k, '192,112,255');
-    yield S.warn * this.k;
-    this.raise = 0;
     for (let b = 0; b < S.rings; b++) {
-      for (const a of ring(b)) g.addBullet(this.x, this.y - 40, a, S.speed, A.nova.dmg, '#c070ff', S.r);
-      if (b + 1 < S.rings) this.warnBurst(this.x, this.y - 40, ring(b + 1), S.gap, '192,112,255');
-      // a homing skull between rings: standing still in a gap is not enough
-      g.addBullet(this.x, this.y - 60, this.lead(this.x, this.y - 60, S.skullSpeed, S.skullLead), S.skullSpeed, A.novaSkull.dmg, '#c58cff', S.skullR, { turn: S.skullTurn, life: S.skullLife, shape: 'skull' });
-      g.fx.ring(this.x, this.y - 40, 20, 90, '#c070ff', 0.3, 6);
+      const angs = Array.from({ length: S.n }, (_, i) => ((i + b * S.twist) / S.n) * TAU);
+      const wait = b ? S.gap : S.warn * this.k;
+      this.warnBurst(ox, oy, angs, wait, color);
+      yield wait;
+      let called = false;
+      for (const a of angs) {
+        g.addBullet(ox, oy, a, S.speed, A.recall.dmg, '#c58cff', S.r, {
+          shape: 'skull', life: S.out + S.hover + far / S.back,
+          step: (q) => {
+            const age = q.age ?? 0;
+            if (age < S.out) return;
+            if (!called) { called = true; g.rays(ox, oy, angs, { inner: 40, len: far - 20, w: 4, delay: S.hover, color }); audio.play('doom', 0.4); }
+            const back = angleTo(q.x, q.y, ox, oy);
+            const v = age < S.out + S.hover ? 0 : S.back;
+            q.vx = Math.cos(back) * v;
+            q.vy = Math.sin(back) * v;
+          },
+        });
+      }
+      g.fx.ring(ox, oy, 20, 90, '#c070ff', 0.3, 6);
       audio.play('shoot');
-      yield S.gap;
     }
     yield S.end;
+    this.raise = 0;
   }
 
 }

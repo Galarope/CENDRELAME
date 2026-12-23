@@ -1,5 +1,8 @@
 // The Enemy class every monster extends, elite / champion affixes, and the shared body() helper.
-import { ellipsePath, mix, shade, softShadow } from '../art';
+import { ellipsePath, shade } from '../art';
+import { drawIcon, iconText } from '../icons';
+import { airLayer } from '../layers';
+import { PX } from '../object-art';
 import { sprites } from '../sprites';
 import { AFFIX, BURN, CHAMPION, ELITE, ICE, MOB_AI, MOB_STATS, MOBS } from '../balance';
 import { DOOM_TIME, type Element } from '../boons';
@@ -252,46 +255,42 @@ export abstract class Enemy {
   /** Height above the ground (jumps, flight), in pixels. */
   get lift(): number { return 0; }
 
-  /** Colour with hit-flash and frost tint applied. Input must be #rrggbb. */
-  col(c: string) {
-    if (this.flash > 0) return '#ffffff';
-    if (this.chillT > 0) return mix(c, '#a8ecff', 0.45);
-    return c;
-  }
-
-  draw(ctx: CanvasRenderingContext2D, g: Game) {
+  /** What lies on the ground (low-resolution layer): the spawn portal, or the shadow and its ring. */
+  drawGround(ctx: CanvasRenderingContext2D, g: Game) {
+    const y = this.y + this.r * 0.55;
     if (this.spawnT > 0) {
       const t = clamp(1 - this.spawnT / this.spawnDur, 0, 1);
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
       const c = this.spawnColor;
-      ctx.fillStyle = shade(c, -0.2);
-      ctx.globalAlpha = 0.5 * (1 - t) + 0.25;
-      ellipsePath(ctx, this.x, this.y + 6, this.r * 1.8 * t + 6, this.r * 0.8 * t + 3);
+      ctx.save();
+      ctx.globalAlpha = 0.75;
+      ctx.fillStyle = shade(c, -0.55);
+      ellipsePath(ctx, this.x, y, this.r * 1.7 * t + 6, this.r * 0.75 * t + 3);
       ctx.fill();
-      ctx.globalAlpha = 1 - t;
-      ctx.strokeStyle = shade(c, 0.5);
-      ctx.lineWidth = 2;
-      ellipsePath(ctx, this.x, this.y + 6, this.r * 2.2 * (1 - t) + 4, this.r * (1 - t) + 2);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = shade(c, 0.35);
+      ctx.lineWidth = PX;
+      ctx.stroke();
+      // the ring closes on the spot where the enemy rises
+      ctx.globalAlpha = 0.4 + t * 0.6;
+      ctx.strokeStyle = c;
+      ellipsePath(ctx, this.x, y, this.r * 2.4 * (1 - t) + 4, this.r * 1.1 * (1 - t) + 2);
       ctx.stroke();
       ctx.restore();
       if (Math.random() < 0.5) g.fx.particle({ x: this.x + rand(-this.r, this.r), y: this.y, vy: -120, color: c, size: 2, life: 0.4, kind: 'ember' });
       return;
     }
-    softShadow(ctx, this.x, this.y + this.r * 0.55, this.r * 1.25, this.r * 0.5, 0.5);
-    ctx.strokeStyle = this.isBoss ? 'rgba(255,70,60,0.55)' : 'rgba(255,90,80,0.38)';
-    ctx.lineWidth = 2;
-    ellipsePath(ctx, this.x, this.y + this.r * 0.55, this.r * 1.15, this.r * 0.46);
+    const a = this.visAlpha;
+    ctx.fillStyle = `rgba(0,0,0,${0.42 * a})`;
+    ellipsePath(ctx, this.x, y, this.r * 1.15, this.r * 0.48);
+    ctx.fill();
+    ctx.strokeStyle = this.elite ? `rgba(255,210,80,${0.7 + Math.sin(this.anim * 6) * 0.25})` : this.isBoss ? 'rgba(255,70,60,0.7)' : 'rgba(255,90,80,0.5)';
+    ctx.lineWidth = PX;
+    ellipsePath(ctx, this.x, y, this.r * (this.elite ? 1.35 : 1.15), this.r * (this.elite ? 0.56 : 0.46));
     ctx.stroke();
-    if (this.elite) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.strokeStyle = `rgba(255,210,80,${0.5 + Math.sin(this.anim * 6) * 0.2})`;
-      ctx.lineWidth = 3;
-      ellipsePath(ctx, this.x, this.y + this.r * 0.55, this.r * 1.35, this.r * 0.56);
-      ctx.stroke();
-      ctx.restore();
-    }
+  }
+
+  draw(ctx: CanvasRenderingContext2D, g: Game) {
+    if (this.spawnT > 0) return;
     ctx.save();
     if (this.flash > 0) {
       // squash & stretch on hit
@@ -301,22 +300,24 @@ export abstract class Enemy {
     }
     sprites.drawEnemyBody(ctx, this, g);
     ctx.restore();
+  }
+
+  /** What must always read, whatever the light: marks, health and variants. */
+  drawInfo(ctx: CanvasRenderingContext2D) {
+    if (this.spawnT > 0) return;
     if (this.doomT > 0) {
       const p = 1 - this.doomT / DOOM_TIME;
       // the mark swells as hits pile onto it
       const grow = this.doomCap > 0 ? clamp(this.doomDmg / this.doomCap, 0, 1) : 0;
-      const rad = 9 + grow * 6;
-      ctx.save();
-      ctx.strokeStyle = '#c07bff';
-      ctx.lineWidth = 3 + grow * 2;
-      ctx.beginPath();
-      ctx.arc(this.x, this.y - this.r * 2.4, rad, -Math.PI / 2, -Math.PI / 2 + TAU * p);
-      ctx.stroke();
-      ctx.fillStyle = '#c07bff';
-      ctx.font = `bold ${Math.round(12 + grow * 6)}px Georgia`;
-      ctx.textAlign = 'center';
-      ctx.fillText('☾', this.x, this.y - this.r * 2.4 + 4);
-      ctx.restore();
+      const y = this.y - this.r * 2.4;
+      const x = airLayer.ctx;
+      x.strokeStyle = '#c07bff';
+      x.lineWidth = PX * (1 + grow);
+      x.beginPath();
+      x.arc(this.x, y, 12 + grow * 6, -Math.PI / 2, -Math.PI / 2 + TAU * p);
+      x.stroke();
+      ctx.fillStyle = '#d8a8ff';
+      drawIcon(ctx, '☾', this.x, y, 13 + grow * 6);
     }
     if (!this.isBoss && (this.hp < this.maxHp || this.armor < this.maxArmor)) {
       const w = Math.max(34, this.r * 2.2);
@@ -340,12 +341,13 @@ export abstract class Enemy {
       ctx.save();
       ctx.font = `bold ${this.champion ? 13 : 11}px Georgia, serif`;
       ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       const ty = this.y - this.r * 2.2 - 22;
       const txt = this.affixes.map((a) => (options.colorblind ? `${affixDef(a).symbol} ` : '') + affixDef(a).name).join(' · ');
       ctx.fillStyle = 'rgba(0,0,0,0.7)';
-      ctx.fillText(txt, this.x + 1, ty + 1);
+      iconText(ctx, txt, this.x + 1, ty + 1);
       ctx.fillStyle = affixDef(this.affixes[0]).color;
-      ctx.fillText(txt, this.x, ty);
+      iconText(ctx, txt, this.x, ty);
       ctx.restore();
     }
     if (options.colorblind && !this.isBoss) this.drawStatusSymbols(ctx);
@@ -360,16 +362,18 @@ export abstract class Enemy {
     if (this.offBalance > 0) s.push(['≋', '#8dffb0']);
     if (!s.length) return;
     ctx.save();
-    ctx.font = 'bold 12px "Segoe UI Symbol", Georgia, serif';
+    ctx.font = 'bold 13px Georgia, serif';
     ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
     const y = this.y - this.r * 2.2 - (this.affixes.length ? 36 : 22);
     let x = this.x - s.length * 9;
+    const w = 12;
     for (const [t, c] of s) {
       ctx.fillStyle = 'rgba(0,0,0,0.75)';
-      ctx.fillText(t, x + 1, y + 1);
+      iconText(ctx, t, x + 1, y + 1);
       ctx.fillStyle = c;
-      ctx.fillText(t, x, y);
-      x += ctx.measureText(t).width + 5;
+      iconText(ctx, t, x, y);
+      x += w + ctx.measureText(t.slice(1)).width + 5;
     }
     ctx.restore();
   }

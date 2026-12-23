@@ -92,7 +92,11 @@ export interface Bullet {
   /** on launch, aims ahead of the moving player (0 = at the player, 1 = full interception) */
   lead?: number;
   ang?: number;
-  shape?: 'orb' | 'blade' | 'skull' | 'fire' | 'bubble' | 'shard';
+  shape?: 'orb' | 'blade' | 'skull' | 'fire' | 'bubble' | 'shard' | 'thorn' | 'spore' | 'icicle' | 'cart' | 'fly' | 'crescent' | 'stick';
+  /** bounces off walls and pillars this many times before it breaks */
+  bounce?: number;
+  /** a path of its own: called at each step, before the bullet moves (sets vx, vy, life…) */
+  step?: (b: Bullet, dt: number) => void;
   /** time since launch (deflection grace period) */
   age?: number;
   /** reinforced: cannot be destroyed by melee swings (red-ringed) */
@@ -120,6 +124,8 @@ export interface BulletOpts {
   launch?: number;
   lead?: number;
   shape?: Bullet['shape'];
+  bounce?: number;
+  step?: Bullet['step'];
   burst?: BulletBurst;
   /** force the reinforced flag (otherwise every other bullet is reinforced) */
   hard?: boolean;
@@ -149,13 +155,24 @@ export interface Lob {
   h: number;
   color: string;
   size: number;
+  shape?: Bullet['shape'];
+  /** once landed, lies on the ground for this long (s) */
+  stay?: number;
 }
 
 export interface Telegraph {
-  /** rays: one lane per projectile of a burst (angles in angs), from inner to r; never deals damage */
-  kind: 'circle' | 'line' | 'ring' | 'cone' | 'rays';
+  /**
+   * ring: from inner to r. poly: the shape `pts`. dark: everything within r except the `safe` circles.
+   * rays: one lane per projectile of a burst (angles in angs), from inner to r; path: a line through pts.
+   * Rays and paths never deal damage.
+   */
+  kind: 'circle' | 'line' | 'ring' | 'cone' | 'rays' | 'poly' | 'path' | 'dark';
   angs?: number[];
   inner?: number;
+  pts?: readonly (readonly [number, number])[];
+  safe?: { x: number; y: number; r: number }[];
+  /** a beam that is burning right now (its owner deals the damage), not a warning */
+  live?: boolean;
   x: number;
   y: number;
   r: number; // radius, or length for line

@@ -30,11 +30,12 @@ npm run preview    # sert dist/ sur http://localhost:4173
 | Ruée              | Espace / Maj            | A / LT       |
 | Interagir         | F / Entrée              | B            |
 | Arsenal / Pause   | Échap / Tab / P         | Start        |
+| Dans les menus    | Flèches, Entrée, Échap  | Stick gauche ou croix, A, B |
 | Couper le son     | M                       |              |
 | Afficher les FPS  | F3                      |              |
 
 Les touches de déplacement utilisent la position physique : ZQSD sur AZERTY et WASD sur QWERTY.
-Toutes les actions peuvent être réattribuées dans les Paramètres.
+Toutes les actions peuvent être réattribuées dans les Paramètres. Le jeu se met en pause si la fenêtre perd le focus.
 
 ## Modes de jeu
 
@@ -67,21 +68,21 @@ Toutes les actions peuvent être réattribuées dans les Paramètres.
   Un emplacement porte deux bienfaits : le second agit à moitié de sa valeur.
 - **5 cercles, 2 régions par cercle**, chacune avec ses ennemis, leurs versions d'élite et un champion :
 
-  | Cercle | Région                     | Gardien    |
-  |--------|----------------------------|------------|
-  | 1      | Les Catacombes Oubliées    | Morthra    |
-  | 1      | Les Jardins Putrides       | Gorgoth    |
-  | 2      | La Fournaise Ardente       | Vulkar     |
-  | 2      | Les Mines Hurlantes        | Gromm      |
-  | 3      | Les Abysses Englouties     | Nérëa      |
-  | 3      | Le Bourbier Pestilentiel   | Malvoisin  |
-  | 4      | Les Cimes de Givre         | Hrimgar    |
-  | 4      | Les Bois d'Ombrelune       | Lunelle    |
-  | 5      | La Citadelle Céleste       | Aethon     |
-  | 5      | Le Néant Murmurant         | Nyxar      |
+  | Cercle | Région                     | Gardien    | Sa marque                                                                          |
+  |--------|----------------------------|------------|------------------------------------------------------------------------------------|
+  | 1      | Les Catacombes Oubliées    | Morthra    | ses crânes partent en anneaux, puis reviennent tous à elle                         |
+  | 1      | Les Jardins Putrides       | Gorgoth    | des boules de ronces qui rebondissent ; sa charge l'assomme s'il finit dans un mur |
+  | 2      | La Fournaise Ardente       | Vulkar     | la pluie de météores et le sol qui éclate en couronnes                             |
+  | 2      | Les Mines Hurlantes        | Gromm      | il vous chasse sous terre et lance des trains de wagonnets                         |
+  | 3      | Les Abysses Englouties     | Nérëa      | marées et courants qui vous entraînent                                             |
+  | 3      | Le Bourbier Pestilentiel   | Malvoisin  | il couvre le sol de flaques, puis les fait exploser                                |
+  | 4      | Les Cimes de Givre         | Hrimgar    | des stalactites qui restent plantées, puis se brisent                              |
+  | 4      | Les Bois d'Ombrelune       | Lunelle    | l'éclipse : seuls les cercles de lune protègent                                    |
+  | 5      | La Citadelle Céleste       | Aethon     | rayons qui tournent et lignes qui se croisent sur vous                             |
+  | 5      | Le Néant Murmurant         | Nyxar      | son regard, dont seuls les piliers abritent                                        |
 
-  Chaque gardien a deux phases et ses propres attaques. Ils visent là où vous allez, choisissent leurs attaques selon
-  la distance et résistent un peu aux effets élémentaires.
+  Chaque gardien a deux phases et ses propres attaques ; le wiki du jeu dit comment esquiver chacune. Ils visent
+  là où vous allez, choisissent leurs attaques selon la distance et résistent un peu aux effets élémentaires.
 - **Salles** : les portes affichent leur récompense (bienfait et esprit, Cœur de Titan, or, cendres, Forge,
   Fruit d'Éther, marchand) ; certaines mènent à une Épreuve, une salle d'élite ou l'Autel du Pacte. Elles restent
   scellées tant que la récompense de la salle n'est pas ramassée. Pièges à pointes et urnes destructibles.
@@ -89,10 +90,13 @@ Toutes les actions peuvent être réattribuées dans les Paramètres.
 - **Progression permanente** : les cendres s'échangent contre des améliorations à l'Autel des Cendres, qui propose
   aussi de tout réinitialiser. **Succès**, **Codex** (bienfaits et améliorations déjà choisis) et **Historique** des
   aventures sont gardés même après une réinitialisation.
-- **Paramètres** : volumes, tremblement de l'écran, effets réduits, mode daltonien, compteur de dégâts par seconde,
+- **Paramètres** : volumes, tremblement de l'écran, effets réduits, éclairage dynamique, mode daltonien, compteur de dégâts par seconde,
   touches. Sauvegarde et réglages restent dans le navigateur.
-- Graphismes en pixel art avec le pack [16x16 DungeonTileset II](https://0x72.itch.io/dungeontileset-ii)
-  de 0x72 (licence CC0, voir `src/assets/0x72/LICENCE.txt`), recolorisés par région. Sons et musique générés dans le code.
+- **Graphismes** en pixel art. Le héros, les créatures et la plupart des armes viennent du pack
+  [16x16 DungeonTileset II](https://0x72.itch.io/dungeontileset-ii) de 0x72 (licence CC0, voir
+  `src/assets/0x72/LICENCE.txt`), recolorisés par région ; les dix gardiens, le décor de chaque région, les objets et
+  les icônes sont dessinés dans le code. Les salles sont éclairées par les torches, le feu et la magie. Sons et musique
+  générés dans le code.
 
 ## Technique
 
@@ -113,6 +117,10 @@ La même vérification tourne sur GitHub à chaque envoi (`.github/workflows/che
   revenir au titre.
 - **Sauvegarde** : elle porte un numéro de version (`SAVE_VERSION` dans `src/data.ts`) ; une sauvegarde plus ancienne
   passe par les étapes de `MIGRATIONS` au chargement.
+- **Rendu** : les formes lisses (zones de danger, coups, étincelles) sont dessinées dans des calques en basse résolution
+  alignés sur le monde, puis agrandies sans lissage : elles ont les mêmes pixels que les sprites. L'éclairage est une image
+  de lumière, elle aussi en basse résolution, multipliée à la salle ; les zones de danger et les ennemis y sont toujours
+  éclairés. Le décor d'une salle est peint une fois, à l'entrée, à partir de sa graine, sans toucher au hasard du jeu.
 - **Performances** : les halos lumineux sont des textures précalculées, la résolution interne est plafonnée à 1,5× la
   densité de pixels de l'écran, et elle baisse par paliers si le jeu ralentit pendant deux secondes. F3 affiche les FPS.
 - **Référencement** : balises de description, d'aperçu de partage et données structurées dans `index.html` ; icônes,
@@ -138,8 +146,15 @@ La même vérification tourne sur GitHub à chaque envoi (`.github/workflows/che
 | `src/room.ts`           | Génération et rendu des salles                                |
 | `src/ui.ts`             | Menus HTML (titre, choix, boutique, pause, entraînement, fin) |
 | `src/wiki.ts`           | Wiki du jeu, généré à partir des données                      |
-| `src/art.ts`            | Aides de dessin : contours encrés, ombrage, halos             |
-| `src/sprites.ts`        | Rendu pixel art : personnages, salles, pièges, objets         |
+| `src/art.ts`            | Aides de dessin : nuances d'une couleur, halos                |
+| `src/pixel.ts`          | Boîte à outils du pixel art : grilles, volumes, bruit, recoloration |
+| `src/zones.ts`          | Zones de danger : formes, qui est touché, ombre des piliers   |
+| `src/layers.ts`         | Calques en basse résolution et éclairage des salles           |
+| `src/decor.ts`          | Décor de chaque région : sols, murs, piliers, portes, accessoires |
+| `src/guardian-art.ts`   | Dessin des dix gardiens                                       |
+| `src/object-art.ts`     | Dessin des objets : projectiles, orbes, marchand, fontaine, autel |
+| `src/icons.ts`          | Icônes en pixels, à la place des symboles du texte            |
+| `src/sprites.ts`        | Personnages, armes et assemblage des salles                   |
 | `src/sprite-atlas.ts`   | Coordonnées des sprites dans l'atlas 0x72 (généré)            |
 | `src/audio.ts`          | Effets sonores et musique procéduraux                         |
 | `src/fx.ts`             | Particules, textes flottants, éclairs, ondes                  |

@@ -1,8 +1,9 @@
-// Nérëa — Reine des Abysses : marées, tourbillon, tentacules, bulles, plongeon
+// Nérëa — Reine des Abysses : marées, tourbillon, tentacules, bulles, plongeon, et le courant qui emporte tout
 import { audio } from '../audio';
 import { BOSS_AI } from '../balance';
 import { TAU, angleTo, clamp, dist, rand } from '../math';
 import type { BulletOpts } from '../types';
+import { halfRoom } from '../zones';
 import { Boss, N, pickIn, type Gen, type PatternDef } from './base';
 
 const NE = BOSS_AI.guardians[2];
@@ -21,6 +22,7 @@ export class Nerea extends Boss {
       { id: 'tentacles', w: NE.w.tentacles, range: 'far', run: () => this.tentacles() },
       { id: 'bubbles', w: NE.w.bubbles, range: 'far', run: () => this.bubbles() },
       { id: 'dive', w: NE.w.dive, run: () => this.dive() },
+      { id: 'surge', w: NE.w.surge, p2: true, run: () => this.surge() },
       { id: 'summon', w: NE.w.summon, p2: true, run: () => this.summonPattern() },
     ];
   }
@@ -59,6 +61,57 @@ export class Nerea extends Boss {
       yield T.between * this.k;
     }
     yield T.end;
+  }
+
+  /** A current drags the player to one side of the arena, where the sea breaks, then to the other: walk against it. */
+  private *surge(): Gen {
+    const g = this.g;
+    const room = g.room!;
+    const p = g.player;
+    const U = NE.surge;
+    // first toward the farthest wall of a random axis, then back
+    const horiz = Math.random() < 0.5;
+    const at = horiz ? p.x : p.y;
+    const span = horiz ? room.w : room.h;
+    let side = at < span / 2 ? 1 : -1;
+    for (let i = 0; i < U.reps; i++) {
+      const T = U.time * this.k;
+      const ang = (horiz ? 0 : Math.PI / 2) + (side < 0 ? Math.PI : 0);
+      const c = Math.cos(ang);
+      const s = Math.sin(ang);
+      // the sea breaks past a line just behind the player, and never on less than a strip along the wall
+      const here = horiz ? p.x : p.y;
+      const line = side > 0 ? Math.min(here + U.edge, span - U.strip) : Math.max(here - U.edge, U.strip);
+      const lx = horiz ? line : p.x;
+      const ly = horiz ? p.y : line;
+      g.zone('poly', lx, ly, 100, {
+        pts: halfRoom(room.w, room.h, lx, ly, ang), delay: T, dmg: N.surge.dmg, color: '60,220,200', by: 'le reflux de Nérëa',
+        onBoom: () => { audio.play('splash', 1); g.shake(8, 0.3); },
+      });
+      // what the current carries: bubbles spread across it, coming from upstream
+      const off = rand(-0.5, 0.5);
+      for (let k = 0; k < U.drift; k++) {
+        const w = (k - (U.drift - 1) / 2 + off) * U.gap;
+        const up = U.from + (k % 2) * U.stagger;
+        g.addBullet(p.x - c * up - s * w, p.y - s * up + c * w, ang, U.speed, N.surgeDrift.dmg, '#5affd8', U.r, { shape: 'bubble', life: T + 0.3 });
+      }
+      this.raise = 1;
+      audio.play('wind');
+      yield* this.during(T, (dt, e) => {
+        // the current swells, then holds
+        const pull = U.push * Math.min(1, e / U.swell) * dt;
+        if (p.alive && p.dashing <= 0) g.movePlayer(c * pull, s * pull);
+        for (let k = 0; k < 2; k++) if (Math.random() < 0.6) {
+          const w = rand(-420, 420);
+          const u = rand(-420, 260);
+          g.fx.particle({ x: p.x + c * u - s * w, y: p.y + s * u + c * w, vx: c * 420, vy: s * 420, color: '#bfffee', size: 3, life: 0.5, kind: 'ember' });
+        }
+      });
+      this.raise = 0;
+      side = -side;
+      yield U.between * this.k;
+    }
+    yield U.end;
   }
 
   /** Vortex: pulls the player in while two spiral arms whirl out of it. */

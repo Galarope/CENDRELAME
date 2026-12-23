@@ -51,6 +51,9 @@ const PADMAP: Partial<Record<Action, number[]>> = {
   pause: [9], // Start
 };
 
+/** Menus: how far the stick must lean to move the focus, then how long until it moves again while held (s). */
+const NAV = { on: 0.55, off: 0.35, first: 0.4, repeat: 0.14 } as const;
+
 /** Keys of an action: a custom key replaces the default primary key; the others stay. */
 function keysFor(a: Action): string[] {
   const custom = options.keys[a];
@@ -73,6 +76,12 @@ export class Input {
   padMove = { x: 0, y: 0 };
   padAim = { x: 0, y: 0 };
   private padNow: boolean[] = [];
+  /** gamepad buttons pressed during this displayed frame (menus) */
+  private padFramePressed = new Set<number>();
+  /** menu move asked by the stick or the d-pad during this displayed frame */
+  padNav = { x: 0, y: 0 };
+  private navDir = '';
+  private navWait = 0;
   /** gamepad buttons pressed / released since the last game step */
   private padStepPressed = new Set<number>();
   private padStepReleased = new Set<number>();
@@ -115,7 +124,32 @@ export class Input {
     });
   }
 
-  pollGamepad() {
+  /** Once per displayed frame; `menu`: a menu is open. */
+  pollGamepad(elapsed: number, menu: boolean) {
+    this.readGamepad();
+    this.readNav(elapsed, menu);
+  }
+
+  /**
+   * Turns the stick (or the d-pad) into menu moves: one when it leans, then more while it is held.
+   * A direction already held when the menu opens does nothing until it is released.
+   */
+  private readNav(elapsed: number, menu: boolean) {
+    const { x, y } = this.padMove;
+    const lean = Math.max(Math.abs(x), Math.abs(y));
+    this.padNav.x = this.padNav.y = 0;
+    const dir = lean < (this.navDir ? NAV.off : NAV.on) ? '' : Math.abs(x) > Math.abs(y) ? (x < 0 ? 'left' : 'right') : y < 0 ? 'up' : 'down';
+    this.navWait -= elapsed;
+    const fresh = dir !== this.navDir;
+    this.navDir = dir;
+    if (!menu) { this.navWait = Infinity; return; }
+    if (!dir || (!fresh && this.navWait > 0)) return;
+    this.navWait = fresh ? NAV.first : NAV.repeat;
+    this.padNav.x = dir === 'left' ? -1 : dir === 'right' ? 1 : 0;
+    this.padNav.y = dir === 'up' ? -1 : dir === 'down' ? 1 : 0;
+  }
+
+  private readGamepad() {
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     let pad: Gamepad | null = null;
     for (const p of pads) if (p && p.connected) { pad = p; break; }
@@ -123,7 +157,7 @@ export class Input {
     this.padNow = [];
     if (pad) for (let i = 0; i < pad.buttons.length; i++) this.padNow[i] = pad.buttons[i].pressed;
     for (let i = 0; i < Math.max(prev.length, this.padNow.length); i++) {
-      if (this.padNow[i] && !prev[i]) this.padStepPressed.add(i);
+      if (this.padNow[i] && !prev[i]) { this.padStepPressed.add(i); this.padFramePressed.add(i); }
       if (!this.padNow[i] && prev[i]) this.padStepReleased.add(i);
     }
     if (!pad) { this.padMove.x = this.padMove.y = 0; return; }
@@ -167,6 +201,11 @@ export class Input {
     return this.pressedSet.has(code);
   }
 
+  /** Menus: gamepad button pressed during this displayed frame (a button already held does not count). */
+  padPressed(i: number): boolean {
+    return this.padFramePressed.has(i);
+  }
+
   moveVector(): { x: number; y: number } {
     let x = 0;
     let y = 0;
@@ -192,5 +231,6 @@ export class Input {
   /** After a displayed frame. */
   endFrame() {
     this.pressedSet.clear();
+    this.padFramePressed.clear();
   }
 }

@@ -1,4 +1,4 @@
-// Vulkar — Colosse de Braise : bonds, pluie de météores, vagues de lave, souffle
+// Vulkar — Colosse de Braise : le poids et la lave (bonds, météores, vagues à brèche, souffle, onde qui parcourt le sol)
 import { audio } from '../audio';
 import { BOSS_AI } from '../balance';
 import { TAU, angleDiff, clamp, rand } from '../math';
@@ -19,8 +19,7 @@ export class Vulkar extends Boss {
       { id: 'meteors', w: VU.w.meteors, range: 'far', run: () => this.meteors() },
       { id: 'wave', w: VU.w.wave, run: () => this.lavaWave() },
       { id: 'breath', w: VU.w.breath, range: 'near', run: () => this.breath() },
-      { id: 'quake', w: VU.w.quake, run: () => this.quake() },
-      { id: 'summon', w: VU.w.summon, p2: true, run: () => this.summonPattern() },
+      { id: 'quake', w: VU.w.quake, p2: true, run: () => this.quake() },
     ];
   }
 
@@ -125,23 +124,37 @@ export class Vulkar extends Boss {
     yield B.end;
   }
 
+  /** The ground bursts ring after ring, away from him then back: safety is where it has just burst. */
   private *quake(): Gen {
     const g = this.g;
     const Q = VU.quake;
-    const sets = this.ph(Q.sets);
-    // the first set of fissures runs right through the player
-    const base = this.angP();
-    for (let s = 0; s < sets; s++) {
+    const x = this.x;
+    const y = this.y;
+    const step = Q.step * this.k;
+    const warn = Q.warn * this.k;
+    for (const back of [false, true]) {
       this.raise = 1;
-      for (let i = 0; i < Q.lines; i++) {
-        const a = base + (i * TAU) / Q.lines + (s * TAU) / (2 * Q.lines);
-        g.zone('line', this.x, this.y, Q.length, { ang: a, w: Q.width, delay: Q.delay * this.k, dmg: V.quake.dmg, color: '255,90,30', by: this.name });
+      audio.play('charge', 0.6);
+      for (let i = 0; i < Q.bands; i++) {
+        const band = back ? Q.bands - 1 - i : i;
+        g.zone('ring', x, y, (band + 1) * Q.width, {
+          inner: band * Q.width, delay: warn, dmg: V.quake.dmg, color: '255,90,30', by: this.name,
+          onBoom: () => {
+            g.shake(6, 0.15);
+            audio.play('slam', 0.5);
+            for (let k = 0; k < 10; k++) {
+              const a = rand(0, TAU);
+              const d = (band + rand(0.2, 0.8)) * Q.width;
+              g.fx.burst(x + Math.cos(a) * d, y + Math.sin(a) * d, 2, '#b06a40', 160, 5, 0.5, 'smoke', false);
+            }
+          },
+        });
+        yield step;
       }
-      audio.play('slam', 0.6);
-      g.shake(5, 0.15);
-      yield Q.between * this.k;
-      this.raise = 0;
+      this.raise = -1;
+      yield Math.max(0, warn - step) + Q.between * this.k;
     }
+    this.raise = 0;
     yield Q.end;
   }
 

@@ -1,8 +1,8 @@
-// Hrimgar — Roi de l'Hiver Éternel : pluie de stalactites, souffle, prison, pics, avalanche
+// Hrimgar — Roi de l'Hiver Éternel : la glace qui reste (stalactites plantées puis brisées, souffle, prison, pics, avalanche)
 import { audio } from '../audio';
 import { BOSS_AI } from '../balance';
 import { TAU, clamp, rand } from '../math';
-import type { BulletOpts } from '../types';
+import type { Bullet, BulletOpts } from '../types';
 import { Boss, H, pickIn, type Gen, type PatternDef } from './base';
 
 const HR = BOSS_AI.guardians[3];
@@ -20,34 +20,61 @@ export class Hrimgar extends Boss {
       { id: 'prison', w: HR.w.prison, range: 'far', run: () => this.prison() },
       { id: 'spikes', w: HR.w.spikes, run: () => this.spikes() },
       { id: 'avalanche', w: HR.w.avalanche, p2: true, range: 'far', run: () => this.avalanche() },
-      { id: 'summon', w: HR.w.summon, p2: true, run: () => this.summonPattern() },
     ];
   }
 
+  /** Stalactites fall and stay planted in the floor; once they are all there, he shatters them in the same order. */
   private *icicles(): Gen {
     const g = this.g;
-    const room = g.room!;
     const I = HR.icicles;
+    const n = this.ph(I.count);
+    const arms = this.ph(I.shards);
+    const standing: Bullet[] = [];
+    let going = true;
     this.raise = 1;
     audio.play('freeze');
-    const n = this.ph(I.count);
-    for (let i = 0; i < n; i++) {
-      const d = pickIn(I.fall);
-      // one stalactite in aimedEvery drops where the player will be
-      const aimed = i % I.aimedEvery === 0;
-      const c = aimed ? this.predict(d * I.lead) : g.player;
-      const off = aimed ? 0 : pickIn(I.scatter);
-      const a = rand(0, TAU);
-      const tx = clamp(c.x + Math.cos(a) * off, 40, room.w - 40);
-      const ty = clamp(c.y + Math.sin(a) * off, 40, room.h - 40);
-      g.lob(tx, ty - 700, tx, ty, d, '#dff4ff', 0, 12);
-      g.zone('circle', tx, ty, I.r, {
-        delay: d, dmg: H.icicles.dmg, color: '170,220,255', by: 'une stalactite',
-        onBoom: () => { g.fx.burst(tx, ty, 10, '#e8f6ff', 240, 3, 0.4, 'shard'); audio.play('shatter', 0.3); },
+    try {
+      for (let i = 0; i < n; i++) {
+        // one in aimedEvery drops where the player is heading, the others around them
+        const c = this.predict(I.fall * I.lead);
+        const { x, y } = i % I.aimedEvery === 0 ? this.spotNear(c.x, c.y, [0, 30], 20) : this.spotNear(g.player.x, g.player.y, I.scatter, 20);
+        g.lob(x, y - 700, x, y, I.fall, '#dff4ff', 0, 12);
+        g.zone('circle', x, y, I.r, {
+          delay: I.fall, dmg: H.icicles.dmg, color: '170,220,255', by: 'une stalactite',
+          onBoom: () => {
+            g.fx.burst(x, y, 10, '#e8f6ff', 240, 3, 0.4, 'shard');
+            audio.play('shatter', 0.3);
+            standing.push(g.addBullet(x, y, 0, 0, H.icicles.dmg, '#a8dcff', I.standR, { shape: 'icicle', hard: true, life: going ? 20 : 0.3 }));
+          },
+        });
+        yield I.gap * this.k;
+      }
+      this.raise = -1;
+      yield I.fall + I.wait;
+      audio.play('roar', 0.4);
+      // each one shows its lanes, then breaks along them
+      const step = I.step * this.k;
+      const warn = I.warn * this.k;
+      const lanes = standing.map((_, i) => Array.from({ length: arms }, (_, j) => ((j + (i % 2) / 2) / arms) * TAU));
+      let shown = 0;
+      let broken = 0;
+      yield* this.during(warn + step * standing.length, (_dt, e) => {
+        while (shown < standing.length && e >= shown * step) { const q = standing[shown]; this.warnBurst(q.x, q.y, lanes[shown], warn, '207,238,255', 14); shown++; }
+        while (broken < shown && e >= broken * step + warn) {
+          const q = standing[broken];
+          q.life = 0;
+          for (const a of lanes[broken]) g.addBullet(q.x, q.y, a, I.shardSpeed, H.icicleShards.dmg, '#cfeeff', I.shardR, { shape: 'shard' });
+          g.fx.burst(q.x, q.y, 14, '#e8f6ff', 280, 3, 0.4, 'shard');
+          audio.play('shatter', 0.4);
+          broken++;
+        }
       });
-      yield I.gap * this.k;
+    } finally {
+      // interrupted (phase 2): those still standing crumble, and those still falling will too
+      going = false;
+      for (const q of standing) q.life = Math.min(q.life, 0.3);
+      this.raise = 0;
     }
-    this.raise = 0;
     yield I.end;
   }
 

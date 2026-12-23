@@ -1,9 +1,10 @@
-// Nyxar — l'Œil du Néant : puits, lances, échos, déchirure, ondes
+// Nyxar — l'Œil du Néant : le regard et la gravité (regard à fuir derrière un pilier, puits qui dévie les tirs, échos, couronne, bascule)
 import { audio } from '../audio';
 import { BOSS_AI } from '../balance';
-import { TAU, angleDiff, angleTo, clamp, dist, rand } from '../math';
+import { TAU, angleTo, clamp, dist, rand } from '../math';
 import type { BulletOpts } from '../types';
-import { Boss, Ny, pickIn, type Gen, type PatternDef } from './base';
+import { halfRoom, sight } from '../zones';
+import { Boss, Ny, type Gen, type PatternDef } from './base';
 
 const NY = BOSS_AI.guardians[9];
 export class Nyxar extends Boss {
@@ -16,15 +17,14 @@ export class Nyxar extends Boss {
   protected patterns(): PatternDef[] {
     return [
       { id: 'well', w: NY.w.well, range: 'far', run: () => this.well() },
-      { id: 'lances', w: NY.w.lances, range: 'far', run: () => this.lances() },
+      { id: 'gaze', w: NY.w.gaze, range: 'far', run: () => this.gaze() },
       { id: 'echoes', w: NY.w.echoes, run: () => this.echoes() },
-      { id: 'rift', w: NY.w.rift, range: 'near', run: () => this.rift() },
-      { id: 'nova', w: NY.w.nova, p2: true, run: () => this.nova() },
-      { id: 'summon', w: NY.w.summon, run: () => this.summonPattern() },
+      { id: 'crown', w: NY.w.crown, range: 'near', run: () => this.crown() },
+      { id: 'split', w: NY.w.split, p2: true, run: () => this.split() },
     ];
   }
 
-  /** A well where the player is heading: it pulls them in and spits rings, then implodes. */
+  /** A well that pulls the player in and bends his own shots around it, then implodes. */
   private *well(): Gen {
     const g = this.g;
     const room = g.room!;
@@ -38,49 +38,73 @@ export class Nyxar extends Boss {
     yield W.warn * this.k;
     const dur = this.ph(W.time);
     let emit = 0;
-    let rot = rand(0, TAU);
-    yield* this.during(dur, (dt) => {
-      const p = g.player;
-      const d = dist(p.x, p.y, cx, cy);
-      if (p.alive && d > 20 && p.dashing <= 0) {
-        p.x += ((cx - p.x) / d) * W.pull * dt;
-        p.y += ((cy - p.y) / d) * W.pull * dt;
-      }
-      emit -= dt;
-      if (emit <= 0) {
-        emit = W.ringEvery;
-        rot += 0.3;
-        for (let k = 0; k < W.ringN; k++) g.addBullet(cx, cy, rot + (k / W.ringN) * TAU, W.ringSpeed, Ny.well.dmg, '#c890ff', W.ringR);
-      }
-      if (Math.random() < 0.6) {
-        const a = rand(0, TAU);
-        g.fx.particle({ x: cx + Math.cos(a) * 130, y: cy + Math.sin(a) * 130, vx: -Math.cos(a) * 200, vy: -Math.sin(a) * 200, color: '#d8b0ff', size: 2, life: 0.6, kind: 'ember' });
-      }
-    });
-    g.zone('circle', cx, cy, W.implodeR, { delay: W.implodeDelay, dmg: Ny.implode.dmg, color: '200,120,255', by: this.name, onBoom: () => { g.shake(10, 0.3); audio.play('explode', 0.7); } });
-    yield W.implodeDelay;
-    this.raise = 0;
+    let open = true;
+    try {
+      g.zone('circle', cx, cy, W.implodeR, { delay: dur + W.implodeDelay, dmg: Ny.implode.dmg, color: '200,120,255', by: this.name, onBoom: () => { g.shake(10, 0.3); audio.play('explode', 0.7); } });
+      yield* this.during(dur, (dt) => {
+        const p = g.player;
+        const d = dist(p.x, p.y, cx, cy);
+        if (p.alive && d > 20 && p.dashing <= 0) {
+          p.x += ((cx - p.x) / d) * W.pull * dt;
+          p.y += ((cy - p.y) / d) * W.pull * dt;
+        }
+        this.face = this.angP();
+        emit -= dt;
+        if (emit <= 0) {
+          emit = W.every * this.k;
+          const base = this.angP();
+          for (let k = 0; k < W.shots; k++) {
+            g.addBullet(this.x, this.y - 30, base + (k / (W.shots - 1) - 0.5) * W.fan, W.speed, Ny.well.dmg, '#c890ff', W.bulletR, {
+              life: W.life,
+              step: (b, bdt) => {
+                if (!open) return;
+                const bd = dist(b.x, b.y, cx, cy);
+                if (bd < W.swallow) { b.life = 0; return; }
+                const pull = W.bend * clamp(1 - bd / W.reach, 0, 1) * bdt;
+                b.vx += ((cx - b.x) / bd) * pull;
+                b.vy += ((cy - b.y) / bd) * pull;
+                const v = Math.hypot(b.vx, b.vy);
+                if (v > W.maxSpeed) { b.vx *= W.maxSpeed / v; b.vy *= W.maxSpeed / v; }
+              },
+            });
+          }
+          audio.play('shoot', 0.5);
+        }
+        for (let i = 0; i < 2; i++) if (Math.random() < 0.6) {
+          const a = rand(0, TAU);
+          const r = rand(120, W.reach * 0.6);
+          g.fx.particle({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r, vx: -Math.cos(a) * 260, vy: -Math.sin(a) * 260, color: '#d8b0ff', size: 2, life: 0.6, kind: 'ember' });
+        }
+      });
+      yield W.implodeDelay;
+    } finally {
+      open = false;
+      this.raise = 0;
+    }
     yield W.end;
   }
 
-  /** Two lances crossing where the player stands. */
-  private *lances(): Gen {
+  /** He looks at the player, and all he sees burns: pillars cast a shadow where he sees nothing. */
+  private *gaze(): Gen {
     const g = this.g;
-    const L = NY.lances;
-    const n = this.ph(L.reps);
-    this.raise = 1;
+    const room = g.room!;
+    const G = NY.gaze;
+    const n = this.ph(G.reps);
     for (let i = 0; i < n; i++) {
-      const q = this.predict(L.lead);
-      const a0 = rand(0, Math.PI);
-      for (const a of [a0, a0 + Math.PI / 2]) {
-        g.zone('line', q.x - Math.cos(a) * L.length / 2, q.y - Math.sin(a) * L.length / 2, L.length, { ang: a, w: L.width, delay: L.delay * this.k, dmg: Ny.lances.dmg, color: '180,110,255', by: this.name });
-      }
-      audio.play('charge', 0.4);
-      yield L.gap * this.k;
+      this.face = this.angP();
+      this.raise = 1;
+      const delay = G.windup * this.k;
+      const pts = sight(this.x, this.y, this.face, G.half, G.length, [...room.obstacles, ...room.walls]);
+      g.zone('poly', this.x, this.y, G.length, { pts, delay, dmg: Ny.gaze.dmg, color: '200,110,255', by: 'le regard de Nyxar', onBoom: () => { audio.play('explode', 0.7); g.shake(10, 0.3); } });
+      audio.play('charge');
+      yield* this.during(delay, () => {
+        const a = this.face + rand(-0.4, 0.4);
+        if (Math.random() < 0.5) g.fx.particle({ x: this.x + Math.cos(a) * 130, y: this.y - 20 + Math.sin(a) * 130, vx: -Math.cos(a) * 220, vy: -Math.sin(a) * 220, color: '#ff90d0', size: 3, life: 0.5, kind: 'ember' });
+      });
+      this.raise = 0;
+      yield G.between * this.k;
     }
-    yield L.delay * this.k;
-    this.raise = 0;
-    yield L.end;
+    yield G.end;
   }
 
   /** Echoes of him appear around the player; each fires an aimed volley along the lanes it shows. */
@@ -114,42 +138,45 @@ export class Nyxar extends Boss {
     yield E.end;
   }
 
-  private *rift(): Gen {
+  /** First everything around him but his feet, then his feet: in, then out. */
+  private *crown(): Gen {
     const g = this.g;
-    const R = NY.rift;
-    this.face = this.angP();
+    const R = NY.crown;
+    const { x, y } = this;
+    const boom = () => { audio.play('slam', 0.8); g.shake(8, 0.2); };
     this.raise = 1;
-    const ring = Array.from({ length: R.rays }, (_, j) => (j / R.rays) * TAU + rand(0, 0.3));
-    g.zone('cone', this.x, this.y, R.coneR, { ang: this.face, w: R.coneW, delay: R.windup * this.k, dmg: Ny.rift.dmg, color: '190,110,255', follow: this, by: this.name, onBoom: () => audio.play('swingHeavy') });
-    this.warnBurst(this.x, this.y, ring, R.windup * this.k, '200,144,255');
+    g.zone('ring', x, y, R.r, { inner: R.inner, delay: R.windup * this.k, dmg: Ny.crown.dmg, color: '190,110,255', by: this.name, onBoom: boom });
+    audio.play('charge', 0.7);
     yield R.windup * this.k;
     this.raise = -1;
-    for (const a of ring) g.addBullet(this.x, this.y, a, R.raySpeed, Ny.riftRays.dmg, '#c890ff', R.rayR);
-    g.shake(8, 0.2);
-    yield R.recover * this.k;
+    g.zone('circle', x, y, R.inner, { delay: R.then * this.k, dmg: Ny.crown.dmg, color: '255,110,220', by: this.name, onBoom: boom });
+    yield R.then * this.k;
     this.raise = 0;
+    yield R.recover * this.k;
   }
 
-  /** Rings with a way through, never where the player stands. */
-  private *nova(): Gen {
+  /** The room tears in two just behind the player: their side bursts, then the other. */
+  private *split(): Gen {
     const g = this.g;
-    const N2 = NY.nova;
-    const waves = this.ph(N2.waves);
-    let gap = this.angP() + Math.PI * 0.5 * (Math.random() < 0.5 ? 1 : -1);
-    for (let w = 0; w < waves; w++) {
-      const lanes = Array.from({ length: N2.bullets }, (_, j) => (j / N2.bullets) * TAU).filter((a) => Math.abs(angleDiff(a, gap)) >= N2.gap);
+    const room = g.room!;
+    const S = NY.split;
+    const boom = () => { audio.play('explode', 0.6); g.shake(9, 0.25); };
+    for (let i = 0; i < S.reps; i++) {
       this.raise = 1;
-      this.warnBurst(this.x, this.y, lanes, N2.windup, '200,144,255');
-      yield N2.windup;
-      this.raise = -1;
-      for (const a of lanes) g.addBullet(this.x, this.y, a, N2.speed, Ny.nova.dmg, '#c890ff', N2.r);
-      gap += Math.PI * pickIn(N2.swing) * (Math.random() < 0.5 ? 1 : -1);
-      g.fx.ring(this.x, this.y, 20, 140, '#d8b0ff', 0.4, 10);
-      audio.play('slam', 0.6);
-      yield N2.between * this.k;
+      const p = this.predict(S.lead);
+      const a = rand(0, TAU);
+      const x = clamp(p.x - Math.cos(a) * S.offset, 80, room.w - 80);
+      const y = clamp(p.y - Math.sin(a) * S.offset, 80, room.h - 80);
+      const half = (ang: number, delay: number) => g.zone('poly', x, y, 100, { pts: halfRoom(room.w, room.h, x, y, ang), delay, dmg: Ny.split.dmg, color: '180,110,255', by: this.name, onBoom: boom });
+      audio.play('doom', 0.7);
+      half(a, S.delay * this.k);
+      yield S.delay * this.k;
+      half(a + Math.PI, S.then * this.k);
+      yield S.then * this.k;
+      this.raise = 0;
+      yield S.between * this.k;
     }
-    this.raise = 0;
-    yield N2.end;
+    yield S.end;
   }
 }
 

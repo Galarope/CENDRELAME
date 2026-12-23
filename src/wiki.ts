@@ -65,7 +65,7 @@ function basics(): string {
     </ol>`,
     note('Les bonus en % d’un bienfait de Glacies ou de Zéphyra comptent comme élémentaires : la résistance de la cible les réduit aussi.'),
     h3('Calcul des dégâts subis'),
-    p(`Dégâts de l’attaque × multiplicateur de la source × vos dégâts subis. Multiplicateur : <b>×${n(MOBS.roomDmg)}</b> pour les ennemis des salles, <b>×${n(BOSS.dmg)}</b> pour les attaques propres d’un gardien, ×1 pour les créatures qu’il invoque. Vos dégâts subis (Peau de Givre, styles, malédictions) ne descendent jamais sous <b>${pct(PLAYER.dmgTakenFloor)}</b>.`),
+    p(`Dégâts de l’attaque × multiplicateur de la source × vos dégâts subis. Multiplicateur : <b>×${n(MOBS.roomDmg)}</b> pour les ennemis des salles, <b>×${n(BOSS.dmg)}</b> pour les attaques propres d’un gardien, ×1 pour les créatures qu’il invoque. Ce que laisse une attaque ou une mort (flaque, nuage, bulles, éclats) suit le multiplicateur de sa source. Vos dégâts subis (Peau de Givre, styles, malédictions) ne descendent jamais sous <b>${pct(PLAYER.dmgTakenFloor)}</b>.`),
     h3('Emplacements de bienfaits'),
     p(`Attaque, Attaque puissante, Sort et Ruée accueillent chacun <b>${SLOT_MAX}</b> bienfaits. Le premier agit à 100 %, le second à <b>${pct(SECOND_EFF)}</b>. Un troisième doit en remplacer un. Les passifs n’ont pas de limite.`),
   ].join('');
@@ -240,12 +240,104 @@ function enemies(): string {
   return parts.join('');
 }
 
+/** What each attack of each guardian does, and how to get out of it (index = biome, key = id of the attack). */
+export function guardianMoves(): Record<string, [name: string, how: string]>[] {
+  const [MO, VU, NE, HR, AE, GO, GR, MA, LU, NY] = BOSS_AI.guardians;
+  /** « une fois (2 en phase 2) » */
+  const times = (r: readonly [number, number]) => `${r[0]} fois (${r[1]} en phase 2)`;
+  const summon: [string, string] = ['Invocation', `Appelle ${BOSS_AI.common.summons[0]} créatures (${BOSS_AI.common.summons[1]} en phase 2), jamais tant que plus de ${BOSS_AI.common.summonCap} ennemis sont debout.`];
+  return [
+    {
+      reap: ['Fauchage', `S’approche et fauche en large devant elle, ${times(MO.reap.reps)}. Passez dans son dos.`],
+      blink: ['Pas de l’ombre', `Disparaît, réapparaît derrière vous et fauche, ${times(MO.blink.reps)}.`],
+      souls: ['Âmes guidées', 'Un éventail de crânes qui tournent vers vous. Ils tournent lentement : changez de côté au dernier moment.'],
+      graves: ['Tombes', 'Des tombes s’ouvrent sous vos pas et là où vous allez. Ne vous arrêtez pas, ne courez pas tout droit.'],
+      summon,
+      recall: ['Appel des âmes', `${MO.recall.rings} anneaux de crânes s’éloignent, restent en l’air ${s(MO.recall.hover)}, puis reviennent tous vers elle : chaque anneau se traverse deux fois. Le trajet du retour s’affiche avant leur départ.`],
+    },
+    {
+      leap: ['Bond', 'Saute là où vous allez, projette des gerbes de feu et laisse de la lave.'],
+      meteors: ['Météores', `Une pluie de météores ; un sur ${VU.meteors.aimedEvery} vise l’endroit où vous serez.`],
+      wave: ['Vague de lave', 'Des anneaux de projectiles avec une seule brèche, jamais devant vous.'],
+      breath: ['Souffle ardent', 'Un souffle qui vous suit : tournez autour de lui plus vite qu’il ne pivote.'],
+      quake: ['Onde tellurique', `Le sol éclate en ${VU.quake.bands} couronnes, l’une après l’autre, en s’éloignant de lui, puis en revenant vers lui. Avancez sur la couronne qui vient d’éclater.`],
+    },
+    {
+      tide: ['Marée', 'Un mur d’eau traverse l’arène, avec un passage loin de vous.'],
+      whirl: ['Tourbillon', 'Une aspiration vous attire vers une spirale de bulles. La Ruée échappe au courant.'],
+      tentacles: ['Tentacules', 'Des tentacules fouettent l’arène à travers votre position.'],
+      bubbles: ['Grandes bulles', 'Des bulles renforcées qui éclatent en anneau : éloignez-vous avant.'],
+      dive: ['Plongée', 'Disparaît sous l’eau ; son ombre vous suit, se fige, puis elle jaillit avec un anneau de bulles.'],
+      surge: ['Flux et reflux', `Un courant vous entraîne (${NE.surge.push} px/s) vers un côté de l’arène, où la mer se brise, puis vers l’autre. Marchez à contre-courant, entre les bulles qu’il charrie ; la Ruée échappe au courant.`],
+      summon,
+    },
+    {
+      icicles: ['Stalactites', `${HR.icicles.count[0]} stalactites (${HR.icicles.count[1]} en phase 2) tombent et restent plantées, puis se brisent une par une, dans l’ordre de leur chute, le long des lignes affichées (${HR.icicles.shards[0]} éclats, ${HR.icicles.shards[1]} en phase 2). Repérez les premières tombées.`],
+      breath: ['Souffle glacial', 'Un souffle qui balaie d’un côté à l’autre sans vous suivre : traversez-le ou contournez-le.'],
+      prison: ['Prison', 'Quatre murs de glace se referment autour de vous, puis l’intérieur éclate. Sortez avant.'],
+      spikes: ['Pics de glace', 'Des lignes de pics partent de lui, pas à pas. Placez-vous entre deux lignes.'],
+      avalanche: ['Avalanche', 'De gros blocs dévalent l’arène et éclatent au bout ; un sur deux descend dans votre couloir.'],
+    },
+    {
+      blades: ['Lames suspendues', 'Un cercle de lames vous entoure ; elles partent une par une, la moitié là où vous allez.'],
+      beams: ['Rayons tournants', `${AE.beams.arms} rayons brûlent pendant ${s(AE.beams.time)} en tournant autour de lui, puis repartent dans l’autre sens. Marchez avec eux, près de lui : plus vous êtes loin, plus ils vont vite.`],
+      judgment: ['Jugement', 'L’arène devient un damier : une couleur est frappée, puis l’autre.'],
+      dash: ['Croisée d’éclairs', `Trace ${AE.dash.lanes[0]} lignes (${AE.dash.lanes[1]} en phase 2) qui se croisent sur vous, puis les parcourt toutes d’un trait, dans le même ordre. Trouvez une case vide.`],
+      halo: ['Halo', 'Une spirale de projectiles ; une seconde tourne en sens inverse en phase 2.'],
+      summon,
+    },
+    {
+      vines: ['Ronces', 'Des lignes d’épines partent de lui en éventail.'],
+      stomp: ['Piétinement', 'Frappe tout autour de lui ; un anneau d’épines s’ajoute en phase 2.'],
+      balls: ['Boules de ronces', `${GO.balls.count[0]} boules (${GO.balls.count[1]} en phase 2) rebondissent ${GO.balls.bounces} fois sur les murs et les piliers en semant des ronces. Vos coups ne les arrêtent pas.`],
+      charge: ['Charge', `Fonce droit devant, ${times(GO.charge.reps)}. S’il heurte un mur ou un pilier, il est <b>sonné ${s(GO.charge.daze)}</b> et s’arrête là : attirez-le contre un obstacle.`],
+      spores: ['Spores', `${GO.spores.count} spores flottent ${s(GO.spores.life)} dans l’arène. À moins de ${GO.spores.trigger} px de vous, elles gonflent et explosent ${s(GO.spores.fuse)} plus tard. <b>Vos coups au corps à corps les crèvent</b> sans danger tant qu’elles n’ont pas gonflé.`],
+    },
+    {
+      drill: ['Galerie', `S’enfouit et vous poursuit sous terre ; le sol s’effondre derrière lui, ${s(GR.drill.delay)} après son passage. Puis il surgit là où il s’arrête.`],
+      dynamite: ['Mèche courte', `Une ligne de ${GR.dynamite.count[0]} bâtons (${GR.dynamite.count[1]} en phase 2) serpente jusqu’à vous et saute bâton après bâton en partant de lui — des deux bouts à la fois en phase 2. Allez là où ça vient de sauter.`],
+      cavein: ['Éboulement', 'Des rangées de rochers tombent l’une après l’autre, chacune avec un passage.'],
+      carts: ['Wagonnets', `${GR.carts.lines} rails s’allument, puis des trains de ${GR.carts.cars} wagonnets y passent, un rail sur deux en sens inverse : de haut en bas, puis de gauche à droite. Un pilier arrête un train.`],
+      sweep: ['Moulinet', 'Tourne sur lui-même en avançant vers vous, chaque tour plus large que le précédent. Reculez, puis revenez.'],
+      summon,
+    },
+    {
+      flasks: ['Fioles', `Des fioles tombent en arc derrière vous et laissent des flaques pendant ${s(MA.flasks.poolLife)} : la retraite est coupée, le chemin vers lui reste libre.`],
+      swarm: ['Nuée', `Des mouches naissent de ses flaques (jusqu’à ${MA.swarm.sources}) et vous poursuivent. Vos coups les écrasent.`],
+      syringes: ['Seringues', 'Des éventails de seringues rapides, visés là où vous allez.'],
+      retreat: ['Repli', 'Bondit loin de vous ; une flaque et un anneau de bulles restent à sa place.'],
+      catalyst: ['Catalyse', `Toutes ses flaques bouillonnent, puis explosent l’une après l’autre sur ${n(MA.catalyst.grow)} fois leur taille, avec un anneau de bulles. S’il en reste moins de ${MA.catalyst.min}, il en jette d’abord de nouvelles.`],
+    },
+    {
+      eclipse: ['Éclipse', `La nuit frappe toute l’arène, sauf ${LU.eclipse.lights[0]} cercles de lune (${LU.eclipse.lights[1]} en phase 2), ${times(LU.eclipse.reps)}. Le plus proche est toujours à votre portée.`],
+      crescents: ['Croissants', 'Des lames partent de chaque côté d’elle, se croisent sur vous, puis reviennent vers elle. Leurs boucles s’affichent au sol.'],
+      roots: ['Racines', 'Des racines avancent vers vous en tournant un peu à chaque pas.'],
+      flit: ['Envol', 'Disparaît et reparaît loin de vous ; une gerbe d’étoiles éclate là où elle était.'],
+      constellation: ['Constellation', 'Cinq étoiles apparaissent autour de vous, puis les lignes qui les relient s’embrasent l’une après l’autre. Restez dans une case de la figure.'],
+    },
+    {
+      gaze: ['Regard du Néant', `Tout ce qu’il voit devant lui brûle après ${s(NY.gaze.windup * BOSS_AI.common.tempo)}, ${times(NY.gaze.reps)}. <b>Les piliers cachent</b> : mettez-en un entre lui et vous, ou sortez de son champ de vision.`],
+      well: ['Puits', 'Un puits vous attire et dévie ses propres tirs, qui tournent autour, puis implose.'],
+      echoes: ['Échos', `${NY.echoes.count[0]} doubles (${NY.echoes.count[1]} en phase 2) apparaissent autour de vous et tirent chacun une salve.`],
+      crown: ['Couronne', `Tout éclate autour de lui, sauf à ses pieds (${NY.crown.inner} px) ; puis ses pieds éclatent. Entrez, puis sortez.`],
+      split: ['Bascule', 'L’arène se déchire juste derrière vous : votre moitié éclate, puis l’autre. Franchissez la ligne, puis revenez.'],
+    },
+  ];
+}
+
+/** How a guardian moves between two attacks. */
+function stance(m: { retreat: number; approach: number; orbit: number }): string {
+  const dist = m.retreat === 0 ? `vient au contact (${m.approach} px)` : `se tient entre ${m.retreat} et ${m.approach} px de vous`;
+  return m.orbit > 0 ? `${dist}, en tournant autour de vous` : dist;
+}
+
 function guardians(): string {
   const parts = [
     p(`Chaque région a son gardien ; ses PV et ses cendres dépendent du cercle qu’il garde (valeurs ci-dessous pour son cercle). Ses attaques infligent ×${n(BOSS.dmg)} les valeurs ci-dessous ; il résiste à ${pct(BOSS.elemResist)} des dégâts élémentaires. Sous <b>${pct(BOSS.phase2)}</b> de ses PV, il entre en <b>phase 2</b> : ses gestes sont ${pct(1 - BOSS.phase2Speed)} plus rapides et il débloque de nouvelles attaques. Le vaincre soigne <b>${pct(BOSS.victoryHeal)}</b> de vos PV max et rapporte ${BOSS.ash} + ${BOSS.ashPerBiome} par cercle cendres.`),
     p(`<b>Salve visée</b> : entre deux attaques, un gardien tire sur un joueur resté à plus de ${BOSS_AI.common.far} px une salve de ${BOSS_AI.snap.shots[0]} projectiles (${BOSS_AI.snap.shots[1]} en phase 2) qui visent où vous allez, ${BOSS_AI.snap.dmg} dégâts de base chacun (${Math.round(BOSS_AI.snap.dmg * BOSS.dmg)} subis). Garder ses distances accélère aussi son attaque suivante, et il favorise alors ses attaques à distance.`),
-    p(`<b>Salves en anneau</b> : avant qu’un gardien lâche des projectiles tout autour de lui ou d’un point, la trajectoire de chacun s’affiche au sol (des rayons) ; les espaces entre les rayons sont sûrs. Nova d’âmes : ${s(BOSS_AI.guardians[0].nova.warn * BOSS_AI.common.tempo)} avant le premier anneau, puis chaque anneau suivant s’affiche dès que le précédent part. Vague de lave : ${s(BOSS_AI.guardians[1].wave.windup)}, brèche comprise. Halo : ${s(BOSS_AI.guardians[4].halo.warn * BOSS_AI.common.tempo)}, au départ des bras (la spirale tourne ensuite à vitesse constante). Bond, Plongée et Prison (phase 2) : pendant toute leur alerte au sol. En phase 2, celles de la Nova (premier anneau), du Halo, du Bond, de la Plongée et de la Prison raccourcissent comme le reste des gestes du gardien.`),
+    p(`<b>Salves en anneau</b> : avant qu’un gardien lâche des projectiles tout autour de lui ou d’un point, la trajectoire de chacun s’affiche au sol (des rayons) ; les espaces entre les rayons sont sûrs. Appel des âmes : ${s(BOSS_AI.guardians[0].recall.warn * BOSS.phase2Speed * BOSS_AI.common.tempo)} avant le premier anneau, puis chaque anneau suivant s’affiche dès que le précédent part. Vague de lave : ${s(BOSS_AI.guardians[1].wave.windup)}, brèche comprise. Halo : ${s(BOSS_AI.guardians[4].halo.warn * BOSS_AI.common.tempo)}, au départ des bras (la spirale tourne ensuite à vitesse constante). Bond, Plongée et Prison (phase 2) : pendant toute leur alerte au sol. En phase 2, celles du Halo, du Bond, de la Plongée et de la Prison raccourcissent comme le reste des gestes du gardien.`),
   ];
+  const moves = guardianMoves();
   BIOMES.forEach((B, i) => {
     const b = createBoss(i, 0, 0, 1, B.circle);
     const atks = BOSS_ATK[i] as Record<string, MobAttack>;
@@ -253,8 +345,10 @@ function guardians(): string {
     parts.push(dl([
       ['PV', `${b.maxHp.toLocaleString('fr-FR')}`],
       ['Poids', n(b.heavy)],
+      ['Entre deux attaques', stance(BOSS_AI.guardians[i].move)],
       ['Résistances', Object.entries(b.resist).map(([el, r]) => `${GODS[el as keyof typeof GODS].symbol} ${pct(r)}`).join(' · ')],
     ]));
+    parts.push(table(['Attaque', 'Phase', 'Ce qu’elle fait'], b.moves.map((m) => [`<b>${moves[i][m.id][0]}</b>`, m.p2 ? '2' : '1 et 2', moves[i][m.id][1]])));
     parts.push(table(['Attaque', 'Dégâts de base', `Dégâts subis (×${n(BOSS.dmg)})`], Object.values(atks).map((a) => [a.name, a.dmg, Math.round(a.dmg * BOSS.dmg)])));
   });
   return parts.join('');

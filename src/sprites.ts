@@ -1,96 +1,47 @@
-// « Sprites (démo) » graphic style: renders characters and rooms with the
-// 0x72 DungeonTileset II pixel-art pack (CC0). The hand-drawn style stays the default.
+// Characters, weapons and rooms in pixel art. The creatures and the hero come from the 0x72
+// DungeonTileset II pack (CC0), recoloured for each region; the guardians (guardian-art.ts), the
+// scenery (decor.ts) and the objects (object-art.ts) are drawn in code, in the same pixels.
 import atlasUrl from './assets/0x72/atlas.png';
 import { ATLAS } from './sprite-atlas';
 import { TAU, clamp, hash2, lerp } from './math';
 import type { Enemy } from './enemies';
+import type { EnemyKind } from './data';
 import type { Game } from './game';
 import { FLURRY_GAP, type Player } from './player';
 import type { Room, Trap, Urn } from './room';
-import { BIOMES, type Theme } from './data';
-import { CHAMPION } from './balance';
 import type { Rect } from './math';
+import { CAP, FACE_PX, LOOKS, PIX, capTone, paintFloor, paintPillar, paintWallFace, placeProps, propImage, propLight } from './decor';
+import { GUARDIAN_SCALE, guardianSheet } from './guardian-art';
+import { airLayer, groundLayer, shineLayer } from './layers';
+import { PX, SPEARS, bannerImage, urnImage, wallFountainImage } from './object-art';
+import { Grid, Sheet, newCanvas, recolouredSheet, stamp } from './pixel';
 
-const T = 64; // world tile size (16 px × 4)
-const LEDGE = '#a8927c'; // stone ledge colour of the pack
+const WHITE = '#ffffff';
+const FROST = '#8fe6ff';
+const GOLD = '#ffd24a';
+/** Regions whose containers are barrels rather than pots. */
+const BARRELS = new Set(['forge', 'mine', 'swamp', 'grove']);
+/** Regions built by hands: columns along the back wall. */
+const COLUMNS = new Set(['crypt', 'citadel', 'void']);
+
+interface BlitOpts { flip?: boolean; flat?: string; alpha?: number }
 
 class SpriteStyle {
   ready = false;
-  img: HTMLImageElement | null = null;
-  /** White silhouettes (hit flash) and icy tint, same layout as the atlas. */
-  white: HTMLCanvasElement | null = null;
-  ice: HTMLCanvasElement | null = null;
+  /** the pack */
+  private base: Sheet | null = null;
+  /** recoloured creatures, built on first use */
+  private recoloured = new Map<string, Sheet>();
+  private weapons = new Map<string, HTMLCanvasElement>();
+  private urls = new Map<string, string>();
+  private pillars = new WeakMap<Rect, HTMLCanvasElement>();
   private last = new WeakMap<object, { x: number; y: number; moving: number }>();
-  /** recoloured copies of the atlas, built on first use */
-  private tints = new Map<string, HTMLCanvasElement>();
-
-  /** The atlas multiplied by a colour (keeps shading, unlike a flat silhouette). */
-  private tintSrc(color: string, bright = 0): HTMLCanvasElement | undefined {
-    if (!this.img) return undefined;
-    const key = color + bright;
-    let c = this.tints.get(key);
-    if (!c) { c = colorized(this.img, color, bright); this.tints.set(key, c); }
-    return c;
-  }
-
-  private icons = new Map<string, string>();
-
-  /** Weapon sprite as an image URL (for the HTML menus), at its native pixel size. */
-  weaponIcon(weapon: string): string {
-    const cached = this.icons.get(weapon);
-    if (cached !== undefined) return cached;
-    let url = '';
-    if (this.img) {
-      const f = ATLAS[({ sword: 'weapon_lavish_sword', spear: 'weapon_spear', bow: 'weapon_bow', axe: 'weapon_waraxe' } as Record<string, string>)[weapon] ?? 'weapon_bow'];
-      const c = document.createElement('canvas');
-      if (weapon === 'bow') {
-        // bow with an arrow nocked across it
-        const ar = ATLAS.weapon_arrow;
-        c.width = f[2] + 12;
-        c.height = Math.max(f[3], ar[3]);
-        const x = c.getContext('2d')!;
-        x.drawImage(this.img, f[0], f[1], f[2], f[3], 8, (c.height - f[3]) / 2, f[2], f[3]);
-        x.translate(c.width / 2, c.height / 2);
-        x.rotate(Math.PI / 2);
-        x.drawImage(this.img, ar[0], ar[1], ar[2], ar[3], -ar[2] / 2, -ar[3] / 2 - 2, ar[2], ar[3]);
-      } else {
-        c.width = f[2];
-        c.height = f[3];
-        c.getContext('2d')!.drawImage(this.img, f[0], f[1], f[2], f[3], 0, 0, f[2], f[3]);
-      }
-      url = c.toDataURL();
-    }
-    this.icons.set(weapon, url);
-    return url;
-  }
-
-  /** Boss portrait (first idle frame, recoloured like in game) as an image URL. */
-  bossIcon(biome: number): string {
-    const key = 'boss' + biome;
-    const cached = this.icons.get(key);
-    if (cached !== undefined) return cached;
-    let url = '';
-    const def = BOSS[biome];
-    const f = def && ATLAS[`${def.idle}_f0`];
-    const src = def?.tint ? this.tintSrc(def.tint, def.bright) : this.img;
-    if (f && src) {
-      const c = document.createElement('canvas');
-      c.width = f[2];
-      c.height = f[3];
-      c.getContext('2d')!.drawImage(src, f[0], f[1], f[2], f[3], 0, 0, f[2], f[3]);
-      url = c.toDataURL();
-    }
-    this.icons.set(key, url);
-    return url;
-  }
 
   load(): Promise<void> {
     return new Promise((resolve) => {
       const img = new Image();
       img.onload = () => {
-        this.img = img;
-        this.white = tinted(img, '#ffffff');
-        this.ice = tinted(img, '#8fe6ff');
+        this.base = new Sheet(img, ATLAS);
         this.ready = true;
         resolve();
       };
@@ -100,10 +51,56 @@ class SpriteStyle {
   }
 
   // -------------------------------------------------------------------
-  /** Draws a frame with its bottom-centre at (x, y). */
-  blit(ctx: CanvasRenderingContext2D, name: string, x: number, y: number, scale: number, o: { flip?: boolean; src?: CanvasImageSource; alpha?: number } = {}) {
-    const f = ATLAS[name];
-    if (!f || !this.img) return;
+  // Menus
+  // -------------------------------------------------------------------
+  private url(key: string, make: () => HTMLCanvasElement | null): string {
+    let u = this.urls.get(key);
+    if (u === undefined) { u = make()?.toDataURL() ?? ''; this.urls.set(key, u); }
+    return u;
+  }
+
+  /** Weapon sprite as an image URL, at its native pixel size: the base style's unless told otherwise. */
+  weaponIcon(weapon: string, style = `${weapon}_base`): string {
+    return this.url(style, () => {
+      const im = this.weaponImage(style);
+      if (!im || weapon !== 'bow') return im;
+      // a bow with an arrow nocked across it
+      const ar = this.weaponImage('arrow')!;
+      const c = newCanvas(im.width + 12, Math.max(im.height, ar.height));
+      const x = c.getContext('2d')!;
+      x.drawImage(im, 8, (c.height - im.height) / 2);
+      x.translate(c.width / 2, c.height / 2);
+      x.rotate(Math.PI / 2);
+      x.drawImage(ar, -ar.width / 2, -ar.height / 2 - 2);
+      return c;
+    });
+  }
+
+  /** Portrait of a guardian as an image URL. */
+  bossIcon(biome: number): string {
+    return this.url(`boss${biome}`, () => guardianSheet(biome)?.icon('idle_f0') ?? null);
+  }
+
+  /** Sprite of a weapon style (or of the arrow), blade up. */
+  private weaponImage(id: string): HTMLCanvasElement | null {
+    let c = this.weapons.get(id);
+    if (!c) {
+      const a = WEAPON_ART[id];
+      const made = SPEARS[id] ? SPEARS[id].canvas() : a && this.base ? (a.tint ? recolouredSheet(this.base, [a.sprite], a.tint, a.bright) : this.base).icon(a.sprite) : null;
+      if (!made) return null;
+      c = made;
+      this.weapons.set(id, c);
+    }
+    return c;
+  }
+
+  // -------------------------------------------------------------------
+  // Characters
+  // -------------------------------------------------------------------
+  /** Draws a frame with its bottom-centre at (x, y); `flat`: its silhouette in one colour. */
+  private blit(ctx: CanvasRenderingContext2D, sheet: Sheet, name: string, x: number, y: number, scale: number, o: BlitOpts = {}) {
+    const f = sheet.frames[name];
+    if (!f) return;
     const [sx, sy, sw, sh] = f;
     const w = sw * scale;
     const h = sh * scale;
@@ -112,16 +109,8 @@ class SpriteStyle {
     if (o.alpha !== undefined) ctx.globalAlpha *= o.alpha;
     ctx.translate(x, y);
     if (o.flip) ctx.scale(-1, 1);
-    ctx.drawImage(o.src ?? this.img, sx, sy, sw, sh, -w / 2, -h, w, h);
+    ctx.drawImage(o.flat ? sheet.flat(o.flat) : sheet.img, sx, sy, sw, sh, -w / 2, -h, w, h);
     ctx.restore();
-  }
-
-  /** Same as blit, but the frame is stretched/clipped into a rectangle. */
-  tile(ctx: CanvasRenderingContext2D, name: string, x: number, y: number, w: number, h: number) {
-    const f = ATLAS[name];
-    if (!f || !this.img) return;
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(this.img, f[0], f[1], f[2], f[3], x, y, w, h);
   }
 
   private moving(o: { x: number; y: number }): boolean {
@@ -134,131 +123,168 @@ class SpriteStyle {
     return m.moving > 0;
   }
 
-  // -------------------------------------------------------------------
+  /** Sheet, animations and size of an enemy. */
+  private look(e: Enemy): { sheet: Sheet; idle: string; run: string; scale: number } | null {
+    if (e.kind === 'boss') {
+      const sheet = guardianSheet((e as unknown as { biome: number }).biome);
+      return sheet && { sheet, idle: 'idle', run: 'run', scale: GUARDIAN_SCALE };
+    }
+    const def = CREATURES[e.kind];
+    if (!def || !this.base) return null;
+    let sheet: Sheet | undefined = this.base;
+    if (def.tint) {
+      sheet = this.recoloured.get(e.kind);
+      if (!sheet) {
+        const names = [def.idle, ...(def.run ? [def.run] : [])].flatMap((a) => [0, 1, 2, 3].map((i) => `${a}_f${i}`)).filter((n) => ATLAS[n]);
+        sheet = recolouredSheet(this.base, names, def.tint, def.bright, def.vary);
+        this.recoloured.set(e.kind, sheet);
+      }
+    }
+    // whole multiples only, so that every pixel of the screen has the same size
+    return { sheet, idle: def.idle, run: def.run ?? def.idle, scale: (def.scale ?? PX) + (e.champion ? 1 : 0) };
+  }
+
   /** Draws an enemy's body. */
   drawEnemyBody(ctx: CanvasRenderingContext2D, e: Enemy, g: Game) {
-    const isBoss = e.kind === 'boss';
-    const def = isBoss ? BOSS[(e as unknown as { biome: number }).biome] : ENEMY[e.kind];
-    if (!def) return;
-    const b = e as unknown as { phase?: number };
+    const look = this.look(e);
+    if (!look) return;
+    const { sheet, scale } = look;
     const moving = this.moving(e);
-    const fr = Math.floor(e.anim * (moving ? 10 : 6)) % 4;
-    const base = moving && def.run ? def.run : def.idle;
-    const name = `${base}_f${fr}`;
-    const scale = def.scale * (e.champion ? CHAMPION.scale : e.elite ? 1.15 : 1) * (e.minion ? 0.85 : 1);
+    const name = `${moving ? look.run : look.idle}_f${Math.floor(e.anim * (moving ? 10 : 6)) % 4}`;
     const flip = Math.cos(e.face) < 0;
     const y = e.y + e.r * 0.55 - e.lift;
     const alpha = e.visAlpha;
     if (alpha < 0.98 && e.kind === 'siren') {
       // submerged: only a ripple shows
-      ctx.strokeStyle = `rgba(140,255,230,${0.6 * (1 - alpha) + 0.2})`;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.ellipse(e.x, e.y + 4, 22 + Math.sin(e.anim * 4) * 2, 8, 0, 0, TAU);
-      ctx.stroke();
+      const x = airLayer.ctx;
+      x.strokeStyle = `rgba(140,255,230,${0.6 * (1 - alpha) + 0.2})`;
+      x.lineWidth = PX;
+      x.beginPath();
+      x.ellipse(e.x, e.y + 4, 22 + Math.sin(e.anim * 4) * 2, 9, 0, 0, TAU);
+      x.stroke();
     }
     if (alpha <= 0.02) return;
-    this.blit(ctx, name, e.x, y, scale, { flip, alpha, src: def.tint ? this.tintSrc(def.tint, def.bright) : undefined });
-    if (e.chill > 0 && this.ice) this.blit(ctx, name, e.x, y, scale, { flip, src: this.ice, alpha: alpha * (0.25 + e.chill * 0.08) });
-    if (e.flash > 0 && this.white) this.blit(ctx, name, e.x, y, scale, { flip, src: this.white, alpha: alpha * 0.85 });
-    if (isBoss && (b.phase ?? 1) === 2) {
+    if (e.elite && !e.isBoss) {
+      // elites and champions: a golden outline, one pixel wide
+      const a = alpha * (0.75 + Math.sin(e.anim * 6) * 0.25);
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) this.blit(ctx, sheet, name, e.x + dx * scale, y + dy * scale, scale, { flip, flat: GOLD, alpha: a });
+    }
+    this.blit(ctx, sheet, name, e.x, y, scale, { flip, alpha });
+    if (e.chill > 0) this.blit(ctx, sheet, name, e.x, y, scale, { flip, flat: FROST, alpha: alpha * (0.25 + e.chill * 0.08) });
+    if (e.flash > 0) this.blit(ctx, sheet, name, e.x, y, scale, { flip, flat: WHITE, alpha: alpha * (e.isBoss ? 0.35 : 0.55) });
+    if (e.isBoss && (e as unknown as { phase?: number }).phase === 2) {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      this.blit(ctx, name, e.x, y, scale, { flip, src: this.white ?? undefined, alpha: 0.08 + Math.sin(g.time * 6) * 0.05 });
+      this.blit(ctx, sheet, name, e.x, y, scale, { flip, flat: '#ff5040', alpha: 0.12 + Math.sin(g.time * 6) * 0.08 });
       ctx.restore();
     }
     // the Celestial Knight's frontal shield must stay readable
     if (e.kind === 'knight' && e.state !== 'tired' && e.stun <= 0) {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(160,220,255,0.75)';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(e.x, e.y - e.r, e.r * 1.6, e.face - 1.0, e.face + 1.0);
-      ctx.stroke();
-      ctx.restore();
+      const x = airLayer.ctx;
+      for (const [w, c] of [[9, 'rgba(90,170,255,0.45)'], [PX, 'rgba(225,245,255,0.95)']] as const) {
+        x.strokeStyle = c;
+        x.lineWidth = w;
+        x.beginPath();
+        x.arc(e.x, e.y - e.r, e.r * 1.6, e.face - 1, e.face + 1);
+        x.stroke();
+      }
     }
-    return true;
   }
 
-  // -------------------------------------------------------------------
+  /** The body a fallen enemy leaves for a moment: it tips over, whitens and sinks into the ground. */
+  corpse(e: Enemy): Corpse | null {
+    const look = this.look(e);
+    if (!look || e.visAlpha <= 0.02) return null;
+    return { sheet: look.sheet, frame: `${look.idle}_f0`, scale: look.scale, x: e.x, y: e.y + e.r * 0.55, flip: Math.cos(e.face) < 0, t: 0, dur: e.isBoss ? 1.6 : 0.6 };
+  }
+
+  drawCorpse(ctx: CanvasRenderingContext2D, c: Corpse) {
+    const f = c.sheet.frames[c.frame];
+    if (!f) return;
+    const u = clamp(c.t / c.dur, 0, 1);
+    const fall = Math.min(1, u * 2.2);
+    const w = f[2] * c.scale;
+    const h = f[3] * c.scale;
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.translate(c.x, c.y);
+    // guardians are too big to topple: they only sink
+    if (h < 120) ctx.rotate((c.flip ? 1 : -1) * fall * fall * (Math.PI / 2) * 0.92);
+    if (c.flip) ctx.scale(-1, 1);
+    // the bottom of the body goes first, as if burnt to ash
+    const left = Math.max(1, Math.ceil(f[3] * (1 - Math.max(0, u - 0.35) / 0.65)));
+    ctx.globalAlpha = 1 - Math.max(0, u - 0.6) / 0.4;
+    ctx.drawImage(c.sheet.img, f[0], f[1], f[2], left, -w / 2, -left * c.scale, w, left * c.scale);
+    ctx.globalAlpha *= 0.55 * (1 - fall) + 0.1;
+    ctx.drawImage(c.sheet.flat(WHITE), f[0], f[1], f[2], left, -w / 2, -left * c.scale, w, left * c.scale);
+    ctx.restore();
+  }
+
   drawPlayer(ctx: CanvasRenderingContext2D, p: Player, g: Game) {
+    const sheet = this.base;
+    if (!sheet) return;
     const moving = Math.hypot(p.vx, p.vy) > 25;
     const fr = Math.floor(g.time * (moving ? 12 : 6)) % 4;
     const name = p.hurtFlash > 0 ? 'knight_m_hit_anim_f0' : `knight_m_${moving ? 'run' : 'idle'}_anim_f${fr}`;
     const flip = Math.cos(p.facing) < 0;
-    const S = 3;
-    for (const t of p.trail) {
-      this.blit(ctx, 'knight_m_run_anim_f1', t.x, t.y + 12, S, { flip: Math.cos(t.a) < 0, src: this.ice ?? undefined, alpha: (t.life / 0.22) * 0.5 });
-    }
+    for (const t of p.trail) this.blit(ctx, sheet, 'knight_m_run_anim_f1', t.x, t.y + 12, PX, { flip: Math.cos(t.a) < 0, flat: FROST, alpha: (t.life / 0.22) * 0.5 });
     const blink = p.invuln > 0 && p.dashing <= 0 && Math.floor(g.time * 20) % 2 === 0;
     ctx.save();
     if (blink) ctx.globalAlpha = 0.45;
-    ctx.fillStyle = 'rgba(0,0,0,0.4)';
-    ctx.beginPath();
-    ctx.ellipse(p.x, p.y + 12, 17, 6, 0, 0, TAU);
-    ctx.fill();
     const behind = Math.sin(p.facing) < -0.2;
     if (behind) this.drawWeapon(ctx, p, g);
-    this.blit(ctx, name, p.x, p.y + 14, S, { flip });
-    if (p.hurtFlash > 0 && this.white) this.blit(ctx, name, p.x, p.y + 14, S, { flip, src: this.white, alpha: 0.7 });
+    this.blit(ctx, sheet, name, p.x, p.y + 14, PX, { flip });
+    if (p.hurtFlash > 0) this.blit(ctx, sheet, name, p.x, p.y + 14, PX, { flip, flat: WHITE, alpha: 0.6 });
     if (!behind) this.drawWeapon(ctx, p, g);
     ctx.restore();
-    if (p.charging) {
-      const frac = clamp(p.chargeT / 0.5, 0, 1);
-      const perfect = p.chargeT >= 0.5 && p.chargeT <= 0.66;
-      ctx.strokeStyle = perfect ? '#ffffff' : '#c58bff';
-      ctx.lineWidth = perfect ? 5 : 3.5;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y - 10, 34, -Math.PI / 2, -Math.PI / 2 + TAU * frac);
-      ctx.stroke();
-    }
+  }
+
+  /** Blade-up sprite held at (0, 0) and pointing up, its foot `foot` units below. */
+  private held(ctx: CanvasRenderingContext2D, im: HTMLCanvasElement, s: number, foot: number) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(im, (-im.width * s) / 2, -im.height * s + foot, im.width * s, im.height * s);
   }
 
   /** Sword special: an ember double of the blade orbits the player with a fiery trail. */
-  private drawWhirl(ctx: CanvasRenderingContext2D, p: Player) {
+  private drawWhirl(ctx: CanvasRenderingContext2D, p: Player, blade: HTMLCanvasElement) {
     const reach = p.whirlReach;
     const hilt = 34;
     const cy = p.y - 10;
     const fade = Math.min(1, p.whirlT / 0.15);
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.lineCap = 'butt';
-    ctx.lineWidth = reach - hilt;
-    const segs = 8;
+    const x = shineLayer.ctx;
+    x.lineWidth = reach - hilt;
+    const segs = 6;
     for (let i = 0; i < segs; i++) {
       const a1 = p.whirlAng - (i / segs) * 1.5;
-      const a0 = p.whirlAng - ((i + 1) / segs) * 1.5;
-      ctx.strokeStyle = `rgba(255,150,70,${0.22 * (1 - i / segs) * fade})`;
-      ctx.beginPath();
-      ctx.arc(p.x, cy, (reach + hilt) / 2, a0, a1);
-      ctx.stroke();
+      x.strokeStyle = `rgba(255,140,60,${0.4 * (1 - i / segs) * fade})`;
+      x.beginPath();
+      x.arc(p.x, cy, (reach + hilt) / 2, a1 - 1.5 / segs, a1);
+      x.stroke();
     }
-    ctx.restore();
-    const f = ATLAS.weapon_lavish_sword;
-    const s = (reach - hilt + 10) / f[3];
     ctx.save();
     ctx.globalAlpha *= fade * 0.85;
     ctx.globalCompositeOperation = 'lighter';
     ctx.translate(p.x + Math.cos(p.whirlAng) * hilt, cy + Math.sin(p.whirlAng) * hilt);
     ctx.rotate(p.whirlAng + Math.PI / 2);
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(this.img!, f[0], f[1], f[2], f[3], (-f[2] * s) / 2, -f[3] * s + 10, f[2] * s, f[3] * s);
+    this.held(ctx, blade, Math.max(PX, Math.round((reach - hilt + 10) / blade.height)), 10);
     ctx.restore();
   }
 
-  /** Hache du Ressac in flight, spinning (rot in rad). */
-  drawAxe(ctx: CanvasRenderingContext2D, x: number, y: number, rot: number) {
-    const f = ATLAS.weapon_waraxe;
-    const s = 2.6;
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(rot);
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(this.img!, f[0], f[1], f[2], f[3], (-f[2] * s) / 2, (-f[3] * s) / 2, f[2] * s, f[3] * s);
-    ctx.restore();
+  /** An axe in flight, spinning (rot in rad). */
+  drawAxe(ctx: CanvasRenderingContext2D, x: number, y: number, rot: number, style: string) {
+    const im = this.weaponImage(style) ?? this.weaponImage('axe_base');
+    if (im) stamp(ctx, im, x, y, PX, rot);
+  }
+
+  /** An arrow pointing toward `ang`. */
+  drawArrow(ctx: CanvasRenderingContext2D, x: number, y: number, ang: number) {
+    const im = this.weaponImage('arrow');
+    if (im) stamp(ctx, im, x, y, 2, ang + Math.PI / 2);
   }
 
   private drawWeapon(ctx: CanvasRenderingContext2D, p: Player, g: Game) {
+    const im = this.weaponImage(p.style.id) ?? this.weaponImage(`${p.weapon}_base`);
+    if (!im) return;
     const a = p.atk;
     let ang = p.facing;
     let ext = 0;
@@ -272,7 +298,7 @@ class SpriteStyle {
         const t = clamp(a.t / Math.max(0.01, a.hitAt * 1.6), 0, 1);
         ang = a.ang + (a.combo === 1 ? -1 : 1) * lerp(-1.4, 1.4, t);
       }
-      if (p.whirlT > 0) this.drawWhirl(ctx, p);
+      if (p.whirlT > 0) this.drawWhirl(ctx, p, im);
     } else if (p.weapon === 'spear') {
       if (a && (a.kind === 'thrust' || a.kind === 'dashStrike')) ext = Math.sin(clamp(a.t / a.dur, 0, 1) * Math.PI) * 30;
       if (a && a.kind === 'flurry') {
@@ -283,366 +309,244 @@ class SpriteStyle {
       }
       if (a && a.kind === 'spin') ang = a.ang + (a.t / a.dur) * TAU * 1.2;
     }
-    const hx = p.x + Math.cos(ang) * (10 + ext);
-    const hy = p.y - 10 + Math.sin(ang) * (10 + ext);
     ctx.save();
-    ctx.translate(hx, hy);
+    ctx.translate(p.x + Math.cos(ang) * (10 + ext), p.y - 10 + Math.sin(ang) * (10 + ext));
+    ctx.imageSmoothingEnabled = false;
     if (p.weapon === 'bow') {
       ctx.rotate(ang);
-      const f = ATLAS.weapon_bow;
-      ctx.imageSmoothingEnabled = false;
       // the bow sprite is vertical: draw it standing at the hand, facing the aim
-      ctx.drawImage(this.img!, f[0], f[1], f[2], f[3], 4, -f[3] * 1.5, f[2] * 3, f[3] * 3);
-      if (p.charging) {
-        const pull = clamp(p.chargeT / 0.5, 0, 1) * 12;
-        const ar = ATLAS.weapon_arrow;
+      ctx.drawImage(im, 4, (-im.height * PX) / 2, im.width * PX, im.height * PX);
+      const arrow = p.charging && this.weaponImage('arrow');
+      if (arrow) {
         ctx.rotate(Math.PI / 2);
-        ctx.drawImage(this.img!, ar[0], ar[1], ar[2], ar[3], -ar[2] * 1.5, -ar[3] * 3 - 14 + pull, ar[2] * 3, ar[3] * 3);
+        this.held(ctx, arrow, PX, -14 + clamp(p.chargeT / 0.5, 0, 1) * 12);
       }
     } else {
       // blade sprites point up: rotate so that "up" follows the aim
       ctx.rotate(ang + Math.PI / 2);
-      const name = p.weapon === 'sword' ? 'weapon_lavish_sword' : p.weapon === 'axe' ? 'weapon_waraxe' : 'weapon_spear';
-      const f = ATLAS[name];
-      const s = p.weapon === 'spear' ? 3 : 2.6;
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(this.img!, f[0], f[1], f[2], f[3], (-f[2] * s) / 2, -f[3] * s + 10, f[2] * s, f[3] * s);
+      this.held(ctx, im, PX, 10);
     }
     ctx.restore();
-    void g;
   }
 
   // -------------------------------------------------------------------
-  renderRoom(room: Room, W: number, FACE: number) {
-    const cw = room.w + 2 * W;
-    const ch = room.h + 2 * W;
-    const c = document.createElement('canvas');
-    c.width = cw;
-    c.height = ch;
+  // Rooms
+  // -------------------------------------------------------------------
+  /** Paints the room once, one pixel for PIX world units, and lists its lights and wall ornaments. */
+  renderRoom(room: Room, faceH: number) {
+    const { theme } = room.B;
+    const { seed } = room;
+    const w = Math.round(room.w / PIX);
+    const h = Math.round(room.h / PIX);
+    const F = Math.round(faceH / PIX);
+    const c = newCanvas(w + 2 * CAP, h + F + 2 * CAP);
     const ctx = c.getContext('2d')!;
     ctx.imageSmoothingEnabled = false;
-    ctx.translate(W, W);
-    ctx.fillStyle = '#0e0a10';
-    ctx.fillRect(-W, -W, cw, ch);
-    const H = (a: number, b: number) => hash2(a, b, room.seed);
-    // floor
-    const cols = Math.ceil(room.w / T);
-    const rows = Math.ceil(room.h / T);
-    for (let j = 0; j < rows; j++) {
-      for (let i = 0; i < cols; i++) {
-        const n = H(i, j);
-        const name = n < 0.72 ? 'floor_1' : `floor_${2 + Math.floor(H(i + 9, j + 3) * 7)}`;
-        this.tile(ctx, name, i * T, j * T, T, T);
-      }
-    }
-    // biome colouring of the shared dungeon palette
-    ctx.save();
-    ctx.globalCompositeOperation = 'multiply';
-    const B = BIOMES[room.biome];
-    const theme: Theme = B.theme;
-    ctx.fillStyle = B.tint;
-    ctx.fillRect(0, 0, room.w, room.h);
-    ctx.restore();
-    if (B.wash) {
+    // the walls seen from above, all around
+    ctx.drawImage(new Grid(c.width, c.height).fill((px, py) => {
+      const x = px - CAP;
+      const y = py - CAP - F;
+      const dx = Math.max(-1 - x, x - w);
+      const dy = Math.max(-F - 1 - y, y - h);
+      const d = Math.max(dx, dy);
+      return d < 0 ? 0 : capTone(theme, d, dx > dy ? y + 900 : x + 900, seed);
+    }).canvas(), 0, 0);
+    ctx.translate(CAP, CAP + F);
+    ctx.drawImage(paintFloor(theme, w, h, seed), 0, 0);
+    ctx.drawImage(paintWallFace(theme, w, F, seed), 0, -F);
+    // shadows of the pillars, cast to the right and down
+    ctx.fillStyle = 'rgba(0,0,0,0.38)';
+    room.glows = [];
+    room.obstacles.forEach((o, i) => {
+      const ow = Math.round(o.w / PIX);
+      const od = Math.round(o.h / PIX);
+      ctx.fillRect(Math.round(o.x / PIX) + 2, Math.round(o.y / PIX) + 2, ow, od);
+      this.pillars.set(o, paintPillar(theme, ow, od, seed + i * 7));
+      const light = theme === 'forge' ? '#ff7a2a' : theme === 'void' ? '#9a5cf0' : '';
+      if (light) room.glows.push({ x: o.x + o.w / 2, y: o.y + o.h / 2, r: Math.max(o.w, o.h) * 0.75 + 70, color: light, a: 0.4 });
+    });
+    const clear = (x: number, y: number) => room.isFree(x, y, 18)
+      && !room.traps.some((t) => x > t.x - 24 && x < t.x + t.s + 24 && y > t.y - 24 && y < t.y + t.s + 24);
+    for (const p of placeProps(theme, room.w, room.h, seed, clear)) {
+      const im = propImage(p.id);
       ctx.save();
-      ctx.globalCompositeOperation = 'screen';
-      ctx.fillStyle = B.wash;
-      ctx.fillRect(0, 0, room.w, room.h);
+      ctx.translate(Math.round(p.x / PIX), Math.round(p.y / PIX));
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.fillRect(-Math.floor(im.width / 2) + 1, Math.floor(im.height / 2) - 1, im.width - 1, 2);
+      if (p.flip) ctx.scale(-1, 1);
+      const l = propLight(p.id);
+      // duller than what matters: enemies, pickups, projectiles
+      if (!l) ctx.globalAlpha = 0.72;
+      ctx.drawImage(im, -Math.floor(im.width / 2), -Math.floor(im.height / 2));
       ctx.restore();
+      if (l) room.glows.push({ x: p.x, y: p.y, r: 90, color: l, a: 0.5 });
     }
-    if (theme === 'swamp' || theme === 'garden') {
-      // murky puddles and moss
-      ctx.save();
-      for (let k = 0; k < 9; k++) {
-        const x = 80 + H(k, 71) * (room.w - 160);
-        const y = 100 + H(k, 72) * (room.h - 200);
-        const r = 36 + H(k, 73) * 70;
-        ctx.fillStyle = theme === 'swamp' ? 'rgba(70,90,30,0.5)' : 'rgba(60,100,30,0.35)';
-        ctx.beginPath();
-        ctx.ellipse(x, y, r, r * 0.5, 0, 0, TAU);
-        ctx.fill();
-      }
-      ctx.restore();
-    }
-    if (theme === 'void' || theme === 'grove') {
-      // faint specks of light on the floor
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      for (let k = 0; k < 40; k++) {
-        ctx.fillStyle = theme === 'void' ? 'rgba(180,120,255,0.3)' : 'rgba(160,200,255,0.22)';
-        ctx.fillRect(Math.round(H(k, 80) * room.w / 4) * 4, Math.round(H(k, 81) * room.h / 4) * 4, 4, 4);
-      }
-      ctx.restore();
-    }
-    if (theme === 'abyss') {
-      ctx.save();
-      for (let k = 0; k < 7; k++) {
-        const x = 80 + H(k, 41) * (room.w - 160);
-        const y = 100 + H(k, 42) * (room.h - 200);
-        const r = 40 + H(k, 43) * 60;
-        ctx.fillStyle = 'rgba(30,120,125,0.45)';
-        ctx.beginPath();
-        ctx.ellipse(x, y, r, r * 0.5, 0, 0, TAU);
-        ctx.fill();
-        ctx.fillStyle = 'rgba(150,255,230,0.25)';
-        ctx.fillRect(Math.round((x - r * 0.4) / 4) * 4, Math.round((y - r * 0.15) / 4) * 4, Math.round(r * 0.3 / 4) * 4, 4);
-      }
-      ctx.globalCompositeOperation = 'lighter';
-      for (let k = 0; k < 30; k++) {
-        ctx.fillStyle = 'rgba(90,255,215,0.35)';
-        ctx.fillRect(Math.round(H(k, 50) * room.w / 4) * 4, Math.round(H(k, 51) * room.h / 4) * 4, 4, 4);
-      }
-      ctx.restore();
-    }
-    if (theme === 'frost') {
-      ctx.save();
-      for (let k = 0; k < 26; k++) {
-        const side = k % 3;
-        const x = side === 0 ? H(k, 60) * 40 : side === 1 ? room.w - H(k, 60) * 40 : H(k, 61) * room.w;
-        const y = side === 2 ? 10 + H(k, 62) * 30 : 100 + H(k, 63) * (room.h - 150);
-        const r = 18 + H(k, 64) * 24;
-        ctx.fillStyle = '#f2f8ff';
-        ctx.beginPath();
-        ctx.ellipse(x, y, r, r * 0.5, 0, 0, TAU);
-        ctx.fill();
-      }
-      ctx.restore();
-    }
-    if (theme === 'forge') {
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      for (let k = 0; k < 6; k++) {
-        const x = H(k, 41) * room.w;
-        const y = H(k, 42) * room.h;
-        const gr = ctx.createRadialGradient(x, y, 0, x, y, 150);
-        gr.addColorStop(0, 'rgba(255,80,20,0.16)');
-        gr.addColorStop(1, 'rgba(255,40,0,0)');
-        ctx.fillStyle = gr;
-        ctx.fillRect(x - 150, y - 150, 300, 300);
-      }
-      ctx.restore();
-    }
-    // scattered props
-    for (let k = 0; k < 14; k++) {
-      const x = 40 + H(k, 11) * (room.w - 80);
-      const y = 60 + H(k, 12) * (room.h - 120);
-      if (B.prop === 'skull') this.blit(ctx, 'skull', x, y + 16, 2, { alpha: 0.85 });
-      else if (B.prop === 'hole' && k < 5) this.blit(ctx, 'hole', x, y + 32, 2, { alpha: 0.8 });
-    }
-    // soft shadows: along walls and under obstacles
-    const ao = (x: number, y: number, w: number, h: number, x2: number, y2: number) => {
-      const gr = ctx.createLinearGradient(x, y, x2, y2);
-      gr.addColorStop(0, 'rgba(0,0,0,0.55)');
-      gr.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = gr;
-      ctx.fillRect(x, y, w, h);
-    };
-    ao(0, 0, room.w, 80, 0, 80);
-    ao(0, 0, 40, room.h, 40, 0);
-    ao(room.w - 40, 0, 40, room.h, room.w - 40 + 40, 0);
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    for (const o of room.obstacles) ctx.fillRect(o.x + 8, o.y + 8, o.w, o.h);
-    // top wall: crenellated top + brick face
-    for (let x = -W; x < room.w + W; x += T) {
-      this.tile(ctx, 'wall_top_mid', x, -FACE - T, T, T);
-      const n = H(Math.floor(x / T) + 50, 7);
-      const name = n < 0.08 ? 'wall_hole_1' : n < 0.14 ? 'wall_hole_2' : 'wall_mid';
-      this.tile(ctx, name, x, -FACE, T, FACE);
-    }
-    ctx.fillStyle = '#0e0a10';
-    ctx.fillRect(-W, -W, cw, W - FACE - T + 4);
-    // banners and fountains on the wall
-    for (let x = 10 + 225; x < room.w - 60; x += 300) this.tile(ctx, B.banner, x - T / 2, -FACE + 4, T, T);
-    if (room.kind !== 'boss') {
-      const fx = Math.floor(room.w / T / 2) * T - (theme === 'citadel' ? 3 : 2) * T;
-      const col = B.fountain;
-      if (fx > 0) {
-        this.tile(ctx, 'wall_fountain_top_1', fx, -FACE - T, T, T);
-        this.tile(ctx, `wall_fountain_mid_${col}_anim_f0`, fx, -FACE, T, FACE);
-      }
-    }
-    // side walls
-    ctx.fillStyle = '#1a1420';
-    ctx.fillRect(-W, -FACE, W, room.h + FACE);
-    ctx.fillRect(room.w, -FACE, W, room.h + FACE);
-    // side walls are seen from above: dark top with a stone ledge on the inner edge
-    ctx.fillStyle = LEDGE;
-    ctx.fillRect(-8, -FACE - 8, 8, room.h + FACE + 8);
-    ctx.fillRect(room.w, -FACE - 8, 8, room.h + FACE + 8);
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(-10, -FACE - 8, 2, room.h + FACE + 8);
-    ctx.fillRect(room.w + 8, -FACE - 8, 2, room.h + FACE + 8);
+    if (theme === 'forge') for (let x = 66; x < w; x += 75) room.glows.push({ x: x * PIX, y: -20, r: 130, color: '#ff8a30', a: 0.55 });
     room.base = c;
-
-    // overlay: bottom wall
-    const o = document.createElement('canvas');
-    o.width = cw;
-    o.height = W + 30;
-    const octx = o.getContext('2d')!;
-    octx.imageSmoothingEnabled = false;
-    octx.fillStyle = '#0e0a10';
-    octx.fillRect(0, 30, cw, W);
-    octx.fillStyle = LEDGE;
-    octx.fillRect(W - 8, 30, room.w + 16, 8);
-    const og = octx.createLinearGradient(0, 0, 0, 30);
-    og.addColorStop(0, 'rgba(0,0,0,0)');
-    og.addColorStop(1, 'rgba(0,0,0,0.45)');
-    octx.fillStyle = og;
-    octx.fillRect(W, 0, room.w, 30);
+    // the near wall is drawn again over the characters
+    const o = newCanvas(c.width, CAP);
+    o.getContext('2d')!.drawImage(c, 0, -(c.height - CAP));
     room.overlay = o;
-  }
 
-  drawPillar(ctx: CanvasRenderingContext2D, o: Rect, PILLAR_H: number) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(o.x, o.y - PILLAR_H, o.w, o.h + PILLAR_H);
-    ctx.clip();
-    for (let x = o.x; x < o.x + o.w; x += T) this.tile(ctx, 'wall_mid', x, o.y + o.h - PILLAR_H, T, PILLAR_H);
-    ctx.restore();
-    // top of the block: dark, framed by a stone ledge
-    ctx.fillStyle = '#17121b';
-    ctx.fillRect(o.x, o.y - PILLAR_H, o.w, o.h);
-    ctx.strokeStyle = LEDGE;
-    ctx.lineWidth = 8;
-    ctx.strokeRect(o.x + 4, o.y - PILLAR_H + 4, o.w - 8, o.h - 8);
-    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(o.x, o.y - PILLAR_H, o.w, o.h + PILLAR_H);
-  }
-
-  drawUrn(ctx: CanvasRenderingContext2D, u: Urn) {
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    ctx.beginPath();
-    ctx.ellipse(u.x, u.y + 8, 15, 6, 0, 0, TAU);
-    ctx.fill();
-    this.blit(ctx, 'crate', u.x, u.y + 10, 2.2);
-  }
-
-  drawTrap(ctx: CanvasRenderingContext2D, t: Trap, time: number) {
-    const f = t.state === 'up' ? 3 : t.state === 'warn' ? (Math.floor(time * 16) % 2 ? 1 : 0) : t.state === 'cool' ? 2 : 0;
-    this.tile(ctx, `floor_spikes_anim_f${f}`, t.x, t.y, t.s, t.s);
-    if (t.state === 'warn') {
-      ctx.strokeStyle = '#ff4040';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(t.x + 3, t.y + 3, t.s - 6, t.s - 6);
+    // on the back wall: columns, banners, and a fountain where fights take place
+    const T = LOOKS[theme].wall;
+    room.ornaments = [];
+    if (COLUMNS.has(theme)) {
+      const col = this.wallColumn(theme, T[3]);
+      if (col) for (let x = 85; x < room.w - 40; x += 300) room.ornaments.push({ x, y: 8, half: 32, frames: [col] });
     }
+    for (let x = 235; x < room.w - 60; x += 300) room.ornaments.push({ x, y: -10, half: 24, frames: [bannerImage(room.B.accent)] });
+    if (room.kind !== 'boss') {
+      // between a banner and a column
+      const x = 310 + 300 * Math.floor(hash2(1, 9, seed) * Math.floor((room.w - 90) / 300));
+      room.ornaments.push({ x, y: 40, half: 40, frames: [0, 1, 2, 3].map((f) => wallFountainImage(T, room.B.fountain === 'red', f)) });
+    }
+  }
+
+  /** A column of the pack, shortened to the height of the wall and in the colour of its stone. */
+  private wallColumn(theme: string, tone: string): HTMLCanvasElement | null {
+    const key = `column|${theme}`;
+    let c = this.weapons.get(key);
+    if (!c) {
+      const im = this.base && recolouredSheet(this.base, ['column'], tone, 0.12).icon('column');
+      if (!im) return null;
+      c = newCanvas(16, 26);
+      const x = c.getContext('2d')!;
+      x.drawImage(im, 0, 4, 16, 17, 0, 0, 16, 17);
+      x.drawImage(im, 0, 29, 16, 9, 0, 17, 16, 9);
+      this.weapons.set(key, c);
+    }
+    return c;
+  }
+
+  drawPillar(ctx: CanvasRenderingContext2D, o: Rect) {
+    const im = this.pillars.get(o);
+    if (!im) return;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(im, o.x + (o.w - im.width * PIX) / 2, o.y + o.h - (im.height - FACE_PX) * PIX - FACE_PX * PIX, im.width * PIX, im.height * PIX);
+  }
+
+  drawUrn(ctx: CanvasRenderingContext2D, u: Urn, room: Room) {
+    const im = urnImage(room.B.rubble, BARRELS.has(room.B.theme));
+    stamp(ctx, im, u.x, u.y + 12 - (im.height * PX) / 2, PX);
+  }
+
+  drawTrap(ctx: CanvasRenderingContext2D, t: Trap, time: number, room: Room) {
+    const f = t.state === 'up' ? 3 : t.state === 'warn' ? (Math.floor(time * 16) % 2 ? 1 : 0) : t.state === 'cool' ? 2 : 0;
+    const key = `spikes|${room.B.theme}`;
+    let sheet = this.recoloured.get(key);
+    if (!sheet) {
+      if (!this.base) return;
+      sheet = recolouredSheet(this.base, [0, 1, 2, 3].map((i) => `floor_spikes_anim_f${i}`), LOOKS[room.B.theme].floor[4], 0.08);
+      this.recoloured.set(key, sheet);
+    }
+    this.blit(ctx, sheet, `floor_spikes_anim_f${f}`, t.x + t.s / 2, t.y + t.s, t.s / 16);
+    const x = groundLayer.ctx;
+    x.lineWidth = PX;
+    x.strokeStyle = t.state === 'warn' ? '#ff4040' : 'rgba(20,10,14,0.7)';
+    x.strokeRect(t.x + 1.5, t.y + 1.5, t.s - 3, t.s - 3);
   }
 
   drawCoin(ctx: CanvasRenderingContext2D, x: number, y: number, time: number) {
-    this.blit(ctx, `coin_anim_f${Math.floor(time * 10 + x) % 4}`, x, y, 2.5);
+    if (this.base) this.blit(ctx, this.base, `coin_anim_f${Math.floor(time * 10 + x) % 4}`, x, y, PX);
   }
 
   drawFlask(ctx: CanvasRenderingContext2D, x: number, y: number) {
-    this.blit(ctx, 'flask_big_red', x, y, 2.2);
+    if (this.base) this.blit(ctx, this.base, 'flask_big_red', x, y, 2);
+  }
+
+  /** The chest a room's reward comes out of, `t` seconds after it appeared. */
+  drawChest(ctx: CanvasRenderingContext2D, x: number, y: number, t: number) {
+    if (this.base) this.blit(ctx, this.base, `chest_full_open_anim_f${clamp(Math.floor((t - 0.15) * 9), 0, 2)}`, x, y, PX);
   }
 }
 
-interface SpriteDef { idle: string; run?: string; scale: number; single?: boolean; tint?: string; bright?: number }
+export interface Corpse { sheet: Sheet; frame: string; scale: number; x: number; y: number; flip: boolean; t: number; dur: number }
 
-// Enemy kind → sprite. Each biome uses its own creatures.
-const ENEMY: Record<string, SpriteDef> = {
+interface SpriteDef { idle: string; run?: string; scale?: number; tint?: string; bright?: number; vary?: number }
+
+const anim = (n: string, o: Omit<SpriteDef, 'idle' | 'run'> = {}): SpriteDef => ({ idle: `${n}_idle_anim`, run: `${n}_run_anim`, ...o });
+const single = (n: string, o: Omit<SpriteDef, 'idle' | 'run'> = {}): SpriteDef => ({ idle: `${n}_anim`, ...o });
+
+/** Enemy kind → sprite. Each region has its own creatures; `scale`: world units per pixel (PX by default). */
+export const CREATURES: Record<EnemyKind, SpriteDef> = {
   // supports
-  shaman: { idle: 'orc_shaman_idle_anim', run: 'orc_shaman_run_anim', scale: 3 },
-  horn: { idle: 'dwarf_m_idle_anim', run: 'dwarf_m_run_anim', scale: 2.8 },
+  shaman: anim('orc_shaman'),
+  horn: anim('dwarf_m'),
   // Catacombes
-  shade: { idle: 'ice_zombie_anim', scale: 3.2, single: true },
-  archer: { idle: 'skelet_idle_anim', run: 'skelet_run_anim', scale: 3.4 },
-  skeleton: { idle: 'skelet_idle_anim', run: 'skelet_run_anim', scale: 3 },
-  necro: { idle: 'necromancer_anim', scale: 3.2, single: true },
-  brute: { idle: 'big_zombie_idle_anim', run: 'big_zombie_run_anim', scale: 2.4 },
+  shade: single('ice_zombie', { tint: '#7a78c8' }),
+  archer: anim('skelet'),
+  skeleton: anim('skelet', { tint: '#c09a50', bright: -0.25 }),
+  necro: single('necromancer'),
+  brute: anim('big_zombie'),
   // Fournaise
-  charger: { idle: 'chort_idle_anim', run: 'chort_run_anim', scale: 3.2 },
-  bomber: { idle: 'imp_idle_anim', run: 'imp_run_anim', scale: 3 },
-  salamander: { idle: 'lizard_m_idle_anim', run: 'lizard_m_run_anim', scale: 2.6 },
-  golem: { idle: 'ogre_idle_anim', run: 'ogre_run_anim', scale: 2.5 },
-  magmalet: { idle: 'tiny_slug_anim', scale: 3, single: true },
+  charger: anim('chort'),
+  bomber: anim('imp'),
+  salamander: anim('lizard_m', { tint: '#e8702a', bright: 0.06 }),
+  golem: anim('ogre', { tint: '#c8502a', vary: 0.1 }),
+  magmalet: single('tiny_slug', { tint: '#ff7a2a', bright: 0.1 }),
   // Citadelle
-  knight: { idle: 'masked_orc_idle_anim', run: 'masked_orc_run_anim', scale: 3 },
-  seraph: { idle: 'angel_idle_anim', run: 'angel_run_anim', scale: 3.6 },
-  diver: { idle: 'elf_f_idle_anim', run: 'elf_f_run_anim', scale: 2.6 },
-  prism: { idle: 'wizzard_m_idle_anim', run: 'wizzard_m_run_anim', scale: 2.8 },
+  knight: anim('masked_orc', { tint: '#c8a858', bright: 0.1 }),
+  seraph: anim('angel'),
+  diver: anim('elf_f'),
+  prism: anim('wizzard_m'),
   // Abysses
-  toad: { idle: 'swampy_anim', scale: 3.2, single: true },
-  jelly: { idle: 'muddy_anim', scale: 3, single: true, tint: '#20e0c0', bright: 0.15 },
-  crab: { idle: 'goblin_idle_anim', run: 'goblin_run_anim', scale: 3.2, tint: '#ff5a2a' },
-  siren: { idle: 'lizard_f_idle_anim', run: 'lizard_f_run_anim', scale: 2.6, tint: '#20c8b0' },
-  polyp: { idle: 'tiny_slug_anim', scale: 2.6, single: true, tint: '#20e0c0', bright: 0.2 },
+  toad: single('swampy', { tint: '#a8a040' }),
+  jelly: single('muddy', { tint: '#e080c8', bright: 0.24 }),
+  crab: anim('goblin', { tint: '#ff5a2a' }),
+  siren: anim('lizard_f', { tint: '#20c8b0' }),
+  polyp: single('tiny_slug', { tint: '#e07aa0', bright: 0.12 }),
   // Cimes de Givre
-  wolf: { idle: 'chort_idle_anim', run: 'chort_run_anim', scale: 3, tint: '#6ab0ff', bright: 0.35 },
-  wisp: { idle: 'ice_zombie_anim', scale: 3, single: true },
-  sentinel: { idle: 'wizzard_f_idle_anim', run: 'wizzard_f_run_anim', scale: 2.8, tint: '#4ab8ff', bright: 0.25 },
-  yeti: { idle: 'big_zombie_idle_anim', run: 'big_zombie_run_anim', scale: 2.4, tint: '#8ac8ff', bright: 0.5 },
-  pup: { idle: 'tiny_zombie_idle_anim', run: 'tiny_zombie_run_anim', scale: 3, tint: '#6ab0ff', bright: 0.35 },
+  wolf: anim('chort', { tint: '#6ab0ff', bright: 0.2 }),
+  wisp: single('ice_zombie'),
+  sentinel: anim('wizzard_f', { tint: '#4ab8ff', bright: 0.15 }),
+  yeti: anim('big_zombie', { tint: '#a8d0f0', bright: 0.3 }),
+  pup: anim('tiny_zombie', { tint: '#6ab0ff', bright: 0.2 }),
   // Jardins Putrides
-  pumpkin: { idle: 'pumpkin_dude_idle_anim', run: 'pumpkin_dude_run_anim', scale: 3 },
-  sporecap: { idle: 'slug_anim', scale: 3.6, single: true, tint: '#b8d070', bright: 0.1 },
-  gardener: { idle: 'dwarf_f_idle_anim', run: 'dwarf_f_run_anim', scale: 2.8, tint: '#8a9a40' },
-  thornling: { idle: 'tiny_zombie_idle_anim', run: 'tiny_zombie_run_anim', scale: 2.6, tint: '#6ad040', bright: 0.1 },
+  pumpkin: anim('pumpkin_dude'),
+  sporecap: single('slug', { scale: 4, tint: '#c8a0c0', bright: 0.1 }),
+  gardener: anim('dwarf_f', { tint: '#8a9a40' }),
+  thornling: anim('tiny_zombie', { tint: '#6ad040', bright: 0.05 }),
   // Mines Hurlantes
-  sapper: { idle: 'wogol_idle_anim', run: 'wogol_run_anim', scale: 3 },
-  burrower: { idle: 'imp_idle_anim', run: 'imp_run_anim', scale: 3, tint: '#a08060' },
-  foreman: { idle: 'orc_warrior_idle_anim', run: 'orc_warrior_run_anim', scale: 3.4 },
-  crossbow: { idle: 'knight_f_idle_anim', run: 'knight_f_run_anim', scale: 2.8, tint: '#c0a070' },
+  sapper: anim('wogol'),
+  burrower: anim('imp', { tint: '#b08a5a' }),
+  foreman: anim('orc_warrior', { scale: 4 }),
+  crossbow: anim('knight_f', { tint: '#c0a070' }),
   // Bourbier Pestilentiel
-  plaguedoc: { idle: 'doc_idle_anim', run: 'doc_run_anim', scale: 2.8, tint: '#9a70c0' },
-  bloater: { idle: 'big_zombie_idle_anim', run: 'big_zombie_run_anim', scale: 2.4, tint: '#8aa040' },
-  witch: { idle: 'lizard_f_idle_anim', run: 'lizard_f_run_anim', scale: 2.6, tint: '#a060d0' },
-  leech: { idle: 'tiny_slug_anim', scale: 2.6, single: true, tint: '#c03040' },
+  plaguedoc: anim('doc', { tint: '#9a70c0' }),
+  bloater: anim('big_zombie', { tint: '#8aa040' }),
+  witch: anim('lizard_f', { tint: '#a060d0' }),
+  leech: single('tiny_slug', { tint: '#c03040' }),
   // Bois d'Ombrelune
-  ranger: { idle: 'elf_m_idle_anim', run: 'elf_m_run_anim', scale: 2.8 },
-  dryad: { idle: 'wizzard_f_idle_anim', run: 'wizzard_f_run_anim', scale: 2.8, tint: '#60c070', bright: 0.1 },
-  treant: { idle: 'big_zombie_idle_anim', run: 'big_zombie_run_anim', scale: 2.5, tint: '#8a6a40' },
-  moth: { idle: 'angel_idle_anim', run: 'angel_run_anim', scale: 2.6, tint: '#c8b8ff', bright: 0.3 },
+  ranger: anim('elf_m'),
+  dryad: anim('wizzard_f', { tint: '#60c070', bright: 0.05 }),
+  treant: anim('big_zombie', { tint: '#8a6a40' }),
+  moth: anim('angel', { tint: '#c8b8ff', bright: 0.15 }),
   // Néant Murmurant
-  voidimp: { idle: 'imp_idle_anim', run: 'imp_run_anim', scale: 3, tint: '#6a3aa0', bright: 0.1 },
-  blob: { idle: 'muddy_anim', scale: 4.2, single: true, tint: '#7a40c0', bright: 0.1 },
-  splitling: { idle: 'muddy_anim', scale: 2.4, single: true, tint: '#9a60e0', bright: 0.15 },
-  astromancer: { idle: 'wizzard_m_idle_anim', run: 'wizzard_m_run_anim', scale: 2.8, tint: '#8a50ff', bright: 0.1 },
+  voidimp: anim('imp', { tint: '#8a4ad0', bright: 0.05 }),
+  blob: single('muddy', { scale: 4, tint: '#7a40c0', bright: 0.12 }),
+  splitling: single('muddy', { scale: 2, tint: '#9a60e0', bright: 0.18 }),
+  astromancer: anim('wizzard_m', { tint: '#8a50ff', bright: 0.05 }),
 };
 
-const BOSS: SpriteDef[] = [
-  { idle: 'necromancer_anim', scale: 6, single: true }, // Morthra
-  { idle: 'big_demon_idle_anim', run: 'big_demon_run_anim', scale: 4.2 }, // Vulkar
-  { idle: 'big_zombie_idle_anim', run: 'big_zombie_run_anim', scale: 4, tint: '#20d0b8', bright: 0.1 }, // Nérëa
-  { idle: 'big_demon_idle_anim', run: 'big_demon_run_anim', scale: 4.2, tint: '#5aa8ff', bright: 0.3 }, // Hrimgar
-  { idle: 'ogre_idle_anim', run: 'ogre_run_anim', scale: 4 }, // Aethon
-  { idle: 'ogre_idle_anim', run: 'ogre_run_anim', scale: 4.2, tint: '#7aa83a' }, // Gorgoth
-  { idle: 'big_demon_idle_anim', run: 'big_demon_run_anim', scale: 4.2, tint: '#c8963c' }, // Gromm
-  { idle: 'doc_idle_anim', run: 'doc_run_anim', scale: 6 }, // Malvoisin
-  { idle: 'angel_idle_anim', run: 'angel_run_anim', scale: 6.4, tint: '#c8d8ff', bright: 0.3 }, // Lunelle
-  { idle: 'big_demon_idle_anim', run: 'big_demon_run_anim', scale: 4.4, tint: '#6a3ab0', bright: 0.1 }, // Nyxar
-];
-
-function tinted(img: HTMLImageElement, color: string): HTMLCanvasElement {
-  const c = document.createElement('canvas');
-  c.width = img.width;
-  c.height = img.height;
-  const x = c.getContext('2d')!;
-  x.drawImage(img, 0, 0);
-  x.globalCompositeOperation = 'source-in';
-  x.fillStyle = color;
-  x.fillRect(0, 0, c.width, c.height);
-  return c;
-}
-
-/** Recolours the atlas: hue and saturation of `color`, luminosity of the pixels (alpha kept). */
-function colorized(img: HTMLImageElement, color: string, bright = 0): HTMLCanvasElement {
-  const c = document.createElement('canvas');
-  c.width = img.width;
-  c.height = img.height;
-  const x = c.getContext('2d')!;
-  x.drawImage(img, 0, 0);
-  x.globalCompositeOperation = 'color';
-  x.fillStyle = color;
-  x.fillRect(0, 0, c.width, c.height);
-  if (bright > 0) {
-    x.globalCompositeOperation = 'screen';
-    x.fillStyle = `rgba(255,255,255,${bright})`;
-    x.fillRect(0, 0, c.width, c.height);
-  }
-  x.globalCompositeOperation = 'destination-in';
-  x.drawImage(img, 0, 0);
-  return c;
-}
+/** Weapon style → sprite of the pack (the spears of the bought styles are drawn in object-art.ts). */
+export const WEAPON_ART: Record<string, { sprite: string; tint?: string; bright?: number }> = {
+  sword_base: { sprite: 'weapon_lavish_sword' },
+  sword_dancer: { sprite: 'weapon_katana' },
+  sword_cleaver: { sprite: 'weapon_anime_sword' },
+  sword_parry: { sprite: 'weapon_duel_sword' },
+  spear_base: { sprite: 'weapon_spear' },
+  bow_base: { sprite: 'weapon_bow' },
+  bow_hawk: { sprite: 'weapon_bow_2', tint: '#d8a040' },
+  bow_rain: { sprite: 'weapon_bow', tint: '#4a9ae0' },
+  bow_rapid: { sprite: 'weapon_bow_2', tint: '#50b060' },
+  axe_base: { sprite: 'weapon_waraxe' },
+  axe_breaker: { sprite: 'weapon_double_axe' },
+  axe_tide: { sprite: 'weapon_waraxe', tint: '#4a8ae8' },
+  axe_ricochet: { sprite: 'weapon_throwing_axe' },
+  arrow: { sprite: 'weapon_arrow' },
+};
+/** Does a weapon style have a sprite of its own? */
+export const hasWeaponArt = (id: string) => id in WEAPON_ART || id in SPEARS;
 
 export const sprites = new SpriteStyle();

@@ -1,5 +1,6 @@
 import type { PerkDef } from './perks';
 import { audio } from './audio';
+import { iconize } from './icons';
 import { sprites } from './sprites';
 import { ACHIEVEMENTS, CODEX_IDS, type AchievementDef } from './achievements';
 import { BOONS, ELEMENT_INFO, GODS, RARITY, SECOND_EFF, SLOT_MAX, SLOT_NAMES, boonValue, effectiveValue, isSecondary, type BoonDef, type Offer, type OwnedBoon, type Rarity, type Slot } from './boons';
@@ -18,7 +19,7 @@ export interface WikiSection { id: string; title: string; html: string }
 
 export interface ChoiceOption { name: string; desc: string; color: string; tag?: string; tag2?: string; tag2Color?: string; foot?: string; disabled?: boolean; price?: number }
 
-export interface PauseData { weapon: WeaponId; style?: { name: string; desc: string }; boons: OwnedBoon[]; forge: { name: string; desc: string }[]; stats: [string, string][]; curses: { name: string; icon: string; desc: string }[]; info: string }
+export interface PauseData { weapon: WeaponId; style?: { id: string; name: string; desc: string }; boons: OwnedBoon[]; forge: { name: string; desc: string }[]; stats: [string, string][]; curses: { name: string; icon: string; desc: string }[]; info: string }
 
 /** Training mode set-up (boons are kept in pick order: the first of a slot is the main one). */
 export interface TrainingConfig { weapon: WeaponId; style: string; boss: number; boons: string[]; rarity: Rarity; level: number; forge: string[]; altar: boolean; phase2: boolean }
@@ -127,7 +128,7 @@ function historyBody(meta: MetaSave): string {
     return `<details class="hrun ${r.win ? 'win' : ''}">
       <summary>
         <span class="hres">${r.endless ? `∞ ${esc(r.cause ?? 'Sans fin')}` : r.win ? '☀ Évasion' : r.cause === 'Abandon' ? '⚑ Abandon' : `✝ ${esc(r.cause ?? 'Mort')}`}</span>
-        <span class="hw"><img src="${sprites.weaponIcon(r.weapon)}" alt="">${WEAPONS[r.weapon].name}${st.cost ? ` <small>· ${st.name}</small>` : ''}</span>
+        <span class="hw"><img src="${sprites.weaponIcon(r.weapon, st.id)}" alt="">${WEAPONS[r.weapon].name}${st.cost ? ` <small>· ${st.name}</small>` : ''}</span>
         <span class="hwhere">${r.win && !r.endless ? 'Surface' : B.name}<small>${r.circle !== undefined ? `cercle ${r.circle + 1} · ` : ''}profondeur ${r.depth}</small></span>
         <span class="htime">${fmtTime(r.time)}</span>
         <span class="htags">${r.endless ? '<span class="htag">∞ Sans fin</span>' : ''}${r.heat ? `<span class="htag heat">⚖ ${r.heat}</span>` : ''}${r.daily ? '<span class="htag">☼ Défi</span>' : ''}</span>
@@ -167,6 +168,9 @@ function keyName(code: string, key: string) {
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 
+/** Settings that are simply on or off. */
+type Toggle = 'reducedFx' | 'lighting' | 'colorblind' | 'dpsMeter';
+
 export class UI {
   private root: HTMLElement;
   private focus = 0;
@@ -184,6 +188,7 @@ export class UI {
   private show(html: string, cls = '') {
     this.root.className = 'overlay show ' + cls;
     this.root.innerHTML = html;
+    iconize(this.root);
     this.visible = true;
     this.focus = 0;
     this.onBack = null;
@@ -231,6 +236,7 @@ export class UI {
     const step = dx !== 0 ? dx : dy;
     this.focus = (this.focus + step + items.length) % items.length;
     this.paintFocus();
+    items[this.focus].scrollIntoView({ block: 'nearest' });
     audio.play('select', 0.5);
   }
 
@@ -431,7 +437,7 @@ export class UI {
   settings(onBack: () => void, capture: (cb: (code: string, key: string) => void) => void, onChange: () => void) {
     // let the player hear the music while setting its volume
     const preview = !audio.musicPlaying;
-    const toggle = (id: 'reducedFx' | 'colorblind' | 'dpsMeter', icon: string, label: string, help: string) => `
+    const toggle = (id: Toggle, icon: string, label: string, help: string) => `
       <button class="srow stoggle ${options[id] ? 'on' : ''}" data-nav data-opt="${id}">
         <div class="sicon">${icon}</div>
         <div class="slab"><b>${label}</b><small>${help}</small></div>
@@ -465,6 +471,7 @@ export class UI {
           <div class="ssect">Confort &amp; accessibilité</div>
           ${row('shake', '≋', 'Tremblements de l’écran', '0 % : aucun tremblement', options.shake)}
           ${toggle('reducedFx', '✧', 'Effets réduits', 'Moins de particules, aucun flash plein écran')}
+          ${toggle('lighting', '☀', 'Éclairage dynamique', 'Salles éclairées par les torches, le feu et la magie ; désactivé : lumière égale partout')}
           ${toggle('colorblind', '◐', 'Mode daltonien', 'Symboles sur les altérations (brûlure, gel…) et les variantes d’élite')}
           ${toggle('dpsMeter', '⌁', 'Compteur de DPS', 'Dégâts par seconde en aventure (toujours affiché à l’entraînement)')}
           <div class="ssect">Clavier <span class="dim">— cliquez puis appuyez sur une touche (Échap : annuler). La souris et la manette ne changent pas.</span></div>
@@ -502,12 +509,14 @@ export class UI {
       audio.setMuted(!audio.muted);
       const btn = this.root.querySelector('#b-mute')!;
       btn.classList.toggle('on', !audio.muted);
-      btn.querySelector('.sicon')!.textContent = audio.muted ? '✕' : '♪';
+      const icon = btn.querySelector<HTMLElement>('.sicon')!;
+      icon.textContent = audio.muted ? '✕' : '♪';
+      iconize(icon);
       btn.querySelector('.sval')!.textContent = audio.muted ? 'Coupé' : 'Activé';
       if (!audio.muted) audio.play('select');
     });
     this.bind('[data-opt]', (el) => {
-      const k = el.dataset.opt as 'reducedFx' | 'colorblind' | 'dpsMeter';
+      const k = el.dataset.opt as Toggle;
       options[k] = !options[k];
       el.classList.toggle('on', options[k]);
       el.querySelector('.sval')!.textContent = options[k] ? 'Activé' : 'Désactivé';
@@ -555,6 +564,7 @@ export class UI {
     const el = document.createElement('div');
     el.className = 'toast';
     el.innerHTML = `<div class="aicon">${a.icon}</div><div><div class="tsmall">Succès débloqué</div><div class="aname">${esc(a.name)}</div></div>`;
+    iconize(el);
     box.appendChild(el);
     audio.play('buy', 0.7);
     setTimeout(() => el.classList.add('out'), 4200);
@@ -624,8 +634,9 @@ export class UI {
         <tr><td>Ruée</td><td>${esc(keyLabel('dash'))} / Maj</td><td>A / LT</td></tr>
         <tr><td>Interagir</td><td>${esc(keyLabel('interact'))} / Entrée</td><td>B</td></tr>
         <tr><td>Arsenal / Pause</td><td>${esc(keyLabel('pause'))} / P / Tab</td><td>Start</td></tr>
+        <tr><td>Dans les menus</td><td>Flèches, Entrée, Échap</td><td>Stick gauche ou croix, A, B</td></tr>
       </table>
-      <div class="sub tips">Les touches se modifient dans les <b>Paramètres</b>.</div>
+      <div class="sub tips">Les touches se modifient dans les <b>Paramètres</b>. Le jeu se met en pause si vous changez de fenêtre.</div>
       <div class="sub tips">
         La Ruée rend invulnérable. Attaquer juste après une Ruée déclenche une <b>Frappe éclair</b>.<br>
         Le Sort lance un orbe de magie : ramassez-le (ou attendez qu'il revienne) pour le relancer.<br>
@@ -800,7 +811,7 @@ export class UI {
       <div class="arsenal">
         <div class="ars-main">
           <div class="weap" style="--c:${w.color}">
-            <div class="wicon w-${w.id}"><img src="${sprites.weaponIcon(w.id)}" alt=""></div>
+            <div class="wicon w-${w.id}"><img src="${sprites.weaponIcon(w.id, d.style?.id)}" alt=""></div>
             <div><div class="wn">${w.name}</div>
             <div class="line"><span class="tag">Attaque</span> ${w.attack}</div>
             <div class="line"><span class="tag">Attaque puissante</span> ${w.special}</div>
@@ -947,14 +958,14 @@ export class UI {
           <div class="tcol">
             <div class="sect">Arme</div>
             <div class="tgrid two">${Object.values(WEAPONS).map((w) => `
-              <button class="tchip pw ${cfg.weapon === w.id ? 'on' : ''}" data-nav data-weapon="${w.id}" style="--c:${w.color}"><img src="${sprites.weaponIcon(w.id)}" alt=""><b>${w.name}</b></button>`).join('')}</div>
+              <button class="tchip pw ${cfg.weapon === w.id ? 'on' : ''}" data-nav data-weapon="${w.id}" style="--c:${w.color}"><img src="${sprites.weaponIcon(w.id, cfg.weapon === w.id ? cfg.style : undefined)}" alt=""><b>${w.name}</b></button>`).join('')}</div>
             <div class="pdesc">${WEAPONS[cfg.weapon].desc}</div>
             <div class="sect">Style <span class="dim">— achetés avec des cendres (✦ ${meta.ash})</span></div>
             <div class="pstyles">${styles.map((s) => {
               const own = s.cost === 0 || meta.styles.includes(s.id);
               const sel = cfg.style === s.id;
               return `<button class="pstyle ${sel ? 'on' : ''} ${own ? '' : 'locked'} ${!own && meta.ash < s.cost ? 'poor' : ''}" data-nav data-style="${s.id}">
-                <div class="pst"><b>${s.name}</b>${sel ? '<span class="pill">Équipé</span>' : own ? '' : `<span class="pcost">✦ ${s.cost}</span>`}</div>
+                <div class="pst"><span class="psi"><img src="${sprites.weaponIcon(s.weapon, s.id)}" alt=""></span><b>${s.name}</b>${sel ? '<span class="pill">Équipé</span>' : own ? '' : `<span class="pcost">✦ ${s.cost}</span>`}</div>
                 <div class="psd">${s.desc}</div>
               </button>`;
             }).join('')}</div>
@@ -1016,7 +1027,7 @@ export class UI {
         <div class="tcol">
           <div class="sect">Équipement imposé</div>
           <div class="weap" style="--c:${w.color}">
-            <div class="wicon w-${w.id}"><img src="${sprites.weaponIcon(w.id)}" alt=""></div>
+            <div class="wicon w-${w.id}"><img src="${sprites.weaponIcon(w.id, st.id)}" alt=""></div>
             <div><div class="wn">${w.name}</div><div class="line"><span class="tag style">Style · ${st.name}</span> ${st.desc}</div></div>
           </div>
           <div class="sect">Malédictions <span class="dim">— Fardeau ${heat(cfg.curses)}</span></div>

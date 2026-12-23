@@ -375,6 +375,7 @@ export const MOBS = {
  */
 export const HIT_GRACE = {
   circle: 0.5,
+  ring: 0.2,
   line: 0.6,
   cone: 0.4,
   bullet: 0.75,
@@ -891,55 +892,55 @@ export const BOSS_ATK = [
   // Morthra
   {
     reap: atk('Fauchage', 14), blinkSlash: atk('Fauchage après le Pas de l’ombre', 12), souls: atk('Âmes guidées', 11),
-    graves: atk('Tombes', 12), nova: atk('Nova d’âmes (anneaux)', 10), novaSkull: atk('Nova d’âmes (crâne)', 11),
+    graves: atk('Tombes', 12), recall: atk('Appel des âmes', 11),
   },
   // Vulkar
   {
     leap: atk('Bond (impact)', 22), leapFire: atk('Bond (gerbe de feu)', 10), leapPool: atk('Bond (lave)', 6),
     meteors: atk('Météores', 14), meteorPool: atk('Météores (lave)', 5), wave: atk('Vague de lave', 12),
-    breath: atk('Souffle ardent', 9), quake: atk('Séisme (fissures)', 14),
+    breath: atk('Souffle ardent', 9), quake: atk('Onde tellurique', 14),
   },
   // Nérëa
   {
     tide: atk('Marée', 12), whirlPool: atk('Tourbillon (zone)', 8), whirlArms: atk('Tourbillon (bras)', 10),
     tentacles: atk('Tentacules', 14), bubble: atk('Grande bulle', 14), bubbleBurst: atk('Grande bulle (éclats)', 9),
     dive: atk('Plongée (impact)', 18), diveRing: atk('Plongée (anneaux)', 10),
+    surge: atk('Flux et reflux', 16), surgeDrift: atk('Flux et reflux (bulles)', 9),
   },
   // Hrimgar
   {
-    icicles: atk('Stalactites', 13), breath: atk('Souffle glacial', 10), prisonWalls: atk('Prison (murs)', 14),
+    icicles: atk('Stalactites (chute, contact)', 13), icicleShards: atk('Stalactites (éclats)', 10), breath: atk('Souffle glacial', 10), prisonWalls: atk('Prison (murs)', 14),
     prisonCenter: atk('Prison (centre)', 17), prisonRing: atk('Prison (éclats)', 9), spikes: atk('Pics de glace', 13),
     avalanche: atk('Avalanche (bloc)', 18), avalancheBurst: atk('Avalanche (éclats)', 9),
   },
   // Aethon
   {
-    blades: atk('Lames suspendues', 12), beams: atk('Rayons', 15), judgment: atk('Jugement (damier)', 16),
-    dash: atk('Charge éclair', 16), halo: atk('Halo (spirale)', 12),
+    blades: atk('Lames suspendues', 12), beams: atk('Rayons tournants', 14), judgment: atk('Jugement (damier)', 16),
+    dash: atk('Croisée d’éclairs', 15), halo: atk('Halo (spirale)', 12),
   },
   // Gorgoth
   {
-    vines: atk('Ronces', 13), stomp: atk('Piétinement', 15), stompRing: atk('Piétinement (épines)', 9), seeds: atk('Graines', 12),
-    seedPool: atk('Graines (ronciers)', 5), charge: atk('Charge', 14), spores: atk('Spores (anneaux)', 10),
+    vines: atk('Ronces', 13), stomp: atk('Piétinement', 15), stompRing: atk('Piétinement (épines)', 9), balls: atk('Boules de ronces', 13),
+    ballTrail: atk('Boules de ronces (traînée)', 5), charge: atk('Charge', 15), spores: atk('Spores (contact)', 9), sporeBlast: atk('Spores (explosion)', 13),
   },
   // Gromm
   {
-    drill: atk('Forage (impact)', 18), drillRing: atk('Forage (éclats de roche)', 10), dynamite: atk('Dynamite', 15),
-    dynamiteShard: atk('Dynamite (éclats)', 9), cavein: atk('Éboulement', 14), carts: atk('Wagonnets', 14), sweep: atk('Moulinet', 16),
+    tunnel: atk('Galerie (effondrement)', 13), drill: atk('Galerie (sortie)', 18), dynamite: atk('Mèche courte', 15), cavein: atk('Éboulement', 14), carts: atk('Wagonnets', 14), sweep: atk('Moulinet', 16),
   },
   // Malvoisin
   {
     flasks: atk('Fioles', 14), flaskPool: atk('Fioles (flaques)', 6), swarm: atk('Nuée', 11), syringes: atk('Seringues', 10),
-    retreatRing: atk('Repli (bulles)', 10), retreatPool: atk('Repli (flaque)', 6), plague: atk('Peste (anneaux)', 11),
+    retreatRing: atk('Repli (bulles)', 10), retreatPool: atk('Repli (flaque)', 6), catalyst: atk('Catalyse (explosion)', 15), catalystRing: atk('Catalyse (bulles)', 9),
   },
   // Lunelle
   {
-    moonfall: atk('Pluie de lune', 13), crescents: atk('Croissants', 12), roots: atk('Racines', 14), flit: atk('Envol (étoiles)', 10),
-    stars: atk('Ronde d’étoiles', 12),
+    eclipse: atk('Éclipse', 16), crescents: atk('Croissants', 12), roots: atk('Racines', 14), flit: atk('Envol (étoiles)', 10),
+    constellation: atk('Constellation', 13),
   },
   // Nyxar
   {
-    well: atk('Puits (anneaux)', 10), implode: atk('Puits (implosion)', 18), lances: atk('Lances du Néant', 16), echoes: atk('Échos', 11),
-    rift: atk('Déchirure', 16), riftRays: atk('Déchirure (éclats)', 11), nova: atk('Ondes du Néant', 12),
+    gaze: atk('Regard du Néant', 17), well: atk('Puits (tirs déviés)', 10), implode: atk('Puits (implosion)', 18), echoes: atk('Échos', 11),
+    crown: atk('Couronne', 15), split: atk('Bascule', 16),
   },
 ] as const;
 
@@ -953,6 +954,8 @@ const ph = (p1: number, p2: number) => [p1, p2] as const;
  * × BOSS.phase2Speed in phase 2. `w` = weight of each attack when the guardian picks the next
  * one; delay / warn / windup = time between the warning on the ground and the hit (dodge window);
  * end = pause after the attack (on top of common.pause).
+ * move: between two attacks, backs off when you are closer than `retreat`, walks in when you are
+ * farther than `approach`, and circles around you at `orbit` × its speed.
  */
 export const BOSS_AI = {
   common: {
@@ -963,11 +966,11 @@ export const BOSS_AI = {
     /** beyond far the player counts as kiting, within near as in melee */
     far: 360,
     near: 210,
-    /** between attacks: walks in when farther than approach (faster when kiting), backs off when closer than retreat */
-    approach: 240,
-    retreat: 150,
+    /** between attacks (see `move` of each guardian): walking speed toward a kiting player, and when backing off */
     chaseBoost: 1.35,
     backOffSpeed: 0.6,
+    /** a circling guardian turns the other way after this long (s) */
+    orbitSwitch: [1.8, 3.6] as Range,
     /** pause before the first attack, then between two attacks: [phase 1 range], [phase 2 range] (× tempo) */
     firstPause: 1.4,
     pause: [[0.75, 1.1], [0.42, 0.72]],
@@ -1011,21 +1014,21 @@ export const BOSS_AI = {
   guardians: [
     // ---- Morthra
     {
-      r: 40, speed: 120,
-      w: { reap: 3, blink: 2, souls: 2, graves: 2, summon: 1, nova: 2 },
+      r: 40, speed: 120, move: { retreat: 150, approach: 240, orbit: 0 },
+      w: { reap: 3, blink: 2, souls: 2, graves: 2, summon: 1, recall: 3 },
       reap: { reps: ph(1, 2), approach: 0.45, closeIn: 130, stepSpeed: 340, windup: 0.65, coneR: 250, coneW: 1.2, recover: 0.35 },
       /** vanishes, reappears behind you (within ±behindSpread of your back) and slashes */
       blink: { reps: ph(2, 3), vanish: 0.3, behind: 140, behindSpread: 1.6, windup: 0.55, coneR: 215, coneW: 1, appear: 0.22, recover: 0.3 },
       souls: { skulls: ph(6, 8), volleys: ph(1, 2), speed: 190, lead: 0.7, spread: [0.36, 0.22], r: 11, turn: 2.1, life: 4.5, gap: 0.08, between: 0.35, end: 0.6 },
       /** graves at you and where you are heading (lead), plus a ring around her in phase 2 */
       graves: { count: ph(6, 8), lead: [0.15, 0.55], r: 70, delay: 0.7, gap: 0.26, ring: 8, ringDist: 200, ringR: 66, ringDelay: 0.9, end: 0.8 },
-      /** warn: the lanes of the first ring show this long before it; each next ring's show during the gap */
-      nova: { warn: 0.55, rings: 3, bullets: 20, twist: 0.16, speed: 210, r: 9, skullSpeed: 240, skullLead: 0.8, skullR: 11, skullTurn: 1.5, skullLife: 3, gap: 0.45, end: 0.4 },
+      /** rings of skulls fly out for `out`, hang there for `hover`, then all come back to her; each ring is turned by `twist` of the gap between two skulls */
+      recall: { warn: 0.6, rings: 3, n: 14, twist: 0.5, speed: 300, out: 1.1, hover: 0.5, back: 330, r: 10, gap: 0.6, end: 0.9 },
     },
     // ---- Vulkar
     {
-      r: 48, speed: 95,
-      w: { leap: 3, meteors: 2, wave: 2, breath: 2, quake: 2, summon: 1 },
+      r: 48, speed: 95, move: { retreat: 110, approach: 220, orbit: 0 },
+      w: { leap: 3, meteors: 2, wave: 2, breath: 2, quake: 3 },
       /** lands where you will be after lead × the jump time */
       leap: { reps: ph(1, 2), time: 0.95, lead: 0.45, r: 160, fire: 14, fireSpeed: 250, fireR: 9, poolR: 110, poolLife: 3.5, recover: 0.65 },
       /** one meteor in aimedEvery falls where you are heading, the others scattered around you */
@@ -1034,26 +1037,30 @@ export const BOSS_AI = {
       /** the lanes (and the gap) show during the windup */
       wave: { waves: ph(2, 3), windup: 0.5, bullets: 46, gap: 0.4, firstJitter: 0.4, swing: [0.6, 1], speed: 205, r: 10, between: 0.85, end: 0.5 },
       breath: { windup: 0.65, coneR: 400, coneW: 0.55, time: 1.9, turnRate: 1.3, every: 0.045, jitter: 0.17, speed: [380, 460], r: 9, life: 0.95, end: 0.45 },
-      quake: { sets: ph(2, 3), lines: 6, length: 820, width: 30, delay: 0.85, between: 0.6, end: 0.7 },
+      /** the ground bursts in rings of `width`, one every step, from him outward, then back toward him: step where it has just burst */
+      quake: { bands: 5, width: 105, warn: 0.95, step: 0.52, between: 0.35, end: 0.7 },
     },
     // ---- Nérëa
     {
-      r: 40, speed: 115,
-      w: { tide: 3, whirl: 2, tentacles: 2, bubbles: 2, dive: 2, summon: 1 },
+      r: 40, speed: 115, move: { retreat: 170, approach: 280, orbit: 0.5 },
+      w: { tide: 3, whirl: 2, tentacles: 2, bubbles: 2, dive: 2, surge: 3, summon: 1 },
       /** a wall of water with a gap, never within gapAway of you */
       tide: { waves: ph(2, 3), warn: 0.75, gap: 130, gapAway: 220, spacing: 44, speed: 235, r: 11, between: 0.95, end: 0.5 },
       /** a vortex that pulls you in (px/s) while spiral arms whirl out */
       whirl: { warn: 0.7, warnR: 90, poolR: 80, time: ph(2.6, 3.2), pull: 62, arms: ph(2, 3), spin: 1.6, every: 0.16, speed: 190, r: 8, life: 3, end: 0.6 },
       tentacles: { count: ph(6, 8), lead: [0.15, 0.6], back: 420, length: 860, width: 26, delay: 0.85, gap: 0.26, end: 0.9 },
       bubbles: { count: ph(3, 5), windup: 0.4, lead: 0.6, speed: 190, spread: 0.42, r: 18, life: [1.3, 1.9], burst: 10, burstSpeed: 190, burstR: 7, gap: 0.18, end: 1.1 },
+      /** a current drags you `push` px/s (full strength after `swell` s) to one side, where the sea breaks past a line `edge` px behind you, then to the other */
+      surge: { reps: 2, time: 2.8, push: 150, swell: 0.4, edge: 90, strip: 130, drift: 9, gap: 95, from: 430, stagger: 70, speed: 260, r: 11, between: 0.4, end: 0.7 },
       /** sinks, its shadow follows you for `follow` of the time, then she erupts */
       dive: { reps: ph(1, 2), sink: 0.4, time: 1.05, follow: 0.65, r: 120, ring: 14, ringTwist: 0.2, ringSpeed: 230, ringR: 8, recover: 0.7 },
     },
     // ---- Hrimgar
     {
-      r: 46, speed: 100,
-      w: { icicles: 3, breath: 2, prison: 2, spikes: 2, avalanche: 2, summon: 1 },
-      icicles: { count: ph(11, 15), fall: [0.85, 1.15], aimedEvery: 3, lead: 0.8, scatter: [40, 240], r: 62, gap: 0.12, end: 0.9 },
+      r: 46, speed: 100, move: { retreat: 150, approach: 260, orbit: 0.2 },
+      w: { icicles: 3, breath: 2, prison: 2, spikes: 2, avalanche: 3 },
+      /** stalactites fall and stay planted; once the last one is down (+ wait), they shatter in the order they fell, one every step, each along `shards` lanes shown for warn */
+      icicles: { count: ph(6, 8), fall: 0.85, aimedEvery: 2, lead: 0.7, scatter: [90, 270] as Range, r: 58, standR: 14, gap: 0.16, wait: 0.25, warn: 0.75, step: 0.24, shards: ph(4, 6), shardSpeed: 290, shardR: 8, end: 0.5 },
       /** sweeps ±sweep across you, without tracking */
       breath: { sweep: 0.95, windup: 0.7, coneR: 380, coneW: 1, time: 1.7, every: 0.04, jitter: 0.1, speed: [360, 430], r: 8, life: 1, end: 0.5 },
       /** a square of walls (half-side `half`) around where you are heading, then the inside shatters */
@@ -1065,86 +1072,93 @@ export const BOSS_AI = {
     },
     // ---- Aethon
     {
-      r: 42, speed: 125,
-      w: { blades: 3, beams: 2, judgment: 2, dash: 2, halo: 2, summon: 1 },
+      r: 42, speed: 125, move: { retreat: 170, approach: 280, orbit: 0.6 },
+      w: { blades: 3, beams: 3, judgment: 2, dash: 2, halo: 2, summon: 1 },
       /** a ring of blades around you; every other one aims ahead of you */
       blades: { count: ph(8, 12), dist: 270, delay: 0.9, stagger: 0.06, launch: 680, lead: 0.85, r: 9, life: 4, windup: 0.4, end: 1.3 },
-      beams: { lines: ph(4, 6), reps: ph(3, 4), length: 1150, width: 26, delay: 0.75, gap: 0.5, end: 0.7 },
+      /** beams that turn around him (spin rad/s, reached in spinUp), then the other way after `turnAt` of the time: walk with them */
+      beams: { arms: 3, length: 720, width: 17, warn: 1.15, time: 4, spin: 0.62, spinUp: 0.5, turnAt: 0.5, end: 0.6 },
       /** a checkerboard of cells, struck one colour then the other */
       judgment: { cell: 180, r: 82, passes: 2, delay: 1.1, gap: 1, end: 0.6 },
-      /** aims for `aim`, stops tracking after lockAt of it, then charges */
-      dash: { reps: ph(3, 4), aim: 0.5, lockAt: 0.7, lead: 0.25, time: 0.36, speed: 1500, hitPad: 8, recover: 0.25, end: 0.4 },
+      /** draws `lanes` lines one by one across you (each going `over` px past you), waits for hold, then flashes along all of them in the same order */
+      dash: { lanes: ph(4, 5), show: 0.26, hold: 0.55, lead: 0.2, spread: 45, jitter: 0.12, half: 300, minLen: 320, speed: 2000, hitPad: 0, gap: 0.1, recover: 0.6 },
       /** a spinning spiral; phase 2 adds a second one turning the other way */
       /** the arms' starting lanes show for warn (× tempo) before the spiral starts */
       halo: { warn: 0.6, time: 2.6, spin: 2, every: 0.09, arms: 4, speed: 225, r: 8, arms2: 3, spin2: 1.3, speed2: 175, r2: 7, end: 0.5 },
     },
     // ---- Gorgoth
     {
-      r: 46, speed: 105,
-      w: { vines: 3, stomp: 2, seeds: 2, charge: 2, spores: 2, summon: 1 },
+      r: 46, speed: 105, move: { retreat: 0, approach: 130, orbit: 0 },
+      w: { vines: 2, stomp: 2, balls: 3, charge: 3, spores: 3 },
       /** lines of thorns from him: one at you, the others spread around it */
       vines: { reps: ph(1, 2), lines: ph(3, 5), spread: 0.32, length: 620, width: 26, delay: 0.8, gap: 0.45, end: 0.6 },
       /** a stomp all around him; phase 2 adds a ring of thorns */
       stomp: { windup: 0.75, r: 175, ring: ph(0, 12), ringSpeed: 200, ringR: 9, recover: 0.6 },
-      /** seeds at you, where you are heading and around: each leaves a thorn patch */
-      seeds: { count: ph(6, 8), lead: [0.15, 0.6], scatter: [40, 220], r: 66, flight: [0.8, 1.1], poolR: 55, poolLife: 2.5, gap: 0.14, end: 0.8 },
-      /** aims for `aim`, stops tracking after lockAt of it, then charges */
-      charge: { reps: ph(2, 3), aim: 0.55, lockAt: 0.7, lead: 0.2, time: 0.42, speed: 1150, hitPad: 8, recover: 0.35, end: 0.4 },
-      spores: { warn: 0.6, rings: 2, bullets: 16, twist: 0.2, speed: 170, r: 10, gap: 0.6, end: 0.5 },
+      /** big balls of brambles that bounce off walls and pillars, leaving patches behind (one every `trail` s) */
+      balls: { count: ph(2, 3), windup: 0.6, lead: 0.5, spread: 0.55, speed: 310, r: 21, bounces: 4, life: 5, trail: 0.3, poolR: 30, poolLife: 1.6, gap: 0.22, end: 0.8 },
+      /** aims for `aim`, stops tracking after lockAt of it, then charges for up to `max` px; a wall or a pillar in the way dazes him and ends the chain */
+      charge: { reps: ph(2, 3), aim: 0.6, lockAt: 0.7, lead: 0.2, speed: 1050, max: 700, hitPad: 8, recover: 0.35, daze: 1.5, end: 0.3 },
+      /** spores that drift out, hang in the air for `life`, and burst `fuse` after you come within `trigger` px; your melee swings pop them */
+      spores: { count: 10, windup: 0.6, dist: [150, 430] as Range, drift: 2.6, speed: 340, r: 12, life: 7, trigger: 92, fuse: 0.6, blast: 84, end: 0.6 },
     },
     // ---- Gromm
     {
-      r: 48, speed: 95,
-      w: { drill: 3, dynamite: 2, cavein: 2, carts: 2, sweep: 2, summon: 1 },
-      /** digs in, his mound follows you for `follow` of the time, then he bursts out */
-      drill: { reps: ph(1, 2), sink: 0.4, time: 1.1, follow: 0.65, r: 130, ring: 12, ringTwist: 0.25, ringSpeed: 240, ringR: 9, recover: 0.6 },
-      /** sticks of dynamite at you and around; phase 2: each blast throws shards */
-      dynamite: { count: ph(5, 7), lead: [0.2, 0.6], scatter: [60, 240], flight: [0.7, 1], fuse: 0.9, r: 95, shards: ph(0, 6), shardSpeed: 220, shardR: 7, gap: 0.18, end: 0.8 },
+      r: 48, speed: 95, move: { retreat: 0, approach: 150, orbit: 0 },
+      w: { drill: 2, dynamite: 3, cavein: 2, carts: 3, sweep: 2, summon: 1 },
+      /** digs in and hunts you underground (turning at most `turn` rad/s): the ground caves in behind him, `delay` after he passes; then he bursts out */
+      drill: { sink: 0.35, time: ph(1.8, 2.4), speed: 290, turn: 2.6, every: 0.12, r: 50, delay: 0.5, burstR: 130, burstDelay: 0.8, recover: 0.8 },
+      /** a winding line of dynamite from him through you: it blows up stick after stick, from him (phase 2: from both ends) */
+      dynamite: { count: ph(8, 11), spacing: 112, bend: 0.6, throw: 0.06, flight: 0.45, fuse: 0.8, step: 0.2, r: 90, end: 0.5 },
       /** rows of falling rock across the arena, one after the other, each with a way through (half-width `gap`, within gapSpread of you) */
       cavein: { rows: ph(3, 5), spacing: 150, gap: 110, gapSpread: 260, width: 34, delay: 0.9, stepDelay: 0.35, end: 0.7 },
-      /** rails light up across the arena where you are and on both sides, then the carts pass */
-      carts: { reps: 2, lead: 0.3, lines: ph(3, 5), spacing: 170, width: 30, delay: 0.8, gap: 0.6, end: 0.6 },
-      sweep: { spins: ph(1, 2), windup: 0.7, r: 210, gap: 0.4, recover: 0.6 },
+      /** rails light up across the arena, then trains of mine carts run along them, every other one the other way: up and down first, then side to side */
+      carts: { reps: 2, lead: 0.3, lines: 4, spacing: 170, warn: 0.95, trains: 2, cars: 3, carGap: 60, trainGap: 0.8, speed: 600, r: 19, between: 1.5, end: 0.9 },
+      /** spins toward you, each turn wider than the last */
+      sweep: { spins: ph(2, 3), windup: 0.62, r: [150, 185, 220], chase: 150, gap: 0.22, recover: 0.75 },
     },
     // ---- Malvoisin
     {
-      r: 40, speed: 115,
-      w: { flasks: 3, swarm: 2, syringes: 2, retreat: 2, plague: 2, summon: 1 },
-      flasks: { count: ph(5, 7), lead: [0.2, 0.6], scatter: [40, 220], flight: [0.75, 1.05], r: 72, poolR: 62, poolLife: 2.8, gap: 0.16, end: 0.8 },
-      /** slow homing bubbles */
-      swarm: { volleys: ph(2, 3), n: 5, spread: 0.5, speed: 150, r: 10, turn: 1.4, life: 4.5, between: 0.45, end: 0.7 },
+      r: 40, speed: 115, move: { retreat: 230, approach: 330, orbit: 0.35 },
+      w: { flasks: 3, swarm: 2, syringes: 2, retreat: 2, catalyst: 3 },
+      /** flasks in an arc (`arc` rad wide) behind you: they cut off your retreat and leave long-lasting puddles */
+      flasks: { count: ph(5, 7), lead: 0.3, arc: 2.5, dist: 180, flight: 0.85, r: 68, poolR: 56, poolLife: 6, gap: 0.07, end: 0.8 },
+      /** flies hatch from his puddles (up to `sources` of them; from him without any) and chase you */
+      swarm: { flies: ph(9, 13), sources: 4, warn: 0.6, speed: [140, 185] as Range, r: 7, turn: 1.3, life: 4.5, stagger: 0.07, end: 0.8 },
       syringes: { volleys: ph(3, 4), n: 5, spread: 0.14, speed: 480, r: 6, lead: 0.8, between: 0.32, end: 0.6 },
       /** leaps away from you, leaving a pool and a ring of bubbles where he stood */
-      retreat: { windup: 0.35, time: 0.5, dist: 360, spread: 0.9, ring: 12, ringSpeed: 190, ringR: 8, poolR: 90, poolLife: 3, end: 0.5 },
-      plague: { warn: 0.6, rings: ph(2, 3), bullets: 18, twist: 0.17, speed: 200, r: 9, gap: 0.5, end: 0.5 },
+      retreat: { windup: 0.35, time: 0.5, dist: 360, spread: 0.9, ring: 12, ringSpeed: 190, ringR: 8, poolR: 90, poolLife: 5, end: 0.5 },
+      /** every puddle boils, then blows up (`grow` × its size) in a ring of bubbles; with fewer than `min` of them, he first throws what is missing */
+      catalyst: { min: 4, max: 8, flight: 0.6, scatter: [90, 260] as Range, warn: 1.2, stagger: 0.13, grow: 1.6, ring: 7, ringSpeed: 180, ringR: 8, end: 0.6 },
     },
     // ---- Lunelle
     {
-      r: 42, speed: 120,
-      w: { moonfall: 3, crescents: 2, roots: 2, flit: 2, stars: 2, summon: 1 },
-      /** one shaft in aimedEvery falls where you are heading, the others scattered around you */
-      moonfall: { count: ph(14, 20), aimedEvery: 3, lead: 0.7, scatter: [30, 260], r: 58, fall: [0.8, 1.1], gap: 0.09, end: 0.9 },
-      /** arcs of bullets (`arc` rad wide) aimed at you */
-      crescents: { waves: ph(3, 4), n: 9, arc: 1.1, speed: 260, r: 9, lead: 0.7, windup: 0.35, between: 0.55, end: 0.6 },
+      r: 42, speed: 120, move: { retreat: 190, approach: 310, orbit: 0.8 },
+      w: { eclipse: 3, crescents: 3, roots: 2, flit: 2, constellation: 3 },
+      /** night falls on everything within `reach`, except a few circles of moonlight: one near you, the others farther */
+      eclipse: { reps: ph(1, 2), warn: 1.75, lights: ph(3, 2), lightR: 86, near: [130, 230] as Range, far: [270, 430] as Range, reach: 1100, between: 0.45, end: 0.5 },
+      /** pairs of blades that leave her on both sides (at ±spread rad), cross where you are heading, and curve back to her */
+      crescents: { waves: ph(2, 3), spread: [0.5, 1.05], speed: 340, r: 14, lead: 0.5, dist: [170, 430] as Range, windup: 0.6, life: 5, between: 0.8, end: 0.7 },
       /** lines of roots marching toward you, each step turning at most `turn` rad */
       roots: { lines: ph(2, 3), spread: 0.6, steps: 9, spacing: 72, r: 44, delay: 0.5, stepDelay: 0.12, turn: 0.45, end: 0.6 },
       /** vanishes to a spot `dist` from you; where she stood, a burst of stars */
       flit: { reps: ph(1, 2), vanish: 0.25, dist: [320, 460], burst: 14, burstSpeed: 230, burstR: 8, warn: 0.45, appear: 0.25, recover: 0.3 },
-      stars: { warn: 0.6, time: 2.4, spin: 1.7, every: 0.1, arms: 5, speed: 210, r: 8, end: 0.5 },
+      /** five stars around a point near you, linked by lines that light up one after the other: stand inside the figure, or out of it */
+      constellation: { reps: 2, r: [235, 300], off: [60, 130] as Range, warn: 1.1, step: 0.16, width: 15, between: 0.35, end: 0.6 },
     },
     // ---- Nyxar
     {
-      r: 46, speed: 110,
-      w: { well: 2, lances: 3, echoes: 2, rift: 2, nova: 2, summon: 1 },
-      /** a well where you are heading: pulls you in (px/s) and spits rings, then implodes */
-      well: { warn: 0.7, lead: 0.4, r: 110, time: ph(2.4, 3), pull: 70, ringEvery: 0.5, ringN: 10, ringSpeed: 170, ringR: 8, implodeR: 130, implodeDelay: 0.6, end: 0.6 },
-      /** two lances crossing where you stand, again and again */
-      lances: { reps: ph(3, 4), lead: 0.3, length: 1200, width: 24, delay: 0.7, gap: 0.4, end: 0.6 },
+      r: 46, speed: 110, move: { retreat: 180, approach: 300, orbit: 0.45 },
+      w: { gaze: 3, well: 2, echoes: 2, crown: 2, split: 3 },
+      /** he looks at you: all he sees within ±half burns. Hide behind a pillar, or slip out of his sight */
+      gaze: { reps: ph(1, 2), windup: 1.35, half: 0.5, length: 1500, between: 0.4, end: 0.6 },
+      /** a well where you are heading: it pulls you in (px/s) and bends his shots (bend px/s² at its centre, nothing at `reach`), then implodes */
+      well: { warn: 0.7, lead: 0.4, r: 110, time: ph(2.8, 3.4), pull: 60, every: 0.55, shots: 5, fan: 1.3, speed: 270, maxSpeed: 380, bend: 780, reach: 460, swallow: 26, bulletR: 9, life: 4, implodeR: 130, implodeDelay: 0.6, end: 0.6 },
       /** echoes of him appear around you and each fires an aimed volley */
       echoes: { count: ph(2, 3), dist: 300, windup: 0.7, shots: 5, spread: 0.18, speed: 340, r: 8, lead: 0.85, end: 0.7 },
-      rift: { windup: 0.6, coneR: 260, coneW: 1.3, rays: 12, raySpeed: 240, rayR: 8, recover: 0.5 },
-      /** rings with a way through (half-width `gap` rad), never where you stand */
-      nova: { waves: ph(2, 3), windup: 0.5, bullets: 40, gap: 0.45, swing: [0.6, 1] as Range, speed: 200, r: 10, between: 0.8, end: 0.5 },
+      /** everything around him bursts except at his feet (`inner` px); then his feet do */
+      crown: { windup: 0.85, inner: 135, r: 430, then: 0.75, recover: 0.5 },
+      /** the room tears in two, `offset` px behind you: your side bursts, then the other */
+      split: { reps: 2, lead: 0.2, offset: 80, delay: 1.1, then: 0.75, between: 0.3, end: 0.5 },
     },
   ],
 } as const;

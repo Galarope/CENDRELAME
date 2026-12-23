@@ -21,12 +21,14 @@ import { drawGame } from './render';
 import { endSurvivor, gainXp, newSurvivorState, survivorBossDown, updateSurvivor, type SurvivorState } from './survivor';
 import { applyElement, chainLightning, damageEnemy, dashBlast, detonateDoom, killEffects, nearestEnemy, targetable, windSlamHit, type HitOpts } from './combat';
 import { Input, keyLabel } from './input';
-import { TAU, angleDiff, angleTo, chance, clamp, dist, distToSegment, hashString, lerp, pick, rand, randInt, resolveCircleRect, seededRandom, segmentHitsRect, shuffle, weightedPick, withRandom } from './math';
+import { TAU, angleDiff, angleTo, chance, clamp, dist, hashString, lerp, pick, rand, randInt, resolveCircleRect, seededRandom, segmentHitsRect, shuffle, weightedPick, withRandom } from './math';
 import { Player, SLOT_CAP } from './player';
 import { rgba, shade } from './art';
 import { Room, WALL, keepInRoom, rewardColor, rewardName } from './room';
+import { sprites, type Corpse } from './sprites';
 import type { Bullet, BulletOpts, Hitbox, Interactable, Lob, Pickup, PlayerProj, Pool, Reward, Telegraph } from './types';
 import { UI, type ChoiceOption, type TrainingConfig } from './ui';
+import { zoneHits } from './zones';
 
 // balance knobs: see balance.ts (also read by the in-game wiki)
 const RESOURCE_MULT = RUN.resourceMult;
@@ -105,6 +107,8 @@ const today = () => {
 
 interface ShopItem { opt: ChoiceOption; buy: () => void; sold: boolean }
 
+/** Fallen bodies on screen at once (visual only). */
+const MAX_CORPSES = 40;
 const VIEW_H = 800;
 /** Fixed game step (s): the game plays the same whatever the screen's frame rate. */
 const STEP = 1 / 120;
@@ -134,6 +138,8 @@ export class Game {
   interactables: Interactable[] = [];
   pools: Pool[] = [];
   lobs: Lob[] = [];
+  /** bodies of the fallen, for a moment (visual only) */
+  corpses: Corpse[] = [];
   motes: { x: number; y: number; vx: number; vy: number; life: number; max: number; s: number }[] = [];
   run!: RunState;
   time = 0;
@@ -222,6 +228,8 @@ export class Game {
     this.input = new Input(canvas);
     this.resize();
     window.addEventListener('resize', () => this.resize());
+    window.addEventListener('blur', () => this.pauseWhenAway());
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.pauseWhenAway(); });
     // saves from before achievements existed: unlock what they already earned
     this.grant(checkDerived(this.meta));
     this.goTitle();
@@ -581,7 +589,7 @@ export class Game {
     const style = styleById(this.run.style, this.run.weapon);
     this.ui.pause({
       weapon: this.run.weapon,
-      style: style.cost > 0 ? { name: style.name, desc: style.desc } : undefined,
+      style: style.cost > 0 ? { id: style.id, name: style.name, desc: style.desc } : undefined,
       boons: p.boons,
       forge: [...p.forge].map((id) => FORGE.find((f) => f.id === id)).filter((x) => !!x).map((x) => ({ name: x!.name, desc: x!.desc })),
       stats,
@@ -723,6 +731,7 @@ export class Game {
     this.interactables = [];
     this.pools = [];
     this.lobs = [];
+    this.corpses = [];
     this.motes = [];
     this.fx.clear();
     this.boss = null;
@@ -1288,16 +1297,44 @@ export class Game {
   // =====================================================================
   addHitbox(h: Hitbox) { this.hitboxes.push(h); }
 
-  addBullet(x: number, y: number, ang: number, speed: number, dmg: number, color: string, r = 7, o: BulletOpts = {}) {
+  addBullet(x: number, y: number, ang: number, speed: number, dmg: number, color: string, r = 7, o: BulletOpts = {}): Bullet {
     const m = this.dmgMult;
-    this.bullets.push({
+    const b: Bullet = {
       x, y, vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed, r, dmg: dmg * m, life: o.life ?? BULLETS.life, color, dead: false,
       turn: o.turn, delay: o.delay, launch: o.launch, lead: o.lead, ang, shape: o.shape, age: 0,
       // half of all enemy bullets are reinforced and shrug off melee swings
       hard: o.hard ?? (this.bulletSerial++ % 2 === 1),
       burst: o.burst ? { ...o.burst, dmg: o.burst.dmg * m } : undefined,
       by: this.curBy || undefined,
-    });
+      bounce: o.bounce,
+      step: o.step,
+    };
+    this.bullets.push(b);
+    return b;
+  }
+
+  /** What `fn` creates later (a pool, a blast…) hits as hard as if it were created now, under the same name. */
+  asNow<T extends unknown[]>(fn: (...a: T) => void): (...a: T) => void {
+    const m = this.dmgMult;
+    const by = this.curBy;
+    return (...a: T) => this.dealing(m, by, () => fn(...a));
+  }
+
+  /** Runs `fn`: whatever it creates or hits with deals its damage × `mult`, in the name of `by`. */
+  private dealing(mult: number, by: string, fn: () => void) {
+    const m0 = this.dmgMult;
+    const by0 = this.curBy;
+    this.dmgMult = mult;
+    this.curBy = by;
+    fn();
+    this.dmgMult = m0;
+    this.curBy = by0;
+  }
+
+  /** Runs `fn` as something this enemy does: its attacks, and what it leaves when it dies. */
+  private actAs(e: Enemy, fn: () => void) {
+    const own = e.isBoss ? BOSS.dmg * (this.run.surv ? SURVIVOR.bossDmg : 1) : this.room!.kind === 'boss' ? 1 : MOB_DMG_MULT;
+    this.dealing(own * this.dangerDmg(), e.fullName, fn);
   }
 
   /** A bursting bullet scatters into smaller ones. */
@@ -1324,22 +1361,20 @@ export class Game {
   zone(kind: Telegraph['kind'], x: number, y: number, r: number, o: {
     ang?: number; w?: number; delay: number; dmg: number; color?: string;
     follow?: Telegraph['follow']; by?: string; onBoom?: () => void;
+    inner?: number; pts?: Telegraph['pts']; safe?: Telegraph['safe'];
   }): Telegraph {
-    const t: Telegraph = { kind, x, y, r, ang: o.ang ?? 0, w: o.w ?? 0, t: 0, max: Math.max(0.05, o.delay), color: o.color ?? '255,70,50', follow: o.follow };
+    const t: Telegraph = { kind, x, y, r, ang: o.ang ?? 0, w: o.w ?? 0, t: 0, max: Math.max(0.05, o.delay), color: o.color ?? '255,70,50', follow: o.follow, inner: o.inner, pts: o.pts, safe: o.safe };
     const dmg = o.dmg * this.dmgMult;
     const by = o.by ?? (this.curBy || undefined);
+    // the pools and projectiles a blast leaves deal damage like the blast itself
+    const boom = o.onBoom && this.asNow(o.onBoom);
     t.onDone = () => {
       if (dmg > 0) {
         const hex = rgbHex(t.color);
         const p = this.player;
-        let hit = false;
-        if (p.alive) {
-          const d = dist(t.x, t.y, p.x, p.y);
-          if (kind === 'circle' || kind === 'ring') hit = d < t.r + p.r * HIT_GRACE.circle;
-          else if (kind === 'line') hit = distToSegment(p.x, p.y, t.x, t.y, t.x + Math.cos(t.ang) * t.r, t.y + Math.sin(t.ang) * t.r) < t.w + p.r * HIT_GRACE.line;
-          else hit = d < t.r + p.r * HIT_GRACE.cone && (d < p.r + 10 || Math.abs(angleDiff(t.ang, angleTo(t.x, t.y, p.x, p.y))) < t.w + Math.asin(Math.min(1, p.r / Math.max(d, 1))) * 0.6);
-        }
-        if (kind === 'circle' || kind === 'ring') {
+        const hit = p.alive && zoneHits(t, p.x, p.y, p.r);
+        if (kind === 'ring' || kind === 'poly' || kind === 'dark') this.fx.zone(t);
+        else if (kind === 'circle') {
           this.fx.ring(t.x, t.y, t.r * 0.3, t.r, hex, 0.35, 6);
           this.fx.flash(t.x, t.y, t.r * 1.15, rgba(hex, 0.55), 0.22);
           this.fx.burst(t.x, t.y, Math.min(26, 8 + t.r / 8), hex, t.r * 3, 3, 0.4);
@@ -1350,20 +1385,22 @@ export class Game {
         }
         if (hit) this.damagePlayer(dmg, t.x, t.y, by);
       }
-      o.onBoom?.();
+      boom?.();
     };
     this.telegraphs.push(t);
     return t;
   }
 
   /** Lingering hazard on the floor. */
-  addPool(x: number, y: number, r: number, life: number, dmg: number, color: string, name?: string) {
-    this.pools.push({ x, y, r, life, max: life, dmg: dmg * this.dmgMult, color, name: name ?? (this.curBy || undefined) });
+  addPool(x: number, y: number, r: number, life: number, dmg: number, color: string, name?: string): Pool {
+    const pl: Pool = { x, y, r, life, max: life, dmg: dmg * this.dmgMult, color, name: name ?? (this.curBy || undefined) };
+    this.pools.push(pl);
+    return pl;
   }
 
   /** Visual arcing projectile (the damage is a separate zone). h = 0 → straight fall (meteor). */
-  lob(x0: number, y0: number, x1: number, y1: number, dur: number, color: string, h: number, size: number) {
-    this.lobs.push({ x0, y0, x1, y1, t: 0, dur, h, color, size });
+  lob(x0: number, y0: number, x1: number, y1: number, dur: number, color: string, h: number, size: number, o: { shape?: Lob['shape']; stay?: number } = {}) {
+    this.lobs.push({ x0, y0, x1, y1, t: 0, dur, h, color, size, ...o });
   }
 
   /** Spawns an enemy mid-fight (summons, splits). */
@@ -1582,18 +1619,16 @@ export class Game {
     killEffects(this, e);
     this.run.kills++;
     const p = this.player;
+    const body = sprites.corpse(e);
+    if (body) { this.corpses.push(body); if (this.corpses.length > MAX_CORPSES) this.corpses.shift(); }
     this.fx.burst(e.x, e.y - e.r * 0.5, 22, e.isBoss ? '#ffcf6a' : '#ff8a6a', 320, 3, 0.6);
     this.fx.burst(e.x, e.y, 8, 'rgba(60,40,70,0.8)', 120, 10, 0.8, 'smoke', false);
     audio.play('kill', 0.8);
     // Volatile elite: a ring of bullets on death
     if (e.affixes.includes('volatile')) {
-      const prevM = this.dmgMult;
-      const prevBy = this.curBy;
-      this.dmgMult = MOB_DMG_MULT * this.dangerDmg();
-      this.curBy = e.fullName;
-      for (let i = 0; i < AFFIX.volatileCount; i++) this.addBullet(e.x, e.y - 10, (i / AFFIX.volatileCount) * TAU, 200, AFFIX.volatileDmg + e.tier * AFFIX.volatileDmgPerBiome, '#ff5aa0', 8, { hard: true });
-      this.dmgMult = prevM;
-      this.curBy = prevBy;
+      this.actAs(e, () => {
+        for (let i = 0; i < AFFIX.volatileCount; i++) this.addBullet(e.x, e.y - 10, (i / AFFIX.volatileCount) * TAU, 200, AFFIX.volatileDmg + e.tier * AFFIX.volatileDmgPerBiome, '#ff5aa0', 8, { hard: true });
+      });
       audio.play('pop', 0.6);
     }
     if (e.champion) {
@@ -1618,13 +1653,13 @@ export class Game {
       const sv = this.run.surv;
       if (!sv || ++sv.feast % FEAST_SURVIVOR_EVERY === 0) p.heal(p.stats.healOnKill, this);
     }
-    if (this.training) { e.onDeath(this); if (e instanceof Boss) this.bossDefeated(e); return; }
+    if (this.training) { this.actAs(e, () => e.onDeath(this)); if (e instanceof Boss) this.bossDefeated(e); return; }
     if (this.run.surv) {
       const S = SURVIVOR;
       const xp = e.isBoss ? S.xpBoss : Math.max(1, e.ash) * S.xpPerAsh * (e.elite ? S.xpElite : 1);
       this.pickups.push({ kind: 'xp', x: e.x, y: e.y, vx: rand(-60, 60), vy: rand(-60, 60), value: xp, t: 0, dead: false });
       if (chance(S.healDrop)) this.pickups.push({ kind: 'heal', x: e.x, y: e.y, vx: 0, vy: 0, value: RUN.potionHeal, t: 0, dead: false });
-      e.onDeath(this);
+      this.actAs(e, () => e.onDeath(this));
       if (e instanceof Boss) this.bossDefeated(e);
       return;
     }
@@ -1634,7 +1669,7 @@ export class Game {
       this.pickups.push({ kind: 'gold', x: e.x, y: e.y, vx: Math.cos(a) * rand(80, 220), vy: Math.sin(a) * rand(80, 220), value: randInt(...MOBS.coinValue), t: 0, dead: false });
     }
     if (chance((e.minion ? RUN.healDropMinion : RUN.healDropKill) * HEAL_DROP_MULT)) this.pickups.push({ kind: 'heal', x: e.x, y: e.y, vx: 0, vy: 0, value: RUN.potionHeal, t: 0, dead: false });
-    e.onDeath(this);
+    this.actAs(e, () => e.onDeath(this));
     if (e instanceof Boss) this.bossDefeated(e);
   }
 
@@ -1696,7 +1731,7 @@ export class Game {
   /** One displayed frame; `elapsed`: seconds since the previous one. */
   frame(elapsed: number) {
     const inp = this.input;
-    inp.pollGamepad();
+    inp.pollGamepad(elapsed, this.ui.visible);
     this.trackPerf(elapsed * 1000);
     if (inp.keyPressed('F3')) this.showFps = !this.showFps;
     if (inp.keyPressed('KeyM')) {
@@ -1795,23 +1830,21 @@ export class Game {
 
   private menuInput() {
     const inp = this.input;
-    if (inp.keyPressed('ArrowLeft') || this.padEdge(14)) this.ui.navigate(-1, 0);
-    if (inp.keyPressed('ArrowUp') || this.padEdge(12)) this.ui.navigate(0, -1);
-    if (inp.keyPressed('ArrowRight') || this.padEdge(15)) this.ui.navigate(1, 0);
-    if (inp.keyPressed('ArrowDown') || this.padEdge(13)) this.ui.navigate(0, 1);
-    if (inp.keyPressed('Enter') || inp.keyPressed('Space') || this.padEdge(0)) { this.ui.activate(); return; }
-    if (inp.keyPressed('Escape') || inp.keyPressed('Tab') || this.padEdge(1)) { this.ui.back(); return; }
+    // stick and d-pad
+    const nav = inp.padNav;
+    if (nav.x || nav.y) this.ui.navigate(nav.x, nav.y);
+    if (inp.keyPressed('ArrowLeft')) this.ui.navigate(-1, 0);
+    if (inp.keyPressed('ArrowUp')) this.ui.navigate(0, -1);
+    if (inp.keyPressed('ArrowRight')) this.ui.navigate(1, 0);
+    if (inp.keyPressed('ArrowDown')) this.ui.navigate(0, 1);
+    if (inp.keyPressed('Enter') || inp.keyPressed('Space') || inp.padPressed(0)) { this.ui.activate(); return; }
+    if (inp.keyPressed('Escape') || inp.keyPressed('Tab') || inp.padPressed(1)) { this.ui.back(); return; }
     for (let i = 0; i < 4; i++) if (inp.keyPressed('Digit' + (i + 1)) || inp.keyPressed('Numpad' + (i + 1))) { this.ui.pickIndex(i); return; }
   }
 
-  private padPrev: boolean[] = [];
-  private padEdge(i: number): boolean {
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    const pad = Array.from(pads).find((p) => p && p.connected);
-    const now = !!pad?.buttons[i]?.pressed;
-    const was = !!this.padPrev[i];
-    this.padPrev[i] = now;
-    return now && !was;
+  /** The window lost the focus, or the tab was hidden: the game waits. */
+  private pauseWhenAway() {
+    if (this.state === 'play' && !this.ui.visible) this.openPause();
   }
 
   private computeAim() {
@@ -1906,12 +1939,10 @@ export class Game {
     // enemies
     for (const e of this.enemies) {
       if (!e.alive) continue;
-      this.dmgMult = (e.isBoss ? BOSS.dmg * (this.run.surv ? SURVIVOR.bossDmg : 1) : room.kind === 'boss' ? 1 : MOB_DMG_MULT) * this.dangerDmg();
-      this.curBy = e.fullName;
-      e.update(dt, this);
-      if (e.alive && e.spawnT <= 0 && !(e instanceof Boss && e.airborne > 0)) this.collideEnemy(e);
-      this.dmgMult = 1;
-      this.curBy = '';
+      this.actAs(e, () => {
+        e.update(dt, this);
+        if (e.alive && e.spawnT <= 0 && !(e instanceof Boss && e.airborne > 0)) this.collideEnemy(e);
+      });
     }
     this.separate();
     this.enemies = this.enemies.filter((e) => e.alive);
@@ -2303,6 +2334,9 @@ export class Game {
         b.vx *= k;
         b.vy *= k;
       }
+      b.step?.(b, dt);
+      const bx = b.x;
+      const by = b.y;
       b.x += b.vx * dt;
       b.y += b.vy * dt;
       b.life -= dt;
@@ -2315,8 +2349,21 @@ export class Game {
       }
       if (b.shape === 'bubble' && Math.random() < 0.15) this.fx.particle({ x: b.x + rand(-b.r, b.r), y: b.y + rand(-b.r, b.r), vy: -30, color: '#c8fff0', size: 1.5, life: 0.4, kind: 'ember' });
       if (b.shape === 'fire' && Math.random() < 0.3) this.fx.particle({ x: b.x, y: b.y, vx: -b.vx * 0.1, vy: -b.vy * 0.1 - 20, color: b.color, size: 2, life: 0.35, kind: 'ember' });
-      for (const s of room.walls) if (this.circleInRect(b.x, b.y, b.r * 0.5, s)) b.dead = true;
-      for (const s of room.obstacles) if (this.circleInRect(b.x, b.y - 10, b.r * 0.5, s)) b.dead = true;
+      const blocked = (x: number, y: number) => room.walls.some((s) => this.circleInRect(x, y, b.r * 0.5, s)) || room.obstacles.some((s) => this.circleInRect(x, y - 10, b.r * 0.5, s));
+      if (blocked(b.x, b.y)) {
+        if (b.bounce) {
+          // turns back on the axis that hit
+          b.bounce--;
+          const hx = blocked(b.x, by);
+          const hy = blocked(bx, b.y);
+          if (hx || !hy) b.vx = -b.vx;
+          if (hy || !hx) b.vy = -b.vy;
+          b.x = bx;
+          b.y = by;
+          this.fx.burst(b.x, b.y, 8, b.color, 160, 3, 0.3);
+          audio.play('pop', 0.4);
+        } else b.dead = true;
+      }
       if (b.dead) {
         if (b.burst) { b.x -= b.vx * dt * 2; b.y -= b.vy * dt * 2; this.burstBullet(b); }
         else this.fx.burst(b.x, b.y, 4, b.color, 100, 2, 0.2);
@@ -2369,13 +2416,15 @@ export class Game {
       const u = clamp(l.t / l.dur, 0, 1);
       const x = lerp(l.x0, l.x1, u);
       const y = lerp(l.y0, l.y1, u) - l.h * 4 * u * (1 - u);
-      if (Math.random() < 0.7) this.fx.particle({ x: x + rand(-3, 3), y: y + rand(-3, 3), vy: -20, color: l.color, size: l.size * 0.35, life: 0.35, kind: 'ember' });
+      if (Math.random() < 0.7) this.fx.particle({ x: x + rand(-3, 3), y: y + rand(-3, 3) - (l.shape === 'stick' ? 12 : 0), vy: -20, color: l.color, size: l.size * 0.35, life: 0.35, kind: 'ember' });
     }
-    this.lobs = this.lobs.filter((l) => l.t < l.dur);
+    this.lobs = this.lobs.filter((l) => l.t < l.dur + (l.stay ?? 0));
   }
 
   /** Ambient floating motes (dust, embers, light specks) per biome. */
   private updateMotes(dt: number) {
+    for (const c of this.corpses) c.t += dt;
+    this.corpses = this.corpses.filter((c) => c.t < c.dur);
     const B = BIOMES[this.run.biome];
     const hw = this.vw / 2 / this.scale + 40;
     const hh = this.vh / 2 / this.scale + 40;

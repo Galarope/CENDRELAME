@@ -4,7 +4,9 @@ import { TIMER_DPS, TIMER_LIMITS, curseRank, heat } from './curses';
 import { GODS, type Slot } from './boons';
 import { BIOMES } from './data';
 import { TAU, clamp } from './math';
-import { magicOrb } from './art';
+import { iconText } from './icons';
+import { orbImage } from './object-art';
+import { stamp } from './pixel';
 import { drawRewardIcon, rewardName } from './room';
 import { SLOT_CAP } from './player';
 import { keyLabel, moveKeysLabel } from './input';
@@ -20,9 +22,19 @@ const FONT = 'Georgia, "Palatino Linotype", serif';
 function hudText(ctx: CanvasRenderingContext2D, txt: string, x: number, y: number) {
   const f = ctx.fillStyle;
   ctx.fillStyle = 'rgba(0,0,0,0.85)';
-  ctx.fillText(txt, x + 1, y + 1.5);
+  iconText(ctx, txt, x + 1, y + 1.5);
   ctx.fillStyle = f;
-  ctx.fillText(txt, x, y);
+  iconText(ctx, txt, x, y);
+}
+
+/** A dark band behind texts, fading out toward one side: they stay readable on a bright floor or wall. */
+function shadeBand(ctx: CanvasRenderingContext2D, x0: number, x1: number, y: number, h: number) {
+  const lg = ctx.createLinearGradient(x0, 0, x1, 0);
+  lg.addColorStop(0, 'rgba(0,0,0,0)');
+  lg.addColorStop(0.45, 'rgba(0,0,0,0.6)');
+  lg.addColorStop(1, 'rgba(0,0,0,0.7)');
+  ctx.fillStyle = lg;
+  ctx.fillRect(Math.min(x0, x1), y, Math.abs(x1 - x0), h);
 }
 
 const mmss = (t: number) => `${Math.floor(t / 60)}:${Math.floor(t % 60).toString().padStart(2, '0')}`;
@@ -31,6 +43,8 @@ const mmss = (t: number) => `${Math.floor(t / 60)}:${Math.floor(t % 60).toString
 function bigBar(g: Game, ctx: CanvasRenderingContext2D, ratio: number, color: string, label: string, y: number, mid = 0) {
   const bw = Math.min(620, g.vw * 0.6);
   const bx = g.vw / 2 - bw / 2;
+  // the name must read over any floor
+  for (const side of [-1, 1]) shadeBand(ctx, g.vw / 2 + side * 230, g.vw / 2, y - 29, 26);
   ctx.fillStyle = 'rgba(0,0,0,0.7)';
   ctx.fillRect(bx - 3, y - 3, bw + 6, 20);
   ctx.fillStyle = '#4a0a10';
@@ -60,6 +74,7 @@ export function drawHUD(g: Game, ctx: CanvasRenderingContext2D) {
   const y = 22;
   const w = 290;
   const h = 20;
+  shadeBand(ctx, 420, 0, 8, g.training || options.dpsMeter ? 118 : 94);
   ctx.fillStyle = 'rgba(0,0,0,0.65)';
   ctx.fillRect(x - 3, y - 3, w + 6, h + 6);
   ctx.fillStyle = '#3a0a10';
@@ -107,7 +122,7 @@ export function drawHUD(g: Game, ctx: CanvasRenderingContext2D) {
   const cc = g.castColor();
   for (let i = 0; i < p.stats.castMax; i++) {
     const cx = x + 172 + i * 20;
-    if (i < p.castAmmo) magicOrb(ctx, cx, yy + 5, 6.5, cc, g.time);
+    if (i < p.castAmmo) stamp(ctx, orbImage(cc, 3), cx, yy + 5, 2);
     else {
       ctx.strokeStyle = 'rgba(255,255,255,0.25)';
       ctx.lineWidth = 1.5;
@@ -162,26 +177,19 @@ export function drawHUD(g: Game, ctx: CanvasRenderingContext2D) {
 
   // ---- location (top right)
   const B = BIOMES[run.biome];
-  {
-    const lg = ctx.createLinearGradient(g.vw - 380, 0, g.vw, 0);
-    lg.addColorStop(0, 'rgba(0,0,0,0)');
-    lg.addColorStop(0.45, 'rgba(0,0,0,0.5)');
-    lg.addColorStop(1, 'rgba(0,0,0,0.6)');
-    ctx.fillStyle = lg;
-    ctx.fillRect(g.vw - 380, 8, 380, g.roomReward && !g.cleared ? 100 : 58);
-  }
+  shadeBand(ctx, g.vw - 380, g.vw, 8, g.roomReward && !g.cleared ? 100 : 58);
   ctx.textAlign = 'right';
   ctx.font = `bold 16px ${font}`;
   ctx.fillStyle = '#e8d8b8';
   hudText(ctx, run.daily ? `${B.name} · Défi du jour` : B.name, g.vw - 24, 30);
   ctx.font = `14px ${font}`;
-  ctx.fillStyle = '#a89888';
+  ctx.fillStyle = '#c4b6a4';
   hudText(ctx, g.training ? `Entraînement · ${B.bossName}` : run.surv ? g.roomLabel() : `${g.roomLabel()} · Profondeur ${run.depth}`, g.vw - 24, 52);
   if (g.roomReward && !g.cleared) {
-    drawRewardIcon(ctx, g.roomReward, g.vw - 40, 86, 15);
+    drawRewardIcon(ctx, g.roomReward, g.vw - 43, 86, 2);
     ctx.fillStyle = '#c8c0d8';
     ctx.font = `13px ${font}`;
-    hudText(ctx, rewardName(g.roomReward), g.vw - 62, 87);
+    hudText(ctx, rewardName(g.roomReward), g.vw - 70, 87);
   }
 
   // ---- timers: Épreuve countdown, Sablier limit (top centre)
@@ -237,8 +245,8 @@ export function drawHUD(g: Game, ctx: CanvasRenderingContext2D) {
       ctx.stroke();
       if (b) {
         ctx.fillStyle = GODS[b.def.god].color;
-        ctx.font = `bold 13px "Segoe UI Symbol", ${font}`;
-        hudText(ctx, GODS[b.def.god].symbol, cx, by + 1);
+        ctx.font = `bold 16px ${font}`;
+        hudText(ctx, GODS[b.def.god].symbol, cx, by);
         if (b.level > 1) { ctx.font = `bold 10px ${font}`; ctx.fillStyle = '#fff'; hudText(ctx, `${b.level}`, cx + 10, by + 11); }
       }
     }
@@ -260,8 +268,8 @@ export function drawHUD(g: Game, ctx: CanvasRenderingContext2D) {
       ctx.stroke();
     }
     ctx.fillStyle = GODS[b.def.god].color;
-    ctx.font = `bold 11px "Segoe UI Symbol", ${font}`;
-    hudText(ctx, b.def.duo ? '✦' : GODS[b.def.god].symbol, bx + 12, by + 1);
+    ctx.font = `bold 15px ${font}`;
+    hudText(ctx, b.def.duo ? '✦' : GODS[b.def.god].symbol, bx + 12, by);
     bx += 30;
   }
   if (p.boons.length) {

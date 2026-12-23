@@ -1,13 +1,15 @@
 import { BIOMES, type BiomeDef } from './data';
 import { GODS, RARITY, deName } from './boons';
 import { RUN, SURVIVOR, TRIAL } from './balance';
-import { TAU, circleRect, dist, rand, randInt, random, rectsOverlap, type Rect } from './math';
+import { circleRect, dist, rand, randInt, random, rectsOverlap, type Rect } from './math';
 import type { Reward } from './types';
+import { CAP, PIX, massTile, paintDoor } from './decor';
+import { badgeImage } from './object-art';
+import { cached, stamp } from './pixel';
 import { sprites } from './sprites';
 
 export const WALL = 110;
 export const FACE = 72;
-export const PILLAR_H = 46;
 export const TILE = 64;
 
 export type RoomKind = 'combat' | 'shop' | 'rest' | 'boss' | 'arena';
@@ -15,6 +17,11 @@ export type RoomKind = 'combat' | 'shop' | 'rest' | 'boss' | 'arena';
 export interface Door { x: number; reward: Reward; open: boolean }
 export interface Trap { x: number; y: number; s: number; state: 'idle' | 'warn' | 'up' | 'cool'; t: number; hit: Set<unknown> }
 export interface Urn { x: number; y: number; r: number; alive: boolean }
+
+/** Something that lights the room: `a` is its strength, 0..1. */
+export interface Glow { x: number; y: number; r: number; color: string; a: number }
+/** Decoration of the back wall (its bottom at y), hidden when a door opens within `half` of it. */
+export interface Ornament { x: number; y: number; half: number; frames: HTMLCanvasElement[] }
 
 export class Room {
   w: number;
@@ -27,6 +34,8 @@ export class Room {
   torches: { x: number; y: number }[] = [];
   base!: HTMLCanvasElement;
   overlay!: HTMLCanvasElement;
+  glows: Glow[] = [];
+  ornaments: Ornament[] = [];
   entrance: { x: number; y: number };
   seed = Math.floor(random() * 100000);
   B: BiomeDef;
@@ -154,82 +163,44 @@ export class Room {
 
   // --------------------------------------------------------------------
   render() {
-    sprites.renderRoom(this, WALL, FACE);
+    sprites.renderRoom(this, FACE);
   }
 
+  /** Is there a door within `gap` of this point of the back wall? */
+  nearDoor(x: number, gap = 80): boolean { return this.doors.some((d) => Math.abs(d.x - x) < gap); }
 
-
-
-
-
-
-
-  drawBase(ctx: CanvasRenderingContext2D) {
-    ctx.drawImage(this.base, -WALL, -WALL);
+  drawBase(ctx: CanvasRenderingContext2D, time: number) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    // what lies beyond the walls, as far as the screen can show
+    ctx.save();
+    ctx.scale(PIX, PIX);
+    ctx.fillStyle = ctx.createPattern(massTile(this.B.theme), 'repeat')!;
+    ctx.fillRect(-600, -600, this.w / PIX + 1200, this.h / PIX + 1200);
+    ctx.restore();
+    ctx.drawImage(this.base, -CAP * PIX, -FACE - CAP * PIX, this.base.width * PIX, this.base.height * PIX);
+    for (const o of this.ornaments) {
+      if (this.nearDoor(o.x, o.half + 66)) continue;
+      const im = o.frames[Math.floor(time * 7) % o.frames.length];
+      ctx.drawImage(im, o.x - (im.width * PIX) / 2, o.y - im.height * PIX, im.width * PIX, im.height * PIX);
+    }
+    ctx.restore();
   }
 
   drawOverlay(ctx: CanvasRenderingContext2D) {
-    ctx.drawImage(this.overlay, -WALL, this.h - 30);
-  }
-
-  drawPillar(ctx: CanvasRenderingContext2D, o: Rect) {
-    sprites.drawPillar(ctx, o, PILLAR_H);
-  }
-
-  drawUrn(ctx: CanvasRenderingContext2D, u: Urn) {
-    sprites.drawUrn(ctx, u);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(this.overlay, -CAP * PIX, this.h, this.overlay.width * PIX, this.overlay.height * PIX);
   }
 
   drawDoors(ctx: CanvasRenderingContext2D, time: number) {
+    const { theme } = this.B;
     for (const d of this.doors) {
-      const x = d.x;
-      const w = 96;
-      const top = -FACE + 6;
-      ctx.fillStyle = '#050308';
-      ctx.beginPath();
-      ctx.moveTo(x - w / 2, 0);
-      ctx.lineTo(x - w / 2, top + 22);
-      ctx.arc(x, top + 22, w / 2, Math.PI, 0);
-      ctx.lineTo(x + w / 2, 0);
-      ctx.closePath();
-      ctx.fill();
       const col = rewardColor(d.reward);
-      if (d.open) {
-        const g = ctx.createLinearGradient(0, top, 0, 0);
-        g.addColorStop(0, col + '00');
-        g.addColorStop(1, col + 'aa');
-        ctx.fillStyle = g;
-        ctx.fill();
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        const gl = ctx.createRadialGradient(x, 10, 0, x, 10, 110);
-        gl.addColorStop(0, col + '55');
-        gl.addColorStop(1, col + '00');
-        ctx.fillStyle = gl;
-        ctx.fillRect(x - 110, -100, 220, 210);
-        ctx.restore();
-      } else {
-        ctx.strokeStyle = '#4a3a3a';
-        ctx.lineWidth = 5;
-        for (let i = -2; i <= 2; i++) {
-          ctx.beginPath();
-          ctx.moveTo(x + i * 18, top + 4);
-          ctx.lineTo(x + i * 18, 0);
-          ctx.stroke();
-        }
-      }
-      ctx.strokeStyle = this.B.wallTop;
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.moveTo(x - w / 2, 0);
-      ctx.lineTo(x - w / 2, top + 22);
-      ctx.arc(x, top + 22, w / 2, Math.PI, 0);
-      ctx.lineTo(x + w / 2, 0);
-      ctx.stroke();
-      const bob = Math.sin(time * 2 + x) * 3;
-      drawRewardIcon(ctx, d.reward, x, -FACE - 18 + bob, 17, d.open ? 1 : 0.55);
+      const im = cached(`door|${theme}|${d.open ? col : ''}`, () => paintDoor(theme, d.open, col));
+      stamp(ctx, im, d.x, (-im.height * PIX) / 2, PIX);
+      drawRewardIcon(ctx, d.reward, d.x, -FACE - 24 + Math.round(Math.sin(time * 2 + d.x)) * 2, 2, d.open ? 1 : 0.7);
       // the name sits inside the dark archway, where it always reads (and stays on screen)
-      drawRewardLabel(ctx, d.reward, x, -FACE + 34, d.open ? 1 : 0.7);
+      drawRewardLabel(ctx, d.reward, d.x, -FACE + 34, d.open ? 1 : 0.9);
     }
   }
 }
@@ -329,22 +300,11 @@ export function rewardName(r: Reward): string {
   }
 }
 
-export function drawRewardIcon(ctx: CanvasRenderingContext2D, r: Reward, x: number, y: number, size: number, alpha = 1) {
-  const col = rewardColor(r);
+/** The badge of a reward, `s` units per pixel (19 pixels wide). */
+export function drawRewardIcon(ctx: CanvasRenderingContext2D, r: Reward, x: number, y: number, s: number, alpha = 1) {
   ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.fillStyle = 'rgba(10,8,14,0.85)';
-  ctx.beginPath();
-  ctx.arc(x, y, size, 0, TAU);
-  ctx.fill();
-  ctx.strokeStyle = col;
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
-  ctx.fillStyle = col;
-  ctx.font = `bold ${Math.round(size * 1.1)}px "Segoe UI Symbol", "Noto Sans Symbols", Georgia, serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(rewardGlyph(r), x, y + 1);
+  ctx.globalAlpha *= alpha;
+  stamp(ctx, badgeImage(rewardGlyph(r), rewardColor(r)), x, y, s);
   ctx.restore();
 }
 

@@ -1,9 +1,10 @@
-// Gorgoth — Ogre des Ronces : ronces, piétinement, graines, charge, spores
+// Gorgoth — Ogre des Ronces : la brute (ronces, piétinement, boules qui rebondissent, charge à faire finir dans un mur, spores)
 import { audio } from '../audio';
 import { BOSS_AI } from '../balance';
-import { TAU, angleTo, clamp, rand } from '../math';
-import type { BulletOpts } from '../types';
-import { Boss, Go, pickIn, type Gen, type PatternDef } from './base';
+import { TAU, angleTo, dist, rand } from '../math';
+import type { Bullet, BulletOpts } from '../types';
+import { castRay } from '../zones';
+import { Boss, Go, type Gen, type PatternDef } from './base';
 
 const GO = BOSS_AI.guardians[5];
 export class Gorgoth extends Boss {
@@ -17,10 +18,9 @@ export class Gorgoth extends Boss {
     return [
       { id: 'vines', w: GO.w.vines, run: () => this.vines() },
       { id: 'stomp', w: GO.w.stomp, range: 'near', run: () => this.stomp() },
-      { id: 'seeds', w: GO.w.seeds, range: 'far', run: () => this.seeds() },
+      { id: 'balls', w: GO.w.balls, range: 'far', run: () => this.balls() },
       { id: 'charge', w: GO.w.charge, range: 'far', run: () => this.charge() },
       { id: 'spores', w: GO.w.spores, p2: true, run: () => this.spores() },
-      { id: 'summon', w: GO.w.summon, run: () => this.summonPattern() },
     ];
   }
 
@@ -66,79 +66,115 @@ export class Gorgoth extends Boss {
     this.raise = 0;
   }
 
-  /** Seeds at the player, where they are heading and around: each leaves a thorn patch. */
-  private *seeds(): Gen {
+  /** Balls of brambles that bounce around the arena, shedding thorn patches on their way. */
+  private *balls(): Gen {
     const g = this.g;
-    const room = g.room!;
-    const S = GO.seeds;
-    const n = this.ph(S.count);
+    const B = GO.balls;
+    const n = this.ph(B.count);
     this.raise = 1;
-    for (let i = 0; i < n; i++) {
-      const d = pickIn(S.flight);
-      const aimed = i < 2;
-      const c = aimed ? this.predict(S.lead[i]) : g.player;
-      const off = aimed ? 0 : pickIn(S.scatter);
-      const a = rand(0, TAU);
-      const tx = clamp(c.x + Math.cos(a) * off, 40, room.w - 40);
-      const ty = clamp(c.y + Math.sin(a) * off, 40, room.h - 40);
-      g.lob(this.x, this.y - 60, tx, ty, d, '#9ad04a', 170, 10);
-      g.zone('circle', tx, ty, S.r, { delay: d, dmg: Go.seeds.dmg, color: '150,210,70', by: this.name, onBoom: () => g.addPool(tx, ty, S.poolR, S.poolLife, Go.seedPool.dmg, '#5a9a2a', 'les ronciers de Gorgoth') });
-      audio.play('shoot', 0.6);
-      yield S.gap * this.k;
+    const oy = this.y - 20;
+    const base = this.lead(this.x, oy, B.speed, B.lead);
+    const angs = Array.from({ length: n }, (_, i) => base + (i - (n - 1) / 2) * B.spread);
+    this.face = base;
+    this.warnBurst(this.x, oy, angs, B.windup * this.k, '150,210,70');
+    yield B.windup * this.k;
+    this.raise = -1;
+    for (const a of angs) {
+      let shed: number = B.trail;
+      const patch = g.asNow((q: Bullet) => { g.addPool(q.x, q.y + 6, B.poolR, B.poolLife, Go.ballTrail.dmg, '#5a9a2a', 'les ronces de Gorgoth'); });
+      g.addBullet(this.x, oy, a, B.speed, Go.balls.dmg, '#7fae3c', B.r, {
+        shape: 'thorn', hard: true, bounce: B.bounces, life: B.life,
+        step: (q, dt) => { shed -= dt; if (shed <= 0) { shed = B.trail; patch(q); } },
+      });
+      audio.play('swingHeavy', 0.6);
+      yield B.gap * this.k;
     }
     this.raise = 0;
-    yield S.end;
+    yield B.end;
   }
 
+  /** Charges straight ahead, again and again, until a wall or a pillar stops him: then he is dazed. */
   private *charge(): Gen {
     const g = this.g;
+    const room = g.room!;
     const D = GO.charge;
     const n = this.ph(D.reps);
+    /** how far he can run at this angle */
+    const reach = () => Math.min(D.max, castRay(this.x, this.y, this.face, D.max, [...room.obstacles, ...room.walls]));
     for (let i = 0; i < n; i++) {
       const T = D.aim * this.k;
       this.face = this.angP();
       this.raise = 1;
-      g.addTelegraph({ kind: 'line', x: this.x, y: this.y, r: D.speed * D.time + this.r + D.hitPad, ang: this.face, w: this.r, t: 0, max: T, color: '150,210,70', follow: this });
+      const lane = g.zone('line', this.x, this.y, reach(), { ang: this.face, w: this.r, delay: T, dmg: 0, color: '150,210,70', follow: this });
       yield* this.during(T, (_dt, e) => {
         if (e > T * D.lockAt) return;
         const q = this.predict(D.lead);
         this.face = angleTo(this.x, this.y, q.x, q.y);
+        lane.r = reach();
       });
       this.raise = -1;
       const dx = Math.cos(this.face);
       const dy = Math.sin(this.face);
       let hit = false;
-      let stopped = false;
+      let left: number = D.max;
       this.hitWall = false;
       audio.play('dash');
-      yield* this.during(D.time, (dt) => {
-        if (stopped || this.hitWall) { stopped = true; return; }
-        this.x += dx * D.speed * dt;
-        this.y += dy * D.speed * dt;
+      while (left > 0 && !this.hitWall) {
+        const dt: number = yield 0;
+        // hitWall is set by the collisions of the step before
+        if (this.hitWall) break;
+        const d = Math.min(left, D.speed * dt);
+        left -= d;
+        this.x += dx * d;
+        this.y += dy * d;
         g.fx.particle({ x: this.x + rand(-14, 14), y: this.y + 10, color: 'rgba(140,170,70,0.6)', size: 6, kind: 'smoke', glow: false, life: 0.4 });
         if (!hit && this.touchPlayer(g, D.hitPad)) { hit = true; g.damagePlayer(Go.charge.dmg, this.x, this.y, this.name); }
-      });
-      if (stopped) { g.shake(8, 0.2); audio.play('slam', 0.6); }
+      }
       this.raise = 0;
+      if (this.hitWall) {
+        g.shake(14, 0.35);
+        audio.play('slam');
+        g.fx.burst(this.x + dx * this.r, this.y + dy * this.r, 30, '#b0a070', 380, 6, 0.6, 'smoke', false);
+        g.fx.text(this.x, this.y - 120, 'Sonné !', '#ffe080', 22, 1.2);
+        yield* this.during(D.daze, (_dt, e) => {
+          if (Math.random() < 0.25) g.fx.particle({ x: this.x + Math.cos(e * 7) * 30, y: this.y - 105 + Math.sin(e * 7) * 9, color: '#ffe080', size: 3, life: 0.4 });
+        });
+        return;
+      }
       yield D.recover * this.k;
     }
     yield D.end;
   }
 
+  /** Spores drift out and hang in the air: coming close arms them, a melee swing pops them. */
   private *spores(): Gen {
     const g = this.g;
     const S = GO.spores;
-    const ring = (b: number) => Array.from({ length: S.bullets }, (_, i) => (i / S.bullets) * TAU + b * S.twist);
     this.raise = 1;
     audio.play('charge');
-    this.warnBurst(this.x, this.y - 40, ring(0), S.warn * this.k, '168,224,80');
-    yield S.warn * this.k;
-    for (let b = 0; b < S.rings; b++) {
-      for (const a of ring(b)) g.addBullet(this.x, this.y - 40, a, S.speed, Go.spores.dmg, '#c8ff6a', S.r, { shape: 'bubble' });
-      if (b + 1 < S.rings) this.warnBurst(this.x, this.y - 40, ring(b + 1), S.gap, '168,224,80');
-      audio.play('pop', 0.6);
-      yield S.gap;
+    g.zone('circle', this.x, this.y, 60, { delay: S.windup * this.k, dmg: 0, color: '168,224,80', follow: this });
+    yield S.windup * this.k;
+    this.raise = -1;
+    const arm = g.asNow((q: Bullet) => {
+      audio.play('charge', 0.3);
+      g.zone('circle', q.x, q.y, S.blast, { delay: S.fuse, dmg: Go.sporeBlast.dmg, color: '200,255,106', by: 'les spores de Gorgoth', onBoom: () => audio.play('pop', 0.7) });
+    });
+    for (let i = 0; i < S.count; i++) {
+      const to = this.spotNear(this.x, this.y, S.dist, 16, ((i + rand(0, 0.6)) / S.count) * TAU);
+      let armed = false;
+      g.addBullet(this.x, this.y - 20, 0, 0, Go.spores.dmg, '#a8d850', S.r, {
+        shape: 'spore', hard: false, life: S.life,
+        step: (q) => {
+          // slows down as it nears its spot
+          const d = dist(q.x, q.y, to.x, to.y);
+          const v = armed ? 0 : Math.min(S.speed, d * S.drift);
+          q.vx = d > 1 ? ((to.x - q.x) / d) * v : 0;
+          q.vy = d > 1 ? ((to.y - q.y) / d) * v : 0;
+          if (!armed && d < 40 && g.player.alive && dist(q.x, q.y, g.player.x, g.player.y) < S.trigger) { armed = true; q.life = S.fuse; arm(q); }
+        },
+      });
     }
+    audio.play('pop');
     this.raise = 0;
     yield S.end;
   }

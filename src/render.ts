@@ -1,12 +1,19 @@
 // Drawing of the game world (rooms, entities, effects) and the screen-space overlays.
 // The HUD itself is in hud.ts; the game state is only read here, except for purely visual
-// animations (title embers, torch sparks).
-import { INK, glow, glowTexture, magicOrb, rgba, shade, softShadow } from './art';
-import { SURVIVOR } from './balance';
+// animations (title embers, torch sparks). Smooth shapes go through low-resolution layers
+// (layers.ts), so that everything on screen is made of the same pixels.
+import { glow, glowTexture, shade } from './art';
+import { BOW, SURVIVOR } from './balance';
 import { BIOMES } from './data';
 import type { Game } from './game';
 import { REVIVE_FX_TIME, drawHUD } from './hud';
+import { drawIcon } from './icons';
+import { airLayer, drawDarkness, groundLayer, shineLayer } from './layers';
+import { telegraphPath } from './zones';
 import { TAU, clamp, lerp, rand } from './math';
+import { PX, bulletImage, flameImage, fountainImage, gemImage, merchantImage, orbImage, sconceImage, shrineImage } from './object-art';
+import { options } from './options';
+import { stamp } from './pixel';
 import { drawRewardIcon, rewardColor } from './room';
 import { sprites } from './sprites';
 import type { Interactable, Pickup } from './types';
@@ -34,34 +41,49 @@ export function drawGame(g: Game) {
   let sy = 0;
   if (g.shakeAmt > 0) { sx = rand(-1, 1) * g.shakeAmt; sy = rand(-1, 1) * g.shakeAmt; }
   ctx.setTransform(s, 0, 0, s, (g.vw / 2 + sx) * g.dpr - g.cam.x * s, (g.vh / 2 + sy) * g.dpr - g.cam.y * s);
-  ctx.imageSmoothingEnabled = true;
 
-  room.drawBase(ctx);
-  drawTraps(g, ctx);
+  const ground = groundLayer.begin(g);
+  const air = airLayer.begin(g);
+  const shine = shineLayer.begin(g);
+
+  room.drawBase(ctx, g.time);
+  for (const t of room.traps) sprites.drawTrap(ctx, t, g.time, room);
   room.drawDoors(ctx, g.time);
   drawTorches(g, ctx);
-  drawPools(g, ctx);
-  drawTelegraphs(g, ctx);
-  drawLobShadows(g, ctx);
+  const showPlayer = g.player.alive || g.state !== 'dead';
+  drawShadows(g, ground, showPlayer);
+  drawPools(g, ground);
+  for (const e of g.enemies) e.drawGround(ground, g);
+  drawTelegraphs(g, ground);
+  groundLayer.end(ctx);
 
   // y-sorted drawables
   const list: { y: number; d: () => void }[] = [];
-  if (g.player.alive || g.state !== 'dead') list.push({ y: g.player.y, d: () => sprites.drawPlayer(ctx, g.player, g) });
+  if (showPlayer) list.push({ y: g.player.y, d: () => sprites.drawPlayer(ctx, g.player, g) });
+  for (const c of g.corpses) list.push({ y: c.y - 6, d: () => sprites.drawCorpse(ctx, c) });
   for (const e of g.enemies) list.push({ y: e.y, d: () => e.draw(ctx, g) });
-  for (const o of room.obstacles) list.push({ y: o.y + o.h, d: () => room.drawPillar(ctx, o) });
-  for (const u of room.urns) if (u.alive) list.push({ y: u.y, d: () => room.drawUrn(ctx, u) });
+  for (const o of room.obstacles) list.push({ y: o.y + o.h, d: () => sprites.drawPillar(ctx, o) });
+  for (const u of room.urns) if (u.alive) list.push({ y: u.y, d: () => sprites.drawUrn(ctx, u, room) });
   for (const k of g.pickups) list.push({ y: k.y, d: () => drawPickup(g, ctx, k) });
   for (const it of g.interactables) list.push({ y: it.y, d: () => drawInteractable(g, ctx, it) });
   list.sort((a, b) => a.y - b.y);
   for (const it of list) it.d();
-
-  drawProjectiles(g, ctx);
-  drawBullets(g, ctx);
-  drawLobs(g, ctx);
-  g.fx.draw(ctx);
-  drawMotes(g, ctx);
   room.drawOverlay(ctx);
-  drawLights(g, ctx);
+
+  // the light of the room; what follows shines by itself
+  if (options.lighting) drawDarkness(g, ctx);
+  drawTorchLight(g, ctx);
+  for (const e of g.enemies) e.drawInfo(ctx);
+  if (showPlayer) drawCharge(g, air);
+  drawLiveBeams(g, air, shine);
+  g.fx.drawSolid(air);
+  g.fx.drawShine(shine);
+  drawProjectiles(g, ctx, shine);
+  drawBullets(g, ctx, shine);
+  drawLobs(g, ctx, shine);
+  airLayer.end(ctx);
+  shineLayer.end(ctx, 'lighter');
+  drawMotes(g, ctx);
 
   // floating texts: same world transform, on the full-resolution text layer
   const hs = g.scale * g.hdpr;
@@ -73,7 +95,8 @@ export function drawGame(g: Game) {
   const pp = worldToScreen(g, g.player.x, g.player.y);
   const vg = ctx.createRadialGradient(pp.x, pp.y, 140 * g.scale, pp.x, pp.y, Math.max(g.vw, g.vh) * 0.78);
   vg.addColorStop(0, B.ambient + '0)');
-  vg.addColorStop(1, B.ambient + '0.7)');
+  // the light map already darkens what is far from the lights
+  vg.addColorStop(1, B.ambient + (options.lighting ? '0.35)' : '0.7)'));
   ctx.fillStyle = vg;
   ctx.fillRect(0, 0, g.vw, g.vh);
   if (g.hurtVig > 0 || (g.player.hp / g.player.maxHp < 0.25 && g.player.alive)) {
@@ -135,9 +158,6 @@ function drawReviveFx(g: Game, ctx: CanvasRenderingContext2D) {
   const fade = Math.min(1, g.reviveT / 0.5);
   const size = 120 * (0.6 + 0.4 * pop) * (1 + Math.max(0, t - 1.2) * 0.25);
   ctx.globalAlpha = fade;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = `bold ${Math.round(size)}px Georgia, serif`;
   ctx.shadowColor = '#ffcf6a';
   ctx.shadowBlur = 40;
   const split = Math.max(0, t - 0.7) * 60; // the cross breaks in two
@@ -149,7 +169,7 @@ function drawReviveFx(g: Game, ctx: CanvasRenderingContext2D) {
     ctx.clip();
     ctx.translate(cx + side * split, cy + split * 0.4);
     ctx.rotate(side * split * 0.004);
-    ctx.fillText('✚', 0, 0);
+    drawIcon(ctx, '✚', 0, 0, size * 0.8);
     ctx.restore();
   }
   ctx.restore();
@@ -177,9 +197,8 @@ function drawTitleBg(g: Game) {
     if (e.y < -0.05) { e.y = 1.05; e.x = Math.random(); }
     const a = 0.4 + Math.sin(g.time * 3 + e.v * 50) * 0.3;
     ctx.fillStyle = `rgba(255,${120 + Math.floor(e.v * 1000) % 80},40,${a})`;
-    ctx.beginPath();
-    ctx.arc(e.x * w, e.y * h, e.s, 0, TAU);
-    ctx.fill();
+    const n = Math.ceil(e.s) * 2;
+    ctx.fillRect(Math.round((e.x * w) / 2) * 2, Math.round((e.y * h) / 2) * 2, n, n);
   }
   ctx.globalCompositeOperation = 'source-over';
 }
@@ -187,394 +206,265 @@ function drawTitleBg(g: Game) {
 function drawTorches(g: Game, ctx: CanvasRenderingContext2D) {
   const room = g.room!;
   for (const t of room.torches) {
-    if (room.doors.some((d) => Math.abs(d.x - t.x) < 80)) continue;
-    ctx.fillStyle = '#3a2a1a';
-    ctx.fillRect(t.x - 4, t.y, 8, 18);
-    ctx.fillStyle = '#5a4030';
-    ctx.fillRect(t.x - 9, t.y - 2, 18, 5);
-    const f = Math.sin(g.time * 13 + t.x) * 2 + Math.sin(g.time * 7.3 + t.x * 0.3) * 1.5;
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.fillStyle = BIOMES[room.biome].flame;
-    ctx.beginPath();
-    ctx.ellipse(t.x, t.y - 10, 6, 13 + f, 0, 0, TAU);
-    ctx.fill();
-    ctx.fillStyle = '#fff2b0';
-    ctx.beginPath();
-    ctx.ellipse(t.x, t.y - 6, 3, 7, 0, 0, TAU);
-    ctx.fill();
-    ctx.restore();
+    if (room.nearDoor(t.x)) continue;
+    const f = Math.floor(g.time * 9 + t.x) % 4;
+    stamp(ctx, sconceImage(), t.x, t.y + 9, PX);
+    stamp(ctx, flameImage(room.B.flame, f), t.x, t.y - 9, PX);
     if (Math.random() < 0.05) g.fx.particle({ x: t.x + rand(-3, 3), y: t.y - 18, vy: -50, vx: rand(-15, 15), color: '#ffb050', size: 1.5, life: 0.8, kind: 'ember', drag: 0.5 });
   }
 }
 
-function drawLights(g: Game, ctx: CanvasRenderingContext2D) {
+/** Halo of the torches and of what glows, added over the room. */
+function drawTorchLight(g: Game, ctx: CanvasRenderingContext2D) {
   const room = g.room!;
-  const B = room.B;
+  const k = options.lighting ? 0.6 : 1;
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  for (const t of room.torches) {
-    if (room.doors.some((d) => Math.abs(d.x - t.x) < 80)) continue;
-    const fl = 0.9 + Math.sin(g.time * 9 + t.x) * 0.05 + Math.sin(g.time * 23 + t.x) * 0.04;
-    const R = 230 * fl;
-    ctx.globalAlpha = 0.28;
-    ctx.drawImage(glowTexture(B.light), t.x - R, t.y - R, R * 2, R * 2);
-  }
-  // player light
-  const p = g.player;
-  ctx.globalAlpha = 0.1;
-  ctx.drawImage(glowTexture('rgba(255,200,150,'), p.x - 200, p.y - 210, 400, 400);
+  ctx.imageSmoothingEnabled = true;
+  const halo = (x: number, y: number, r: number, col: string, a: number) => {
+    ctx.globalAlpha = a * k;
+    ctx.drawImage(glowTexture(col), x - r, y - r, r * 2, r * 2);
+  };
+  for (const t of room.torches) if (!room.nearDoor(t.x)) halo(t.x, t.y, 230 * (0.9 + Math.sin(g.time * 9 + t.x) * 0.05 + Math.sin(g.time * 23 + t.x) * 0.04), room.B.light, 0.28);
+  for (const l of room.glows) halo(l.x, l.y, l.r * 0.8, l.color, l.a * 0.4);
+  for (const d of room.doors) if (d.open) halo(d.x, 6, 110, rewardColor(d.reward), 0.35);
   ctx.restore();
 }
 
-function drawTraps(g: Game, ctx: CanvasRenderingContext2D) {
-  for (const t of g.room!.traps) sprites.drawTrap(ctx, t, g.time);
+/** Flat shadows of the player and of what lies in the room. */
+function drawShadows(g: Game, x: CanvasRenderingContext2D, showPlayer: boolean) {
+  x.fillStyle = 'rgba(0,0,0,0.4)';
+  x.beginPath();
+  const oval = (cx: number, cy: number, rx: number, ry: number) => { x.moveTo(cx + rx, cy); x.ellipse(cx, cy, rx, ry, 0, 0, TAU); };
+  if (showPlayer) oval(g.player.x, g.player.y + 12, 18, 7);
+  for (const u of g.room!.urns) if (u.alive) oval(u.x, u.y + 9, 18, 7);
+  for (const k of g.pickups) if (k.kind === 'reward') oval(k.x, k.y + 14, 26, 8); else oval(k.x, k.y + 4, 9, 4);
+  for (const it of g.interactables) oval(it.x, it.y + 12, it.r * 1.35, it.r * 0.5);
+  for (const l of g.lobs) {
+    const u = clamp(l.t / l.dur, 0, 1);
+    oval(l.h === 0 ? l.x1 : lerp(l.x0, l.x1, u), l.h === 0 ? l.y1 : lerp(l.y0, l.y1, u), l.size * (0.7 + u), l.size * (0.35 + u * 0.45));
+  }
+  x.fill();
 }
 
-function drawTelegraphs(g: Game, ctx: CanvasRenderingContext2D) {
-  ctx.save();
+/** Danger zones: a tinted area that fills up, inside a sharp border. */
+function drawTelegraphs(g: Game, x: CanvasRenderingContext2D) {
+  x.save();
   for (const t of g.telegraphs) {
     const p = clamp(t.t / t.max, 0, 1);
     const c = t.color;
-    if (t.kind === 'circle' || t.kind === 'ring') {
-      ctx.fillStyle = `rgba(${c},${0.16 + p * 0.14})`;
-      ctx.beginPath();
-      ctx.arc(t.x, t.y, t.r, 0, TAU);
-      ctx.fill();
-      ctx.fillStyle = `rgba(${c},${0.3 + p * 0.25})`;
-      ctx.beginPath();
-      ctx.arc(t.x, t.y, t.r * p, 0, TAU);
-      ctx.fill();
-      ctx.strokeStyle = `rgba(${c},0.95)`;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(t.x, t.y, t.r, 0, TAU);
-      ctx.stroke();
-    } else if (t.kind === 'rays') {
-      // every lane, faint, then filling outward; the gaps between them read as safe wedges
-      const r0 = t.inner ?? 0;
-      ctx.lineCap = 'round';
-      ctx.lineWidth = t.w * 2;
-      ctx.strokeStyle = `rgba(${c},${0.14 + p * 0.1})`;
-      ctx.beginPath();
-      for (const a of t.angs ?? []) { ctx.moveTo(t.x + Math.cos(a) * r0, t.y + Math.sin(a) * r0); ctx.lineTo(t.x + Math.cos(a) * t.r, t.y + Math.sin(a) * t.r); }
-      ctx.stroke();
-      const r1 = r0 + (t.r - r0) * p;
-      ctx.strokeStyle = `rgba(${c},${0.35 + p * 0.4})`;
-      ctx.beginPath();
-      for (const a of t.angs ?? []) { ctx.moveTo(t.x + Math.cos(a) * r0, t.y + Math.sin(a) * r0); ctx.lineTo(t.x + Math.cos(a) * r1, t.y + Math.sin(a) * r1); }
-      ctx.stroke();
-      ctx.lineCap = 'butt';
-      ctx.strokeStyle = `rgba(${c},${0.5 + p * 0.45})`;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(t.x, t.y, r0, 0, TAU);
-      ctx.stroke();
-    } else if (t.kind === 'cone') {
-      ctx.save();
-      ctx.translate(t.x, t.y);
-      ctx.fillStyle = `rgba(${c},${0.14 + p * 0.12})`;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.arc(0, 0, t.r, t.ang - t.w, t.ang + t.w);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = `rgba(${c},${0.3 + p * 0.28})`;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.arc(0, 0, t.r * p, t.ang - t.w, t.ang + t.w);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = `rgba(${c},0.95)`;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.arc(0, 0, t.r, t.ang - t.w, t.ang + t.w);
-      ctx.closePath();
-      ctx.stroke();
-      ctx.restore();
-    } else {
-      ctx.save();
-      ctx.translate(t.x, t.y);
-      ctx.rotate(t.ang);
-      const w = Math.max(3, t.w);
-      if (t.w >= 6) {
-        ctx.strokeStyle = `rgba(${c},0.85)`;
-        ctx.lineWidth = 2;
-        ctx.strokeRect(0, -w, t.r, w * 2);
-      }
-      ctx.fillStyle = `rgba(${c},${0.16 + p * 0.12})`;
-      ctx.fillRect(0, -w, t.r, w * 2);
-      ctx.fillStyle = `rgba(${c},${0.32 + p * 0.3})`;
-      ctx.fillRect(0, -w, t.r * p, w * 2);
-      ctx.restore();
-    }
-  }
-  ctx.restore();
-}
-
-function drawProjectiles(g: Game, ctx: CanvasRenderingContext2D) {
-  for (const pr of g.projs) {
-    const a = Math.atan2(pr.vy, pr.vx);
-    ctx.save();
-    ctx.translate(pr.x, pr.y);
-    if (pr.kind === 'arrow') {
-      ctx.rotate(a);
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.strokeStyle = pr.color;
-      ctx.lineWidth = pr.perfect ? 4 : 2.5;
-      ctx.beginPath();
-      ctx.moveTo(-26, 0);
-      ctx.lineTo(8, 0);
-      ctx.stroke();
-      ctx.fillStyle = '#fff';
-      ctx.beginPath();
-      ctx.moveTo(14, 0);
-      ctx.lineTo(4, -5);
-      ctx.lineTo(4, 5);
-      ctx.fill();
-    } else if (pr.kind === 'cast') {
-      magicOrb(ctx, 0, 0, 11, pr.color, g.time, pr.vx * 0.02, pr.vy * 0.02);
-    } else if (pr.kind === 'axe') {
-      sprites.drawAxe(ctx, 0, 0, g.time * 22);
-    } else {
-      ctx.rotate(a);
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = Math.min(1, pr.life * 4);
-      ctx.strokeStyle = '#ffb070';
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.arc(-20, 0, 40, -1.1, 1.1);
-      ctx.stroke();
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-}
-
-function drawBullets(g: Game, ctx: CanvasRenderingContext2D) {
-  ctx.save();
-  // dark rims first so bullets stay readable on light floors
-  ctx.fillStyle = 'rgba(20,0,10,0.6)';
-  for (const b of g.bullets) {
-    if (b.shape === 'blade' || b.shape === 'shard') continue;
-    ctx.beginPath();
-    ctx.arc(b.x, b.y, b.r + 3, 0, TAU);
-    ctx.fill();
-  }
-  // ice shards: inked diamonds pointing where they fly
-  for (const b of g.bullets) {
-    if (b.shape !== 'shard') continue;
-    const hex = b.color.length === 7 ? b.color : '#cfeeff';
-    const ang = Math.atan2(b.vy, b.vx);
-    ctx.save();
-    ctx.translate(b.x, b.y);
-    ctx.rotate(ang);
-    const L = b.r * 1.9;
-    ctx.beginPath();
-    ctx.moveTo(L, 0);
-    ctx.lineTo(0, -b.r * 0.7);
-    ctx.lineTo(-L * 0.8, 0);
-    ctx.lineTo(0, b.r * 0.7);
-    ctx.closePath();
-    ctx.fillStyle = hex;
-    ctx.fill();
-    ctx.strokeStyle = '#1a3050';
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.beginPath();
-    ctx.moveTo(L * 0.7, 0);
-    ctx.lineTo(0, -b.r * 0.35);
-    ctx.lineTo(-L * 0.2, 0);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-  }
-  for (const b of g.bullets) {
-    const hex = b.color.length === 7 ? b.color : '#ff6060';
-    const ang = b.delay !== undefined && b.delay > 0 ? b.ang ?? 0 : Math.atan2(b.vy, b.vx);
-    if (b.shape === 'blade') {
-      ctx.save();
-      ctx.translate(b.x, b.y);
-      ctx.rotate(ang);
-      const L = b.r * 2.4;
-      ctx.beginPath();
-      ctx.moveTo(L, 0);
-      ctx.lineTo(-L * 0.4, -b.r * 0.55);
-      ctx.lineTo(-L * 0.7, 0);
-      ctx.lineTo(-L * 0.4, b.r * 0.55);
-      ctx.closePath();
-      ctx.fillStyle = shade(hex, 0.45);
-      ctx.fill();
-      ctx.strokeStyle = INK;
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      ctx.restore();
-      glow(ctx, b.x, b.y, b.r * 2.6, hex, b.delay && b.delay > 0 ? 0.35 + Math.sin(g.time * 30) * 0.15 : 0.45);
+    if (t.live) continue;
+    if (t.kind === 'path') {
+      x.strokeStyle = `rgba(${c},${0.4 + p * 0.45})`;
+      x.lineWidth = t.w * 2;
+      telegraphPath(x, t);
+      x.stroke();
       continue;
     }
-    if (b.shape === 'shard') continue;
-    glow(ctx, b.x, b.y, b.r * 2.4, hex, 0.5);
-    if (b.shape === 'bubble') {
-      // translucent bubble with a bright rim and a highlight
-      ctx.fillStyle = rgba(hex, 0.45);
-      ctx.beginPath();
-      ctx.arc(b.x, b.y, b.r, 0, TAU);
-      ctx.fill();
-      ctx.strokeStyle = shade(hex, 0.5);
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      ctx.fillStyle = 'rgba(255,255,255,0.9)';
-      ctx.beginPath();
-      ctx.ellipse(b.x - b.r * 0.35, b.y - b.r * 0.4, b.r * 0.28, b.r * 0.18, -0.6, 0, TAU);
-      ctx.fill();
-      if (b.burst) {
-        // about to burst: pulsing core
-        ctx.fillStyle = rgba('#ffffff', 0.35 + Math.sin(g.time * 18) * 0.2);
-        ctx.beginPath();
-        ctx.arc(b.x, b.y, b.r * 0.45, 0, TAU);
-        ctx.fill();
+    if (t.kind === 'dark') {
+      // night falls on the room, except where it is lit
+      const { w, h } = g.room!;
+      x.save();
+      x.beginPath();
+      x.rect(0, 0, w, h);
+      x.clip();
+      x.fillStyle = `rgba(${c},${0.3 + p * 0.45})`;
+      telegraphPath(x, t);
+      x.fill();
+      x.restore();
+      for (const s of t.safe ?? []) {
+        x.beginPath();
+        x.arc(s.x, s.y, s.r, 0, TAU);
+        x.fillStyle = 'rgba(236,242,255,0.22)';
+        x.fill();
+        x.strokeStyle = '#ffffff';
+        x.lineWidth = PX;
+        x.stroke();
+        // the time left, closing around the light
+        x.beginPath();
+        x.arc(s.x, s.y, s.r + PX * 3, -Math.PI / 2, -Math.PI / 2 + TAU * (1 - p));
+        x.stroke();
       }
-    } else if (b.shape === 'skull') {
-      ctx.fillStyle = shade(hex, 0.55);
-      ctx.beginPath();
-      ctx.arc(b.x, b.y - 1, b.r, 0, TAU);
-      ctx.fill();
-      ctx.fillRect(b.x - b.r * 0.55, b.y + b.r * 0.3, b.r * 1.1, b.r * 0.6);
-      ctx.fillStyle = INK;
-      ctx.beginPath();
-      ctx.arc(b.x - b.r * 0.38, b.y - 1, b.r * 0.26, 0, TAU);
-      ctx.arc(b.x + b.r * 0.38, b.y - 1, b.r * 0.26, 0, TAU);
-      ctx.fill();
-      // wisp tail
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.strokeStyle = rgba(hex, 0.5);
-      ctx.lineWidth = b.r * 0.8;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(b.x, b.y);
-      ctx.lineTo(b.x - Math.cos(ang) * b.r * 2.2, b.y - Math.sin(ang) * b.r * 2.2);
-      ctx.stroke();
-      ctx.globalCompositeOperation = 'source-over';
-    } else if (b.shape === 'fire') {
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.fillStyle = rgba(hex, 0.8);
-      ctx.beginPath();
-      ctx.ellipse(b.x - Math.cos(ang) * b.r * 0.5, b.y - Math.sin(ang) * b.r * 0.5, b.r * 1.5, b.r * 0.9, ang, 0, TAU);
-      ctx.fill();
-      ctx.fillStyle = '#fff2c0';
-      ctx.beginPath();
-      ctx.arc(b.x, b.y, b.r * 0.55, 0, TAU);
-      ctx.fill();
-      ctx.globalCompositeOperation = 'source-over';
-    } else {
-      ctx.fillStyle = hex;
-      ctx.beginPath();
-      ctx.arc(b.x, b.y, b.r, 0, TAU);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(b.x, b.y, b.r * 0.45, 0, TAU);
-      ctx.fill();
+      continue;
     }
+    if (t.kind === 'rays') {
+      // every lane, faint, then filling outward; the gaps between them read as safe wedges
+      const r0 = t.inner ?? 0;
+      x.lineWidth = t.w * 2;
+      x.strokeStyle = `rgba(${c},${0.18 + p * 0.1})`;
+      telegraphPath(x, t);
+      x.stroke();
+      x.strokeStyle = `rgba(${c},${0.4 + p * 0.4})`;
+      telegraphPath(x, t, r0 + (t.r - r0) * p);
+      x.stroke();
+      x.strokeStyle = `rgba(${c},${0.5 + p * 0.45})`;
+      x.lineWidth = PX;
+      x.beginPath();
+      x.arc(t.x, t.y, r0, 0, TAU);
+      x.stroke();
+      continue;
+    }
+    // aiming lines are thin: stronger, since they have no border
+    const thin = t.kind === 'line' && t.w < 6 ? 0.25 : 0;
+    x.fillStyle = `rgba(${c},${0.17 + thin + p * 0.13})`;
+    telegraphPath(x, t);
+    x.fill();
+    x.fillStyle = `rgba(${c},${0.3 + thin + p * 0.28})`;
+    telegraphPath(x, t, t.r * p);
+    x.fill();
+    if (thin) continue;
+    x.strokeStyle = `rgba(${c},0.95)`;
+    x.lineWidth = PX;
+    telegraphPath(x, t);
+    x.stroke();
   }
-  ctx.globalCompositeOperation = 'source-over';
-  for (const b of g.bullets) {
-    if (!b.hard) continue;
-    const R = b.shape === 'blade' ? b.r * 1.6 : b.r + 3.5;
-    ctx.strokeStyle = 'rgba(30,0,8,0.9)';
-    ctx.lineWidth = 4.5;
-    ctx.beginPath();
-    ctx.arc(b.x, b.y, R, 0, TAU);
-    ctx.stroke();
-    ctx.strokeStyle = '#ff3550';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-  }
-  ctx.restore();
+  x.restore();
 }
 
-function drawPools(g: Game, ctx: CanvasRenderingContext2D) {
+/** Beams burning right now (Rayons tournants): above everything, unlike a warning on the ground. */
+function drawLiveBeams(g: Game, air: CanvasRenderingContext2D, shine: CanvasRenderingContext2D) {
+  for (const t of g.telegraphs) {
+    if (!t.live) continue;
+    const k = 0.88 + Math.sin(g.time * 40) * 0.12;
+    for (const [x, w, col] of [[air, 1, `rgba(${t.color},0.85)`], [air, 0.45, '#ffffff'], [shine, 2, `rgba(${t.color},0.3)`]] as const) {
+      x.fillStyle = col;
+      telegraphPath(x, { ...t, w: t.w * w * k });
+      x.fill();
+    }
+  }
+}
+
+/** Bow: the ring that closes while an arrow is drawn, white during the Tir parfait window. */
+function drawCharge(g: Game, x: CanvasRenderingContext2D) {
+  const p = g.player;
+  if (!p.charging) return;
+  const perfect = p.chargeT >= BOW.chargeTime && p.chargeT <= BOW.chargeTime + (BOW.perfectEnd - BOW.chargeTime) * (p.style.mods.perfectWindow ?? 1);
+  for (const [w, c] of [[PX * 3, 'rgba(20,10,30,0.7)'], [perfect ? PX * 2 : PX, perfect ? '#ffffff' : '#c58bff']] as const) {
+    x.strokeStyle = c;
+    x.lineWidth = w;
+    x.beginPath();
+    x.arc(p.x, p.y - 10, 36, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(p.chargeT / BOW.chargeTime, 0, 1));
+    x.stroke();
+  }
+}
+
+/** A tail of shrinking squares behind something that flies. */
+function tail(x: CanvasRenderingContext2D, px: number, py: number, ang: number, len: number, w: number, color: string, a: number) {
+  x.fillStyle = color;
+  const n = Math.max(1, Math.round(len / (PX * 2)));
+  for (let i = 1; i <= n; i++) {
+    const s = Math.max(PX, w * (1 - i / (n + 1)));
+    x.globalAlpha = a * (1 - i / (n + 1));
+    x.fillRect(px - Math.cos(ang) * i * PX * 2 - s / 2, py - Math.sin(ang) * i * PX * 2 - s / 2, s, s);
+  }
+  x.globalAlpha = 1;
+}
+
+/** An orb of magic: its ball, a halo, and sparks circling around it. */
+function orb(ctx: CanvasRenderingContext2D, shine: CanvasRenderingContext2D, x: number, y: number, rp: number, color: string, time: number) {
+  glow(shine, x, y, rp * PX * 2.6, color, 0.5);
+  stamp(ctx, orbImage(color, rp), x, y, PX);
+  shine.fillStyle = shade(color, 0.5);
+  for (let k = 0; k < 3; k++) {
+    const a = time * 4 + (k / 3) * TAU;
+    shine.fillRect(x + Math.cos(a) * rp * PX * 1.7 - 1.5, y + Math.sin(a) * rp * PX * 0.8 - 1.5, PX, PX);
+  }
+}
+
+function drawProjectiles(g: Game, ctx: CanvasRenderingContext2D, shine: CanvasRenderingContext2D) {
+  for (const pr of g.projs) {
+    const a = Math.atan2(pr.vy, pr.vx);
+    if (pr.kind === 'arrow') {
+      tail(shine, pr.x - Math.cos(a) * 12, pr.y - Math.sin(a) * 12, a, pr.perfect ? 66 : 42, pr.perfect ? 12 : 6, pr.color, 0.9);
+      if (pr.perfect) glow(shine, pr.x, pr.y, 30, '#ffffff', 0.5);
+      sprites.drawArrow(ctx, pr.x, pr.y, a);
+    } else if (pr.kind === 'cast') {
+      tail(shine, pr.x, pr.y, a, 40, 21, pr.color, 0.45);
+      orb(ctx, shine, pr.x, pr.y, 4, pr.color, g.time);
+    } else if (pr.kind === 'axe') {
+      glow(shine, pr.x, pr.y, 42, pr.color.length === 7 ? pr.color : '#8ad8ff', 0.35);
+      sprites.drawAxe(ctx, pr.x, pr.y, g.time * 22, g.player.style.id);
+    } else {
+      // shockwave
+      shine.globalAlpha = Math.min(1, pr.life * 4);
+      const cx = pr.x - Math.cos(a) * 20;
+      const cy = pr.y - Math.sin(a) * 20;
+      for (const [w, c] of [[9, '#ff8a40'], [PX, '#ffffff']] as const) {
+        shine.strokeStyle = c;
+        shine.lineWidth = w;
+        shine.beginPath();
+        shine.arc(cx, cy, 40, a - 1.1, a + 1.1);
+        shine.stroke();
+      }
+      shine.globalAlpha = 1;
+    }
+  }
+}
+
+function drawBullets(g: Game, ctx: CanvasRenderingContext2D, shine: CanvasRenderingContext2D) {
+  for (const b of g.bullets) {
+    const hex = b.color.length === 7 ? b.color : '#ff6060';
+    const waiting = b.delay !== undefined && b.delay > 0;
+    const ang = waiting ? b.ang ?? 0 : Math.atan2(b.vy, b.vx);
+    const turned = b.shape === 'blade' || b.shape === 'shard' || b.shape === 'fire';
+    if (b.shape !== 'cart') glow(shine, b.x, b.y, b.r * 2.5, hex, waiting ? 0.35 + Math.sin(g.time * 30) * 0.2 : 0.42);
+    if (b.shape === 'skull') tail(shine, b.x, b.y, ang, b.r * 2.6, b.r, hex, 0.6);
+    const rolls = b.shape === 'thorn' || b.shape === 'crescent';
+    const im = bulletImage(b.shape, hex, b.r, !!b.hard);
+    // a fireball's head, not its middle, is where it hits
+    const back = b.shape === 'fire' ? Math.max(2, Math.round(b.r / PX)) * PX : 0;
+    // an icicle stands on the spot it hits
+    const up = b.shape === 'icicle' ? (im.height * PX) / 2 - 9 : 0;
+    stamp(ctx, im, b.x - Math.cos(ang) * back, b.y - Math.sin(ang) * back - up, PX, turned || b.shape === 'cart' ? ang : rolls ? g.time * (b.vx < 0 ? -9 : 9) : 0);
+    // about to burst: pulsing core
+    if (b.burst) glow(shine, b.x, b.y, b.r, '#ffffff', 0.5 + Math.sin(g.time * 18) * 0.35);
+  }
+}
+
+/** Lava, holy fire, poison…: flat bands from a dark crust to a bright heart. */
+function drawPools(g: Game, x: CanvasRenderingContext2D) {
   for (const pl of g.pools) {
     const age = pl.max - pl.life;
-    const a = clamp(Math.min(age * 4, pl.life * 1.5), 0, 1);
     const r = pl.r * (0.6 + 0.4 * Math.min(1, age * 5));
-    ctx.save();
-    ctx.globalAlpha = a;
-    ctx.translate(pl.x, pl.y);
-    ctx.scale(1, 0.62);
-    // crust
-    ctx.fillStyle = 'rgba(30,8,4,0.75)';
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 1.08, 0, TAU);
-    ctx.fill();
-    const grad = ctx.createRadialGradient(0, 0, r * 0.1, 0, 0, r);
-    grad.addColorStop(0, shade(pl.color, 0.55));
-    grad.addColorStop(0.55, pl.color);
-    grad.addColorStop(1, shade(pl.color, -0.5));
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    for (let i = 0; i <= 14; i++) {
-      const t = (i / 14) * TAU;
-      const rr = r * (0.92 + Math.sin(t * 3 + pl.x) * 0.06 + Math.sin(g.time * 3 + t * 5) * 0.025);
-      if (i === 0) ctx.moveTo(Math.cos(t) * rr, Math.sin(t) * rr);
-      else ctx.lineTo(Math.cos(t) * rr, Math.sin(t) * rr);
-    }
-    ctx.closePath();
-    ctx.fill();
-    // cooling dark plates
-    ctx.fillStyle = 'rgba(40,10,4,0.45)';
+    x.globalAlpha = clamp(Math.min(age * 4, pl.life * 1.5), 0, 1);
+    const blob = (k: number, col: string, wob: number) => {
+      x.fillStyle = col;
+      x.beginPath();
+      for (let i = 0; i < 18; i++) {
+        const t = (i / 18) * TAU;
+        const rr = r * k * (0.95 + Math.sin(t * 3 + pl.x) * wob + Math.sin(g.time * 3 + t * 5) * wob * 0.5);
+        x.lineTo(pl.x + Math.cos(t) * rr, pl.y + Math.sin(t) * rr * 0.62);
+      }
+      x.closePath();
+      x.fill();
+    };
+    blob(1.08, shade(pl.color, -0.8), 0.05);
+    blob(0.96, shade(pl.color, -0.4), 0.05);
+    blob(0.78, pl.color, 0.07);
+    blob(0.42, shade(pl.color, 0.45), 0.1);
+    // bubbles rise and pop
     for (let i = 0; i < 4; i++) {
+      const u = (g.time * 0.8 + i * 0.37 + pl.y * 0.01) % 1;
       const t = i * 1.7 + pl.y;
-      ctx.beginPath();
-      ctx.ellipse(Math.cos(t) * r * 0.5, Math.sin(t) * r * 0.5, r * 0.18, r * 0.11, t, 0, TAU);
-      ctx.fill();
+      const n = PX * (1 + Math.round(u * 1.4));
+      x.fillStyle = u > 0.85 ? '#ffffff' : shade(pl.color, 0.7);
+      x.fillRect(pl.x + Math.cos(t) * r * 0.55, pl.y + Math.sin(t) * r * 0.34, n, n);
     }
-    ctx.restore();
-    ctx.globalAlpha = a;
-    glow(ctx, pl.x, pl.y, pl.r * 1.6, pl.color, 0.35);
-    ctx.globalAlpha = 1;
   }
+  x.globalAlpha = 1;
 }
 
-function drawLobShadows(g: Game, ctx: CanvasRenderingContext2D) {
-  for (const l of g.lobs) {
-    const u = clamp(l.t / l.dur, 0, 1);
-    const gx = l.h === 0 ? l.x1 : lerp(l.x0, l.x1, u);
-    const gy = l.h === 0 ? l.y1 : lerp(l.y0, l.y1, u);
-    softShadow(ctx, gx, gy, l.size * (0.8 + u * 1.2), l.size * (0.4 + u * 0.5), 0.25 + u * 0.35);
-  }
-}
-
-function drawLobs(g: Game, ctx: CanvasRenderingContext2D) {
+function drawLobs(g: Game, ctx: CanvasRenderingContext2D, shine: CanvasRenderingContext2D) {
   for (const l of g.lobs) {
     const u = clamp(l.t / l.dur, 0, 1);
     const x = lerp(l.x0, l.x1, u);
     const y = lerp(l.y0, l.y1, u) - l.h * 4 * u * (1 - u);
     const ang = Math.atan2(l.y1 - l.y0 - l.h * 4 * (1 - 2 * u), l.x1 - l.x0);
-    glow(ctx, x, y, l.size * 3.2, l.color, 0.6);
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(ang);
-    ctx.fillStyle = l.color;
-    ctx.beginPath();
-    ctx.ellipse(-l.size * 0.6, 0, l.size * 1.8, l.size * 0.85, 0, 0, TAU);
-    ctx.fill();
-    ctx.restore();
-    ctx.fillStyle = '#3a1408';
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(x, y, l.size * 0.8, 0, TAU);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = shade(l.color, 0.5);
-    ctx.beginPath();
-    ctx.arc(x + l.size * 0.15, y - l.size * 0.1, l.size * 0.45, 0, TAU);
-    ctx.fill();
+    const col = l.color.length === 7 ? l.color : '#ff8a3a';
+    glow(shine, x, y, l.size * 3, col, 0.5);
+    if (l.shape) { stamp(ctx, bulletImage(l.shape, col, l.size, false), x, y - (u < 1 ? 0 : 6), PX, u < 1 ? g.time * 12 : 0); continue; }
+    const back = Math.max(2, Math.round(l.size / PX)) * PX;
+    stamp(ctx, bulletImage('fire', col, l.size, false), x - Math.cos(ang) * back, y - Math.sin(ang) * back, PX, ang);
   }
 }
 
@@ -584,179 +474,57 @@ function drawMotes(g: Game, ctx: CanvasRenderingContext2D) {
   ctx.save();
   ctx.globalCompositeOperation = kind === 'dust' || kind === 'snow' ? 'source-over' : 'lighter';
   ctx.fillStyle = col;
-  ctx.strokeStyle = col;
-  ctx.lineWidth = 1;
   for (const m of g.motes) {
     const t = m.life / m.max;
     ctx.globalAlpha = Math.min(1, t * 3, (1 - t) * 3) * (kind === 'dust' ? 0.35 : kind === 'snow' ? 0.8 : 0.7);
-    ctx.beginPath();
     if (kind === 'bubble') {
-      ctx.arc(m.x, m.y, m.s * 1.4, 0, TAU);
-      ctx.stroke();
+      // a ring of four pixels
+      for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) ctx.fillRect(m.x + dx * 2.5, m.y + dy * 2.5, 2.5, 2.5);
       continue;
     }
-    ctx.arc(m.x, m.y, m.s * (kind === 'ember' ? t + 0.3 : 1), 0, TAU);
-    ctx.fill();
+    const n = m.s > 1.7 ? 4 : 2.5;
+    ctx.fillRect(m.x, m.y, n, n);
   }
   ctx.restore();
 }
 
 function drawPickup(g: Game, ctx: CanvasRenderingContext2D, k: Pickup) {
   const bob = Math.sin(g.time * 4 + k.x) * 3;
+  const shine = shineLayer.ctx;
   if (k.kind === 'reward') {
-    const r = k.reward!;
-    const col = rewardColor(r);
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
+    const col = rewardColor(k.reward!);
+    // the chest opens, then its reward rises above it
+    const up = clamp((k.t - 0.25) / 0.35, 0, 1);
+    const y = k.y - 6 - (44 + bob) * up;
     for (let i = 0; i < 6; i++) {
       const a = g.time * 0.8 + (i / 6) * TAU;
-      ctx.fillStyle = col + '22';
-      ctx.beginPath();
-      ctx.moveTo(k.x, k.y - 30 + bob);
-      ctx.lineTo(k.x + Math.cos(a) * 70, k.y - 30 + bob + Math.sin(a) * 70);
-      ctx.lineTo(k.x + Math.cos(a + 0.25) * 70, k.y - 30 + bob + Math.sin(a + 0.25) * 70);
-      ctx.fill();
+      shine.fillStyle = col + '2c';
+      shine.beginPath();
+      shine.moveTo(k.x, y);
+      shine.lineTo(k.x + Math.cos(a) * 74 * up, y + Math.sin(a) * 74 * up);
+      shine.lineTo(k.x + Math.cos(a + 0.28) * 74 * up, y + Math.sin(a + 0.28) * 74 * up);
+      shine.fill();
     }
-    const grad = ctx.createRadialGradient(k.x, k.y - 30 + bob, 0, k.x, k.y - 30 + bob, 50);
-    grad.addColorStop(0, col + '88');
-    grad.addColorStop(1, col + '00');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(k.x, k.y - 30 + bob, 50, 0, TAU);
-    ctx.fill();
-    ctx.restore();
-    ctx.fillStyle = 'rgba(0,0,0,0.4)';
-    ctx.beginPath();
-    ctx.ellipse(k.x, k.y + 6, 18, 6, 0, 0, TAU);
-    ctx.fill();
-    drawRewardIcon(ctx, r, k.x, k.y - 30 + bob, 22);
-    return;
-  }
-  ctx.fillStyle = 'rgba(0,0,0,0.35)';
-  ctx.beginPath();
-  ctx.ellipse(k.x, k.y + 4, 7, 3, 0, 0, TAU);
-  ctx.fill();
-  if (k.kind === 'gold') {
-    sprites.drawCoin(ctx, k.x, k.y + bob * 0.5, g.time);
-  } else if (k.kind === 'heal') {
-    sprites.drawFlask(ctx, k.x, k.y + bob);
-  } else if (k.kind === 'crystal') {
-    magicOrb(ctx, k.x, k.y - 14 + bob, 9, g.castColor(), g.time);
-  } else if (k.kind === 'xp') {
-    magicOrb(ctx, k.x, k.y - 8 + bob, k.value >= SURVIVOR.xpBoss ? 10 : k.value > 2 ? 6 : 4, '#6affc8', g.time);
+    glow(shine, k.x, y, 54 * up, col, 0.45);
+    sprites.drawChest(ctx, k.x, k.y + 18, k.t);
+    if (up > 0) drawRewardIcon(ctx, k.reward!, k.x, y, up < 0.6 ? 2 : PX);
+  } else if (k.kind === 'gold') sprites.drawCoin(ctx, k.x, k.y + bob * 0.5, g.time);
+  else if (k.kind === 'heal') sprites.drawFlask(ctx, k.x, k.y + bob);
+  else if (k.kind === 'crystal') orb(ctx, shine, k.x, k.y - 14 + bob, 3, g.castColor(), g.time);
+  else {
+    const size = k.value >= SURVIVOR.xpBoss ? 3 : k.value > 2 ? 2 : 1;
+    glow(shine, k.x, k.y - 8 + bob, 10 + size * 8, '#6affc8', 0.4);
+    stamp(ctx, gemImage('#4ae0b0', size), k.x, k.y - 8 + bob, PX);
   }
 }
 
 function drawInteractable(g: Game, ctx: CanvasRenderingContext2D, it: Interactable) {
-  const x = it.x;
-  const y = it.y;
-  ctx.fillStyle = 'rgba(0,0,0,0.4)';
-  ctx.beginPath();
-  ctx.ellipse(x, y + 10, it.r * 1.1, it.r * 0.45, 0, 0, TAU);
-  ctx.fill();
-  if (it.kind === 'fountain') {
-    ctx.fillStyle = '#6a6478';
-    ctx.beginPath();
-    ctx.ellipse(x, y - 4, it.r, it.r * 0.55, 0, 0, TAU);
-    ctx.fill();
-    ctx.fillStyle = '#4a4458';
-    ctx.fillRect(x - it.r, y - 4, it.r * 2, 14);
-    ctx.beginPath();
-    ctx.ellipse(x, y + 10, it.r, it.r * 0.55, 0, 0, Math.PI);
-    ctx.fill();
-    ctx.fillStyle = it.used ? '#2a3038' : '#3aa8d8';
-    ctx.beginPath();
-    ctx.ellipse(x, y - 6, it.r * 0.82, it.r * 0.4, 0, 0, TAU);
-    ctx.fill();
-    if (!it.used) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.strokeStyle = 'rgba(180,240,255,0.5)';
-      ctx.lineWidth = 1.5;
-      for (let i = 0; i < 2; i++) {
-        const rr = ((g.time * 0.6 + i * 0.5) % 1) * it.r * 0.8;
-        ctx.beginPath();
-        ctx.ellipse(x, y - 6, rr, rr * 0.45, 0, 0, TAU);
-        ctx.stroke();
-      }
-      const grad = ctx.createRadialGradient(x, y - 10, 0, x, y - 10, 110);
-      grad.addColorStop(0, 'rgba(90,200,255,0.25)');
-      grad.addColorStop(1, 'rgba(90,200,255,0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(x - 110, y - 120, 220, 220);
-      ctx.restore();
-    }
-    ctx.fillStyle = '#7a7488';
-    ctx.fillRect(x - 6, y - 46, 12, 40);
-    ctx.beginPath();
-    ctx.ellipse(x, y - 46, 14, 6, 0, 0, TAU);
-    ctx.fill();
-  } else if (it.kind === 'shrine') {
-    // Autel du Pacte: a dark altar with a violet flame
-    ctx.fillStyle = '#3a2a44';
-    ctx.fillRect(x - 30, y - 34, 60, 44);
-    ctx.fillStyle = '#4e3a5c';
-    ctx.fillRect(x - 36, y - 40, 72, 10);
-    ctx.fillStyle = '#241a2c';
-    ctx.fillRect(x - 30, y + 4, 60, 6);
-    ctx.fillStyle = '#c07bff';
-    ctx.font = 'bold 22px "Segoe UI Symbol", Georgia, serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('⛧', x, y - 8);
-    if (!it.used) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      const fl = 1 + Math.sin(g.time * 7) * 0.12;
-      const grad = ctx.createRadialGradient(x, y - 58, 0, x, y - 58, 70 * fl);
-      grad.addColorStop(0, 'rgba(190,120,255,0.55)');
-      grad.addColorStop(1, 'rgba(190,120,255,0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(x - 80, y - 130, 160, 150);
-      ctx.fillStyle = '#e0b0ff';
-      ctx.beginPath();
-      ctx.ellipse(x, y - 52, 7 * fl, 13 * fl, 0, 0, TAU);
-      ctx.fill();
-      ctx.restore();
-    }
-  } else {
-    // merchant: table + hooded figure
-    ctx.fillStyle = '#4a3020';
-    ctx.fillRect(x - 46, y - 6, 92, 16);
-    ctx.fillStyle = '#2a1a12';
-    ctx.fillRect(x - 46, y + 10, 92, 6);
-    const items = ['#ff5a6a', '#ffd27a', '#9cff5a'];
-    items.forEach((c, i) => {
-      ctx.fillStyle = c;
-      ctx.beginPath();
-      ctx.arc(x - 28 + i * 28, y - 10, 6, 0, TAU);
-      ctx.fill();
-    });
-    ctx.fillStyle = '#2a2030';
-    ctx.beginPath();
-    ctx.moveTo(x, y - 78);
-    ctx.quadraticCurveTo(x + 26, y - 60, x + 24, y - 12);
-    ctx.lineTo(x - 24, y - 12);
-    ctx.quadraticCurveTo(x - 26, y - 60, x, y - 78);
-    ctx.fill();
-    ctx.fillStyle = '#0a0608';
-    ctx.beginPath();
-    ctx.ellipse(x, y - 56, 11, 10, 0, 0, TAU);
-    ctx.fill();
-    ctx.fillStyle = '#ffd27a';
-    ctx.fillRect(x - 6, y - 58, 3, 3);
-    ctx.fillRect(x + 3, y - 58, 3, 3);
-    // lantern
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    const grad = ctx.createRadialGradient(x + 34, y - 40, 0, x + 34, y - 40, 90);
-    grad.addColorStop(0, 'rgba(255,200,100,0.35)');
-    grad.addColorStop(1, 'rgba(255,200,100,0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(x - 60, y - 130, 190, 190);
-    ctx.fillStyle = '#ffd27a';
-    ctx.fillRect(x + 30, y - 46, 8, 10);
-    ctx.restore();
-  }
+  const f = Math.floor(g.time * 6) % 4;
+  const im = it.kind === 'fountain' ? fountainImage(f, it.used) : it.kind === 'shrine' ? shrineImage(f, it.used) : merchantImage(Math.floor(g.time * 2.5) % 4);
+  stamp(ctx, im, it.x, it.y + 18 - (im.height * PX) / 2, PX);
+  const shine = shineLayer.ctx;
+  if (it.kind === 'merchant') glow(shine, it.x + 40, it.y - 50, 90, '#ffc864', 0.35);
+  else if (!it.used) glow(shine, it.x, it.y - (it.kind === 'shrine' ? 80 : 30), it.kind === 'shrine' ? 80 : 110, it.kind === 'shrine' ? '#be78ff' : '#5ac8ff', it.kind === 'shrine' ? 0.5 : 0.25);
 }
 
 function drawCrosshair(g: Game, ctx: CanvasRenderingContext2D) {

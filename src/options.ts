@@ -11,6 +11,8 @@ export interface Options {
   shake: number;
   /** fewer particles and no full-screen flashes */
   reducedFx: boolean;
+  /** rooms lit by torches, fire and magic rather than evenly */
+  lighting: boolean;
   /** symbols on status effects and elite variants, on top of the colours */
   colorblind: boolean;
   /** live damage-per-second meter during adventures (always on in training) */
@@ -20,7 +22,7 @@ export interface Options {
 }
 
 function load(): Options {
-  const def: Options = { shake: 1, reducedFx: false, colorblind: false, dpsMeter: false, keys: {} };
+  const def: Options = { shake: 1, reducedFx: false, lighting: true, colorblind: false, dpsMeter: false, keys: {} };
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Options>;
     const keys: Options['keys'] = {};
@@ -30,6 +32,7 @@ function load(): Options {
     return {
       shake: typeof s.shake === 'number' ? Math.max(0, Math.min(1, s.shake)) : 1,
       reducedFx: !!s.reducedFx,
+      lighting: s.lighting !== false,
       colorblind: !!s.colorblind,
       dpsMeter: !!s.dpsMeter,
       keys,
