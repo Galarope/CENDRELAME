@@ -157,7 +157,7 @@ export function damageEnemy(h: CombatHost, e: Enemy, base: number, o: HitOpts) {
     const coef = o.proc ?? 1;
     if (!o.noProc && !o.procOnce?.has(e)) {
       o.procOnce?.add(e);
-      for (const se of p.slotElements(o.slot)) applyElement(h, e, se.el, se.value, o.kx ?? 0, o.ky ?? 0, se.eff, coef);
+      for (const se of p.slotElements(o.slot)) applyElement(h, e, se.el, se.value, o.kx ?? 0, o.ky ?? 0, 1, coef);
     } else if (e.doomT > 0) {
       // multi-hit attacks proc once, but every hit still feeds a Fatalité mark
       for (const se of p.slotElements(o.slot)) if (se.el === 'shadow') applyElement(h, e, 'shadow', se.value, 0, 0, 1, coef);
@@ -353,8 +353,8 @@ export function killEffects(h: CombatHost, e: Enemy) {
   }
 }
 
-/** Ruée boons: a blast of the slot's element around the end of the dash (`eff`: share of a Gel stack, for a second boon). */
-export function dashBlast(h: CombatHost, x: number, y: number, el: Element, value: number, eff = 1) {
+/** Ruée boons: a blast of the slot's element around the end of the dash. */
+export function dashBlast(h: CombatHost, x: number, y: number, el: Element, value: number) {
   const col = GODS[el].color;
   const R = DASH_BLAST.radius;
   h.fx.ring(x, y, 10, R, col, 0.35, 6);
@@ -368,7 +368,7 @@ export function dashBlast(h: CombatHost, x: number, y: number, el: Element, valu
     if (el !== 'shadow') damageEnemy(h, e, value, { slot: null, elem: el, knock: el === 'wind' ? DASH_BLAST.windKnock : DASH_BLAST.knock, kx: Math.cos(a), ky: Math.sin(a), src: 'Ruée' });
     if (!e.alive) continue;
     if (el === 'fire') applyElement(h, e, 'fire', value * DASH_BLAST.fireBurn, Math.cos(a), Math.sin(a));
-    else if (el === 'ice') applyElement(h, e, 'ice', 0, 0, 0, eff);
+    else if (el === 'ice') applyElement(h, e, 'ice', 0, 0, 0);
     else if (el === 'wind') windHit(h, e, value);
     else if (el === 'shadow') applyElement(h, e, 'shadow', value, 0, 0);
   }

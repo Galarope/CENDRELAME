@@ -1,7 +1,7 @@
 import { audio } from './audio';
 import { AXE, BOW, CAST, CYCLONE_WINDOW, FORGE_VALUES, META, PLAYER, PROC, SPEAR, STORM, SURVIVOR, SWORD, flurryDuration, volleySpread } from './balance';
 import type { PerkRanks } from './perks';
-import { SECOND_EFF, effectiveValue, isSecondary, type Element, type OwnedBoon, type Slot } from './boons';
+import { effectiveValue, type Element, type OwnedBoon, type Slot } from './boons';
 import { curseValue, type CurseRanks } from './curses';
 import { metaLvl, type MetaSave, type WeaponId } from './data';
 import { styleById, type StyleDef } from './styles';
@@ -216,9 +216,9 @@ export class Player {
     return b ? effectiveValue(b, this.boons) : 0;
   }
 
-  /** All elements granted to a slot (up to SLOT_MAX boons), with the value and the share (1, then SECOND_EFF) each works at. */
-  slotElements(slot: Slot): { el: Element; value: number; eff: number }[] {
-    return this.inSlot(slot).map((b) => ({ el: b.def.god, value: effectiveValue(b, this.boons), eff: isSecondary(b, this.boons) ? SECOND_EFF : 1 }));
+  /** All elements granted to a slot (up to SLOT_MAX boons stack). */
+  slotElements(slot: Slot): { el: Element; value: number }[] {
+    return this.inSlot(slot).map((b) => ({ el: b.def.god, value: effectiveValue(b, this.boons) }));
   }
 
   heal(n: number, g: Game) {
@@ -340,7 +340,7 @@ export class Player {
     audio.play('dash');
     g.fx.burst(this.x, this.y + 10, 8, 'rgba(200,200,255,0.6)', 120, 6, 0.4, 'smoke', false);
     // dash boon
-    for (const de of this.slotElements('dash')) g.dashBlast(this.x, this.y, de.el, de.value, de.eff);
+    for (const de of this.slotElements('dash')) g.dashBlast(this.x, this.y, de.el, de.value);
   }
 
   private handleCombat(dt: number, g: Game) {

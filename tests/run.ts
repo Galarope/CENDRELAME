@@ -229,8 +229,8 @@ test('guardians resist elemental damage by BOSS.elemResist', () => {
 test('the second boon of a slot works at SECOND_EFF of its value, the first at 100%', () => {
   const h = arena(['fire_atk', 'light_atk']);
   const [first, second] = h.player.slotElements('attack');
-  assert.deepEqual(first, { el: 'fire', value: boonValue(owned('fire_atk').def, 1, 0), eff: 1 });
-  assert.deepEqual(second, { el: 'lightning', value: Math.round(boonValue(owned('light_atk').def, 1, 0) * SECOND_EFF), eff: SECOND_EFF });
+  assert.deepEqual(first, { el: 'fire', value: boonValue(owned('fire_atk').def, 1, 0) });
+  assert.deepEqual(second, { el: 'lightning', value: Math.round(boonValue(owned('light_atk').def, 1, 0) * SECOND_EFF) });
 });
 test('armour absorbs damage before HP', () => {
   const h = arena();
@@ -299,11 +299,11 @@ test('Gel: after an Éclat the enemy takes no Gel for ICE.immunity', () => {
   applyElement(h, e, 'ice', 0, 0, 0);
   assert.equal(e.chill, 1);
 });
-test('Gel: the second boon of a slot adds SECOND_EFF of a stack', () => {
+test('Gel: the second boon of a slot still adds a whole stack', () => {
   const h = arena(['fire_atk', 'ice_atk']);
   const e = mob(h, 50);
   damageEnemy(h, e, 1, { slot: 'attack' });
-  assert.equal(e.chill, SECOND_EFF);
+  assert.equal(e.chill, 1);
 });
 test('Gel slows guardians by BOSS.chillSlow, the others by ICE.slow', () => {
   const h = arena();

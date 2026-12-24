@@ -67,7 +67,7 @@ function basics(): string {
     h3('Calcul des dégâts subis'),
     p(`Dégâts de l’attaque × multiplicateur de la source × vos dégâts subis. Multiplicateur : <b>×${n(MOBS.roomDmg)}</b> pour les ennemis des salles, <b>×${n(BOSS.dmg)}</b> pour les attaques propres d’un gardien, ×1 pour les créatures qu’il invoque. Ce que laisse une attaque ou une mort (flaque, nuage, bulles, éclats) suit le multiplicateur de sa source. Vos dégâts subis (Peau de Givre, styles, malédictions) ne descendent jamais sous <b>${pct(PLAYER.dmgTakenFloor)}</b>.`),
     h3('Emplacements de bienfaits'),
-    p(`Attaque, Attaque puissante, Sort et Ruée accueillent chacun <b>${SLOT_MAX}</b> bienfaits. Le premier agit à 100 %, le second à <b>${pct(SECOND_EFF)}</b> (charges de Gel comprises). Un troisième doit en remplacer un. Les passifs n’ont pas de limite.`),
+    p(`Attaque, Attaque puissante, Sort et Ruée accueillent chacun <b>${SLOT_MAX}</b> bienfaits. Le premier agit à 100 %, le second à <b>${pct(SECOND_EFF)}</b> de sa valeur (une charge de Gel reste entière). Un troisième doit en remplacer un. Les passifs n’ont pas de limite.`),
   ].join('');
 }
 

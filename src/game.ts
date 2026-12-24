@@ -1614,7 +1614,7 @@ export class Game {
   applyElement(e: Enemy, el: Element, power: number, kx: number, ky: number, stacks = 1) { applyElement(this, e, el, power, kx, ky, stacks); }
   chainLightning(first: Enemy, dmg: number, src?: string) { chainLightning(this, first, dmg, src); }
   detonateDoom(e: Enemy) { detonateDoom(this, e); }
-  dashBlast(x: number, y: number, el: Element, value: number, eff?: number) { dashBlast(this, x, y, el, value, eff); }
+  dashBlast(x: number, y: number, el: Element, value: number) { dashBlast(this, x, y, el, value); }
 
   killEnemy(e: Enemy) {
     killEffects(this, e);
