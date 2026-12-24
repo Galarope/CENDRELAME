@@ -1,4 +1,4 @@
-import { BURN, CHAIN, COMBUSTION_RADIUS, CYCLONE_WINDOW, FIRESTORM_RADIUS, ICE, RARITY_CHANCE, REAPER_THRESHOLD, STORM } from './balance';
+import { BOSS, BURN, CHAIN, COMBUSTION_RADIUS, CYCLONE_WINDOW, FIRESTORM_RADIUS, ICE, RARITY_CHANCE, REAPER_THRESHOLD, STORM } from './balance';
 import { random, shuffle } from './math';
 
 export type Element = 'fire' | 'ice' | 'lightning' | 'wind' | 'shadow';
@@ -49,6 +49,8 @@ export const DOOM_CAP = 1.5;
 /** The explosion splashes this share of its damage around the target. */
 export const DOOM_SPLASH = 0.35;
 export const DOOM_SPLASH_R = 110;
+/** Jugement: a mark can be reinforced this many times at most. */
+export const JUDGE_MAX = 3;
 
 // ---- Rafale (Zéphyra)
 /** Wall / enemy impact damage = base + mult × boon value. */
@@ -75,7 +77,7 @@ const num = (x: number) => String(x).replace('.', ',');
 
 export const ELEMENT_INFO: Record<Element, string> = {
   fire: `Brûlure : dégâts continus pendant ${BURN.duration} s, cumulable ${BURN.maxStacks} fois.`,
-  ice: `Gel : ralentit de ${pctFr(ICE.slow)}. À ${ICE.stacks} cumuls, l’ennemi Éclate : ${ICE.shatterDmg} dégâts autour de lui.`,
+  ice: `Gel : ralentit de ${pctFr(ICE.slow)} (gardiens : ${pctFr(BOSS.chillSlow)}). À ${ICE.stacks} cumuls, l’ennemi Éclate : ${ICE.shatterDmg} dégâts autour de lui, puis il est insensible au Gel pendant ${num(ICE.immunity)} s.`,
   lightning: `Éclair en chaîne : frappe ${CHAIN.bounces} ennemis, en rebondissant jusqu’à ${CHAIN.range} px.`,
   wind: `Rafale : projette les ennemis ; un impact contre un mur ou un autre ennemi blesse les deux. Les ennemis lourds et les gardiens sont Déséquilibrés : +${pctFr(OFF_BALANCE_DMG)} de dégâts subis pendant ${OFF_BALANCE_TIME} s.`,
   shadow: `Fatalité : une marque qui explose après ${num(DOOM_TIME)} s. Chaque coup sur la cible marquée la renforce (jusqu’à ×${String(DOOM_CAP).replace('.', ',')}). L’explosion inflige ${pctFr(DOOM_SPLASH)} de ses dégâts autour d’elle, et se déclenche aussitôt si la cible meurt.`,
@@ -163,15 +165,15 @@ export const BOONS: BoonDef[] = [
   { id: 'shadow_p3', god: 'shadow', slot: 'passive', name: 'Faucheuse', base: 25, perLevel: 8, desc: (v) => `<b>+${v}%</b> de dégâts contre les ennemis sous ${Math.round(REAPER_THRESHOLD * 100)} % de leurs PV.` },
 
   // ---------------- Alliances: offered by either god once you carry an active boon of both ----------------
-  { id: 'duo_fire_ice', god: 'fire', duo: 'ice', slot: 'passive', name: 'Choc Thermique', base: 25, perLevel: 8, desc: (v) => `Les ennemis qui brûlent <b>et</b> sont gelés subissent <b>+${v}%</b> de dégâts.`, requires: hasBoth('fire', 'ice') },
+  { id: 'duo_fire_ice', god: 'fire', duo: 'ice', slot: 'passive', name: 'Choc Thermique', base: 25, perLevel: 8, desc: (v) => `Les ennemis qui brûlent <b>et</b> sont gelés subissent <b>+${v}%</b> de dégâts de Brûlure et d’Éclat de Gel.`, requires: hasBoth('fire', 'ice') },
   { id: 'duo_fire_light', god: 'fire', duo: 'lightning', slot: 'passive', name: 'Plasma', base: 8, perLevel: 3, desc: (v) => `Vos éclairs en chaîne infligent Brûlure : <b>${v}</b> dégâts/s.`, requires: hasBoth('fire', 'lightning') },
   { id: 'duo_fire_wind', god: 'fire', duo: 'wind', slot: 'passive', name: 'Tempête de Feu', base: 20, perLevel: 6, desc: (v) => `Les impacts de Rafale explosent en flammes : <b>${v}</b> dégâts et Brûlure dans un rayon de ${FIRESTORM_RADIUS} px.`, requires: hasBoth('fire', 'wind') },
   { id: 'duo_fire_shadow', god: 'fire', duo: 'shadow', slot: 'passive', name: 'Bûcher Noir', base: 10, perLevel: 4, desc: (v) => `L’explosion de Fatalité inflige Brûlure (<b>${v}</b> dégâts/s) à tous les ennemis touchés.`, requires: hasBoth('fire', 'shadow') },
-  { id: 'duo_ice_light', god: 'ice', duo: 'lightning', slot: 'passive', name: 'Supraconduction', base: 40, perLevel: 15, desc: (v) => `Vos éclairs en chaîne infligent <b>+${v}%</b> de dégâts aux ennemis gelés et leur ajoutent ${ICE.supraStacks} charge${ICE.supraStacks > 1 ? 's' : ''} de Gel.`, requires: hasBoth('ice', 'lightning') },
+  { id: 'duo_ice_light', god: 'ice', duo: 'lightning', slot: 'passive', name: 'Supraconduction', base: 40, perLevel: 15, desc: (v) => `Vos éclairs en chaîne infligent <b>+${v}%</b> de dégâts aux ennemis gelés.`, requires: hasBoth('ice', 'lightning') },
   { id: 'duo_ice_wind', god: 'ice', duo: 'wind', slot: 'passive', name: 'Blizzard', base: 15, perLevel: 5, desc: (v) => `Les impacts de Rafale infligent <b>+${v}</b> dégâts et ajoutent ${ICE.blizzardStacks} charges de Gel.`, requires: hasBoth('ice', 'wind') },
   { id: 'duo_ice_shadow', god: 'ice', duo: 'shadow', slot: 'passive', name: 'Givre Funeste', base: 30, perLevel: 10, desc: (v) => `L’Éclat de Gel marque de Fatalité (<b>${v}</b> dégâts) tous les ennemis touchés.`, requires: hasBoth('ice', 'shadow') },
   { id: 'duo_light_wind', god: 'lightning', duo: 'wind', slot: 'passive', name: 'Œil de l’Orage', base: 20, perLevel: 7, desc: (v) => `Les impacts de Rafale déclenchent un éclair en chaîne : <b>${v}</b> dégâts.`, requires: hasBoth('lightning', 'wind') },
-  { id: 'duo_light_shadow', god: 'lightning', duo: 'shadow', slot: 'passive', name: 'Jugement', base: 25, perLevel: 8, desc: (v) => `Vos éclairs en chaîne renforcent la Fatalité des cibles marquées de <b>+${v}</b> dégâts.`, requires: hasBoth('lightning', 'shadow') },
+  { id: 'duo_light_shadow', god: 'lightning', duo: 'shadow', slot: 'passive', name: 'Jugement', base: 25, perLevel: 8, desc: (v) => `Vos éclairs en chaîne renforcent la Fatalité des cibles marquées de <b>+${v}</b> dégâts (${JUDGE_MAX} renforts au plus par marque).`, requires: hasBoth('lightning', 'shadow') },
   { id: 'duo_wind_shadow', god: 'wind', duo: 'shadow', slot: 'passive', name: 'Néant Hurlant', base: 35, perLevel: 10, desc: (v) => `Un ennemi projeté qui heurte un mur ou un ennemi est marqué de Fatalité : <b>${v}</b> dégâts.`, requires: hasBoth('wind', 'shadow') },
 ];
 

@@ -58,10 +58,14 @@ export abstract class Enemy {
   burnTick = 0.5;
   chill = 0;
   chillT = 0;
+  /** after an Éclat: time left during which Gel does not take */
+  chillImmune = 0;
   doomT = 0;
   doomDmg = 0;
   /** ceiling the mark can grow to while hits pile onto it */
   doomCap = 0;
+  /** Jugement: times this mark was reinforced (up to JUDGE_MAX) */
+  doomJudged = 0;
   /** Rafale: window during which hitting a wall or another enemy deals windSlamDmg */
   windSlam = 0;
   windSlamDmg = 0;
@@ -173,10 +177,11 @@ export abstract class Enemy {
       if (Math.random() < dt * 14) g.fx.particle({ x: this.x + rand(-this.r, this.r), y: this.y - rand(0, this.r * 1.5), vy: -60, color: '#ff8a2a', size: 3, life: 0.5, kind: 'ember' });
       if (this.burnTick <= 0) {
         this.burnTick = BURN.tick;
-        g.damageEnemy(this, this.burnDps * BURN.tick * g.player.stats.burnMult, { slot: null, raw: true, elem: 'fire', color: '#ff9a4a', small: true, noFlash: true, src: 'Brûlure' });
+        g.damageEnemy(this, this.burnDps * BURN.tick * g.player.stats.burnMult, { slot: null, raw: true, elem: 'fire', thermal: true, color: '#ff9a4a', small: true, noFlash: true, src: 'Brûlure' });
       }
       if (this.burnT <= 0) this.burnDps = 0;
     }
+    this.chillImmune = Math.max(0, this.chillImmune - dt);
     if (this.chillT > 0) {
       this.chillT -= dt;
       if (this.chillT <= 0) this.chill = 0;
@@ -333,7 +338,7 @@ export abstract class Enemy {
       }
       if (this.chill > 0) {
         ctx.fillStyle = '#9fe9ff';
-        for (let i = 0; i < this.chill; i++) ctx.fillRect(bx + i * 6, by + 6, 4, 3); // 6 pips fit the 34 px bar
+        for (let i = 0; i < this.chill; i++) ctx.fillRect(bx + i * 6, by + 6, 4 * Math.min(1, this.chill - i), 3); // 6 pips fit the 34 px bar; the last one fills up
       }
     }
     if (this.affixes.length && !this.isBoss) {
@@ -357,7 +362,7 @@ export abstract class Enemy {
   private drawStatusSymbols(ctx: CanvasRenderingContext2D) {
     const s: [string, string][] = [];
     if (this.burnT > 0) s.push(['♨', '#ff8a2a']);
-    if (this.chillT > 0) s.push([`❄${this.chill}`, '#9fe9ff']);
+    if (this.chillT > 0) s.push([`❄${Math.floor(this.chill)}`, '#9fe9ff']);
     if (this.doomT > 0) s.push(['☾', '#c07bff']);
     if (this.offBalance > 0) s.push(['≋', '#8dffb0']);
     if (!s.length) return;

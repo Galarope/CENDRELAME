@@ -67,6 +67,10 @@ export interface PlayerProj {
   dead: boolean;
   color: string;
   perfect?: boolean;
+  /** trigger coefficient (PROC), 1 by default */
+  proc?: number;
+  /** shared by the arrows of one Volée: the element procs once per enemy */
+  procOnce?: Set<Enemy>;
   /** axe: flight speed, bounces left (Hache Ricochet), recalled by the Attaque puissante */
   spd?: number;
   bounce?: number;

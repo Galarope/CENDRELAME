@@ -2,9 +2,9 @@
 // The game modules are pure data + logic at import time; only drawing touches the DOM.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { BOSS, BOSS_AI, BURN, CHAIN, COMBUSTION_RADIUS, CYCLONE_WINDOW, ICE, MOB_ATK, PLAYER, ROOMS, STYLE_DPS_RANGE, SURVIVOR } from '../src/balance';
+import { BOSS, BOSS_AI, BOW, BURN, CHAIN, COMBUSTION_RADIUS, CYCLONE_WINDOW, FORGE_VALUES, ICE, MOB_ATK, PLAYER, PROC, ROOMS, STYLE_DPS_RANGE, SURVIVOR } from '../src/balance';
 import { ACHIEVEMENTS } from '../src/achievements';
-import { BOONS, DOOM_CAP, DOOM_SPLASH, DOOM_SPLASH_R, DOOM_STACK, SECOND_EFF, SLOT_MAX, boonValue, makeOffer, rarityChances, type OwnedBoon } from '../src/boons';
+import { BOONS, DOOM_CAP, DOOM_SPLASH, DOOM_SPLASH_R, DOOM_STACK, JUDGE_MAX, SECOND_EFF, SLOT_MAX, boonValue, makeOffer, rarityChances, type OwnedBoon } from '../src/boons';
 import { CURSES, HEAT_ASH, MAX_HEAT, cleanCurses, heat, heatAshMult } from '../src/curses';
 import { BIOMES, CIRCLES, META_UPGRADES, WEAPONS, biomesOfCircle, type RunRecord, type WeaponId } from '../src/data';
 import { createBoss } from '../src/boss';
@@ -15,7 +15,7 @@ import { ICONS, iconRows } from '../src/icons';
 import { ATLAS } from '../src/sprite-atlas';
 import { CREATURES, WEAPON_ART, hasWeaponArt } from '../src/sprites';
 import { MOBS, MOB_STATS, mobDmg, type MobAttack } from '../src/balance';
-import { applyElement, chainLightning, damageEnemy, hitDamage, killEffects, type CombatHost } from '../src/combat';
+import { applyElement, chainLightning, damageEnemy, hitDamage, killEffects, type CombatHost, type HitOpts } from '../src/combat';
 import { Fx } from '../src/fx';
 import { Player } from '../src/player';
 import { RunLog } from '../src/runlog';
@@ -229,8 +229,8 @@ test('guardians resist elemental damage by BOSS.elemResist', () => {
 test('the second boon of a slot works at SECOND_EFF of its value, the first at 100%', () => {
   const h = arena(['fire_atk', 'light_atk']);
   const [first, second] = h.player.slotElements('attack');
-  assert.deepEqual(first, { el: 'fire', value: boonValue(owned('fire_atk').def, 1, 0) });
-  assert.deepEqual(second, { el: 'lightning', value: Math.round(boonValue(owned('light_atk').def, 1, 0) * SECOND_EFF) });
+  assert.deepEqual(first, { el: 'fire', value: boonValue(owned('fire_atk').def, 1, 0), eff: 1 });
+  assert.deepEqual(second, { el: 'lightning', value: Math.round(boonValue(owned('light_atk').def, 1, 0) * SECOND_EFF), eff: SECOND_EFF });
 });
 test('armour absorbs damage before HP', () => {
   const h = arena();
@@ -287,6 +287,129 @@ test('Fatalité: hits feed the mark up to DOOM_CAP; it goes off on death and spl
   assert.equal(marked.alive, false);
   assert.equal(lost(near), Math.round(20 * DOOM_CAP * h.player.stats.doomMult * DOOM_SPLASH));
   assert.equal(lost(far), 0);
+});
+test('Gel: after an Éclat the enemy takes no Gel for ICE.immunity', () => {
+  const h = arena();
+  const e = mob(h, 0);
+  for (let i = 0; i < ICE.stacks * 3; i++) applyElement(h, e, 'ice', 0, 0, 0);
+  assert.equal(lost(e), ICE.shatterDmg, 'one Éclat only');
+  assert.equal(e.chill, 0);
+  assert.equal(e.slow, 1);
+  e.chillImmune = 0;
+  applyElement(h, e, 'ice', 0, 0, 0);
+  assert.equal(e.chill, 1);
+});
+test('Gel: the second boon of a slot adds SECOND_EFF of a stack', () => {
+  const h = arena(['fire_atk', 'ice_atk']);
+  const e = mob(h, 50);
+  damageEnemy(h, e, 1, { slot: 'attack' });
+  assert.equal(e.chill, SECOND_EFF);
+});
+test('Gel slows guardians by BOSS.chillSlow, the others by ICE.slow', () => {
+  const h = arena();
+  const e = mob(h, 0);
+  const b = createBoss(0, 5000, 0, 1, 0);
+  for (const t of [e, b]) applyElement(h, t, 'ice', 0, 0, 0);
+  assert.equal(e.slow, 1 - ICE.slow);
+  assert.equal(b.slow, 1 - BOSS.chillSlow);
+});
+test('the trigger coefficient scales Éclair, Gel, Brûlure and the reinforcement of a mark, not the mark itself', () => {
+  const val = (id: string) => boonValue(owned(id).def, 1, 0);
+  const hit = (boon: string, n = 1) => {
+    const h = arena([boon]);
+    const e = mob(h, 50);
+    for (let i = 0; i < n; i++) damageEnemy(h, e, 1, { slot: 'attack', proc: 0.5 });
+    return e;
+  };
+  assert.equal(lost(hit('light_atk')), 1 + val('light_atk') * 0.5);
+  assert.equal(hit('ice_atk').chill, 0.5);
+  assert.equal(hit('fire_atk').burnDps, val('fire_atk') * 0.5);
+  assert.equal(hit('fire_atk', 50).burnDps, val('fire_atk') * BURN.maxStacks);
+  assert.equal(hit('shadow_atk').doomDmg, val('shadow_atk'));
+  assert.equal(hit('shadow_atk', 2).doomDmg, val('shadow_atk') * (1 + DOOM_STACK * 0.5));
+});
+test('Supraconduction: chain lightning hurts frozen enemies more and adds no Gel', () => {
+  const h = arena(['ice_atk', 'light_spc', 'duo_ice_light']);
+  const [frozen, plain] = [mob(h, 0), mob(h, 100)];
+  applyElement(h, frozen, 'ice', 0, 0, 0);
+  chainLightning(h, frozen, 100);
+  assert.equal(lost(plain), 100);
+  assert.equal(lost(frozen), 100 + h.player.passive('duo_ice_light'));
+  assert.equal(frozen.chill, 1);
+  assert.equal(plain.chill, 0);
+});
+test('Choc Thermique raises Brûlure and Éclat, nothing else', () => {
+  const h = arena(['ice_atk', 'fire_spc', 'duo_fire_ice']);
+  const k = 1 + h.player.passive('duo_fire_ice') / 100;
+  const e = mob(h, 0);
+  applyElement(h, e, 'fire', 10, 0, 0);
+  applyElement(h, e, 'ice', 0, 0, 0);
+  assert.equal(hitDamage(h, e, 100, { slot: null, raw: true, elem: 'lightning' }).dmg, 100);
+  assert.equal(hitDamage(h, e, 100, { slot: null, raw: true, elem: 'fire', src: 'Combustion' }).dmg, 100);
+  assert.equal(hitDamage(h, e, 100, { slot: 'cast' }).dmg, 100);
+  assert.equal(hitDamage(h, e, 100, { slot: null, raw: true, elem: 'fire', thermal: true }).dmg, Math.round(100 * k));
+  for (let i = 1; i < ICE.stacks; i++) applyElement(h, e, 'ice', 0, 0, 0);
+  assert.equal(lost(e), Math.round(ICE.shatterDmg * k), 'the enemy that shatters counts as frozen');
+});
+test('Jugement reinforces a mark JUDGE_MAX times at most', () => {
+  const h = arena(['light_atk', 'shadow_spc', 'duo_light_shadow']);
+  const judge = h.player.passive('duo_light_shadow');
+  const e = mob(h, 0);
+  applyElement(h, e, 'shadow', 20, 0, 0);
+  chainLightning(h, e, 1);
+  assert.equal(e.doomDmg, 20 + judge);
+  for (let i = 0; i < 50; i++) chainLightning(h, e, 1);
+  assert.equal(e.doomDmg, 20 + judge * JUDGE_MAX);
+});
+/** The real projectiles of the game (arrows, axe) in an empty room, without a screen. */
+function range(weapon: WeaponId, style: string, forge: string[], boons: string[]) {
+  const h = arena(boons);
+  const player = new Player(weapon, newMeta(), style);
+  player.boons = h.player.boons;
+  for (const f of forge) player.forge.add(f);
+  player.recompute();
+  player.stats.crit = 0;
+  const g = Object.assign(Object.create(Game.prototype), h, { player, projs: [], hitboxes: [], bullets: [], room: { walls: [], obstacles: [], urns: [] } });
+  g.killEnemy = () => { /* targets survive */ };
+  const priv = player as unknown as { fireRapid(g: Game): void; fireAttack(a: object, g: Game): void };
+  const hits: { proc: number; fresh: boolean }[] = [];
+  g.damageEnemy = (e: Enemy, d: number, o: HitOpts) => { hits.push({ proc: o.proc ?? 1, fresh: !o.procOnce?.has(e) }); damageEnemy(g, e, d, o); };
+  return {
+    g, hits,
+    rapid: () => priv.fireRapid(g),
+    fire: (kind: string) => priv.fireAttack({ kind, ang: 0, combo: 0 }, g),
+    fly: () => { for (let i = 0; i < 240; i++) g.updateProjectiles(1 / 120); },
+  };
+}
+const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} instead of ${b}`);
+test('Arc du Zéphyr and Triple Tir: each arrow carries its trigger coefficient', () => {
+  const t = range('bow', 'bow_rapid', ['bow_triple'], ['ice_atk']);
+  const e = mob(t.g, 60);
+  t.rapid();
+  t.fly();
+  assert.equal(t.hits.length, FORGE_VALUES.bowTripleCount);
+  near(e.chill, PROC.rapid * (1 + PROC.tripleSide * (FORGE_VALUES.bowTripleCount - 1)));
+});
+test('Hache du Ressac: the way out and the way back each carry their coefficient, less with Haches Jumelles', () => {
+  for (const [forge, k] of [[[], 1], [['axe_twin'], FORGE_VALUES.axeTwinMult]] as [string[], number][]) {
+    const t = range('axe', 'axe_base', forge, ['ice_atk']);
+    const e = mob(t.g, 150);
+    t.fire('throw');
+    t.fly();
+    assert.equal(t.hits.length, 2);
+    near(t.hits[0].proc, PROC.axeOut * k);
+    near(t.hits[1].proc, PROC.axeBack * k);
+    near(e.chill, (PROC.axeOut + PROC.axeBack) * k);
+  }
+});
+test('Volée: the element procs once per enemy, whatever the number of arrows that land', () => {
+  const t = range('bow', 'bow_base', [], ['ice_spc']);
+  const e = mob(t.g, 40);
+  t.fire('volley');
+  t.fly();
+  assert.ok(t.hits.length > 1 && t.hits.length <= BOW.volleyCount, `${t.hits.length} arrows`);
+  assert.equal(t.hits.filter((x) => x.fresh).length, 1);
+  assert.equal(e.chill, 1);
 });
 test('Combustion: a burning enemy that dies hurts the enemies around it', () => {
   const h = arena();
@@ -774,6 +897,7 @@ test('the wiki builds every page from the data, with no holes', () => {
   const all = pages.map((x) => x.html).join('');
   assert.ok(all.includes(BOSS.hp[4].toLocaleString('fr-FR')), 'last guardian HP');
   assert.ok(all.includes(`${ICE.shatterDmg} dégâts`), 'Éclat damage');
+  for (const c of [PROC.rapid, PROC.tripleSide, PROC.axeOut, PROC.axeBack]) assert.ok(all.includes(`×${c.toLocaleString('fr-FR')}`), `trigger coefficient ${c}`);
   for (const c of CURSES) assert.ok(all.includes(c.name), c.name);
 });
 

@@ -82,6 +82,8 @@ export abstract class Boss extends Enemy {
   get moves() { return this.patterns().map(({ id, w, p2 }) => ({ id, w, p2: !!p2 })); }
 
   resistTo(el: Element) { return this.resist[el]; }
+  /** Gel slows guardians less than the others. */
+  get slow() { return this.chillT > 0 ? 1 - BOSS.chillSlow : 1; }
 
   protected angP() { return angleTo(this.x, this.y, this.g.player.x, this.g.player.y); }
   protected distP() { return dist(this.x, this.y, this.g.player.x, this.g.player.y); }

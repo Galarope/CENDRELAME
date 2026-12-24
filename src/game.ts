@@ -1,7 +1,7 @@
 import { audio } from './audio';
 import { checkDerived, record, unlock, type AchievementDef } from './achievements';
 import { perkRank, type PerkDef } from './perks';
-import { AFFIX, AXE, BOSS, BOSS_AI, BOW, BULLETS, CAST, CHAMPION, DAILY, ELITE, ELITE_ROOM, ENDLESS, SURVIVOR, FORGE_VALUES, HIT_GRACE, META, MOBS, PACT, PLAYER, ROOMS, RUN, SHOP, TRIAL } from './balance';
+import { AFFIX, AXE, BOSS, BOSS_AI, BOW, BULLETS, CAST, CHAMPION, DAILY, ELITE, ELITE_ROOM, ENDLESS, SURVIVOR, FORGE_VALUES, HIT_GRACE, META, MOBS, PACT, PLAYER, PROC, ROOMS, RUN, SHOP, TRIAL } from './balance';
 import { CURSES, CURSE_PHASE2, TIMER_DPS, TIMER_LIMITS, curseRank, curseValue, heat, heatAshMult, type CurseRanks } from './curses';
 import { RunLog } from './runlog';
 import { options, saveOptions } from './options';
@@ -1481,19 +1481,19 @@ export class Game {
     audio.play('arrow', 0.6);
   }
 
-  shootArrow(x: number, y: number, ang: number, dmg: number, slot: Slot, pierce: number, perfect: boolean, speed: number) {
+  shootArrow(x: number, y: number, ang: number, dmg: number, slot: Slot, pierce: number, perfect: boolean, speed: number, trigger: Pick<PlayerProj, 'proc' | 'procOnce'> = {}) {
     const c = Math.cos(ang);
     const s = Math.sin(ang);
     const pr = this.player.forge.has('bow_pierce') ? Infinity : pierce;
-    this.projs.push({ kind: 'arrow', x: x + c * 16, y: y - 8 + s * 16, vx: c * speed, vy: s * speed, r: BOW.arrowRadius, dmg, slot, pierce: pr, life: BOW.arrowLife, knock: BOW.arrowKnock, hit: new Set(), returning: false, travelled: 0, maxDist: 0, dead: false, color: perfect ? '#ffffff' : '#d6b4ff', perfect });
+    this.projs.push({ kind: 'arrow', x: x + c * 16, y: y - 8 + s * 16, vx: c * speed, vy: s * speed, r: BOW.arrowRadius, dmg, slot, pierce: pr, life: BOW.arrowLife, knock: BOW.arrowKnock, hit: new Set(), returning: false, travelled: 0, maxDist: 0, dead: false, color: perfect ? '#ffffff' : '#d6b4ff', perfect, ...trigger });
   }
 
   /** Hache du Ressac: flies out to AXE.range, then homes back to the player (see updateAxe). */
-  throwAxe(x: number, y: number, ang: number, dmg: number, speedMult: number, bounces: number) {
+  throwAxe(x: number, y: number, ang: number, dmg: number, speedMult: number, bounces: number, proc = 1) {
     const c = Math.cos(ang);
     const s = Math.sin(ang);
     const spd = AXE.speed * speedMult;
-    this.projs.push({ kind: 'axe', x: x + c * 20, y: y - 10 + s * 20, vx: c * spd, vy: s * spd, r: AXE.r, dmg, slot: 'attack', pierce: Infinity, life: Infinity, knock: AXE.knock, hit: new Set(), returning: false, travelled: 0, maxDist: AXE.range, dead: false, color: '#9fffe8', spd, bounce: bounces });
+    this.projs.push({ kind: 'axe', x: x + c * 20, y: y - 10 + s * 20, vx: c * spd, vy: s * spd, r: AXE.r, dmg, slot: 'attack', pierce: Infinity, life: Infinity, knock: AXE.knock, hit: new Set(), returning: false, travelled: 0, maxDist: AXE.range, dead: false, color: '#9fffe8', spd, bounce: bounces, proc });
   }
 
   /** Axes still in flight (the player holds the others). */
@@ -1543,7 +1543,8 @@ export class Game {
       const l = Math.hypot(pr.vx, pr.vy) || 1;
       // the way back hits softer, unless recalled
       const dmg = !pr.returning ? pr.dmg : pr.dmg * (pr.recalled ? AXE.recallMult : AXE.returnMult);
-      this.damageEnemy(e, dmg, { slot: 'attack', knock: pr.knock, kx: pr.vx / l, ky: pr.vy / l, fromX: pr.x - pr.vx * 0.05, fromY: pr.y - pr.vy * 0.05 });
+      const proc = (pr.proc ?? 1) * (pr.returning ? PROC.axeBack : PROC.axeOut);
+      this.damageEnemy(e, dmg, { slot: 'attack', proc, knock: pr.knock, kx: pr.vx / l, ky: pr.vy / l, fromX: pr.x - pr.vx * 0.05, fromY: pr.y - pr.vy * 0.05 });
       // Hache Ricochet: on to the nearest enemy not hit yet on this way
       if (!pr.returning && (pr.bounce ?? 0) > 0) {
         const next = this.nearestEnemy(e.x, e.y, AXE.bounceRange, pr.hit);
@@ -1613,7 +1614,7 @@ export class Game {
   applyElement(e: Enemy, el: Element, power: number, kx: number, ky: number, stacks = 1) { applyElement(this, e, el, power, kx, ky, stacks); }
   chainLightning(first: Enemy, dmg: number, src?: string) { chainLightning(this, first, dmg, src); }
   detonateDoom(e: Enemy) { detonateDoom(this, e); }
-  dashBlast(x: number, y: number, el: Element, value: number) { dashBlast(this, x, y, el, value); }
+  dashBlast(x: number, y: number, el: Element, value: number, eff?: number) { dashBlast(this, x, y, el, value, eff); }
 
   killEnemy(e: Enemy) {
     killEffects(this, e);
@@ -2239,7 +2240,7 @@ export class Game {
         if (pr.kind === 'cast') { this.castImpact(pr, e); break; }
         pr.hit.add(e);
         const l = Math.hypot(pr.vx, pr.vy) || 1;
-        this.damageEnemy(e, pr.dmg, { slot: pr.slot, knock: pr.knock, kx: pr.vx / l, ky: pr.vy / l, heavy: pr.perfect, fromX: pr.x - pr.vx * 0.05, fromY: pr.y - pr.vy * 0.05 });
+        this.damageEnemy(e, pr.dmg, { slot: pr.slot, proc: pr.proc, procOnce: pr.procOnce, knock: pr.knock, kx: pr.vx / l, ky: pr.vy / l, heavy: pr.perfect, fromX: pr.x - pr.vx * 0.05, fromY: pr.y - pr.vy * 0.05 });
         if (pr.pierce !== Infinity) {
           pr.pierce--;
           if (pr.pierce < 0) { pr.dead = true; break; }

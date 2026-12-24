@@ -3,11 +3,11 @@
 // balance.ts and the wiki follows. When you add a mechanic, describe it here.
 import {
   AFFIX, AXE, BOSS, BOSS_AI, BOSS_ATK, BOW, BURN, CAST, CHAIN, CHAMPION, COMBUSTION_RADIUS, CYCLONE_WINDOW, DAILY, DASH_BLAST,
-  ELITE, ELITE_ROOM, ENDLESS, FIRESTORM_BURN, FIRESTORM_RADIUS, FORGE_VALUES, HIT_GRACE, ICE, META, MOB_AI, MOB_ATK, MOBS, PACT, PLAYER, REAPER_THRESHOLD,
+  ELITE, ELITE_ROOM, ENDLESS, FIRESTORM_BURN, FIRESTORM_RADIUS, FORGE_VALUES, HIT_GRACE, ICE, META, MOB_AI, MOB_ATK, MOBS, PACT, PLAYER, PROC, REAPER_THRESHOLD,
   ROOMS, RUN, SHOP, SPEAR, STORM, SURVIVOR, SWORD, TRIAL, mobDmg, type MobAttack,
 } from './balance';
 import {
-  BOONS, DOOM_CAP, DOOM_SPLASH, DOOM_SPLASH_R, DOOM_STACK, DOOM_TIME, ELEMENT_INFO, FEAST_SURVIVOR_EVERY, GODS, OFF_BALANCE_DMG, OFF_BALANCE_HEAVY,
+  BOONS, DOOM_CAP, DOOM_SPLASH, DOOM_SPLASH_R, DOOM_STACK, DOOM_TIME, ELEMENT_INFO, FEAST_SURVIVOR_EVERY, GODS, JUDGE_MAX, OFF_BALANCE_DMG, OFF_BALANCE_HEAVY,
   OFF_BALANCE_TIME, RARITY, SECOND_EFF, SLOT_MAX, SLOT_NAMES, WIND_CARRY, WIND_CHAIN_DMG, WIND_CHAIN_WINDOW, WIND_IMPACT_BASE,
   WIND_IMPACT_MULT, WIND_KNOCK, WIND_WINDOW, boonValue, rarityChances,
   type BoonDef, type Slot,
@@ -59,7 +59,7 @@ function basics(): string {
     `<ol class="wol">
       <li>Dégâts de base de l’attaque (arme, Sort, effet).</li>
       <li>Dégâts élémentaires (effets de bienfaits) : × (1 − résistance de la cible). Les gardiens résistent à <b>${pct(BOSS.elemResist)}</b> de chaque élément.</li>
-      <li>Cible Déséquilibrée (Rafale) : <b>+${pct(OFF_BALANCE_DMG)}</b>. Faucheuse, Choc Thermique : bonus multiplicatifs.</li>
+      <li>Cible Déséquilibrée (Rafale) : <b>+${pct(OFF_BALANCE_DMG)}</b>. Faucheuse : bonus multiplicatif sur tous les dégâts. Choc Thermique : bonus multiplicatif sur la Brûlure et l’Éclat de Gel seulement.</li>
       <li>Coups directs seulement : blocage (bouclier du Chevalier : ${pct(MOBS.knightBlock)} des dégâts et ${pct(MOBS.knightBlockKnock)} du recul passent de face), × bonus de dégâts global (Puissance), × bonus de l’emplacement (Attaque, Attaque puissante, Sort), Ferveur, Œil du Cyclone, puis le critique.</li>
       <li>L’<b>armure</b> (barre grise) absorbe les dégâts avant les PV. Quand elle se brise, l’ennemi n’en regagne pas (sauf variante Régénérant).</li>
     </ol>`,
@@ -67,7 +67,7 @@ function basics(): string {
     h3('Calcul des dégâts subis'),
     p(`Dégâts de l’attaque × multiplicateur de la source × vos dégâts subis. Multiplicateur : <b>×${n(MOBS.roomDmg)}</b> pour les ennemis des salles, <b>×${n(BOSS.dmg)}</b> pour les attaques propres d’un gardien, ×1 pour les créatures qu’il invoque. Ce que laisse une attaque ou une mort (flaque, nuage, bulles, éclats) suit le multiplicateur de sa source. Vos dégâts subis (Peau de Givre, styles, malédictions) ne descendent jamais sous <b>${pct(PLAYER.dmgTakenFloor)}</b>.`),
     h3('Emplacements de bienfaits'),
-    p(`Attaque, Attaque puissante, Sort et Ruée accueillent chacun <b>${SLOT_MAX}</b> bienfaits. Le premier agit à 100 %, le second à <b>${pct(SECOND_EFF)}</b>. Un troisième doit en remplacer un. Les passifs n’ont pas de limite.`),
+    p(`Attaque, Attaque puissante, Sort et Ruée accueillent chacun <b>${SLOT_MAX}</b> bienfaits. Le premier agit à 100 %, le second à <b>${pct(SECOND_EFF)}</b> (charges de Gel comprises). Un troisième doit en remplacer un. Les passifs n’ont pas de limite.`),
   ].join('');
 }
 
@@ -99,7 +99,7 @@ function weapons(): string {
     dl([
       ['Tir chargé', `${BOW.minDmg} → ${BOW.maxDmg} dégâts en ${s(BOW.chargeTime)} de charge.`],
       ['Tir parfait', `Relâché entre ${s(BOW.chargeTime)} et ${s(BOW.perfectEnd)} de charge : dégâts ×${n(BOW.perfectMult)}. Une flèche pleinement chargée traverse un ennemi.`],
-      ['Volée', `${BOW.volleyCount} flèches de ${BOW.volleyDmg} dégâts en éventail. Recharge ${s(BOW.volleyCooldown)}.`],
+      ['Volée', `${BOW.volleyCount} flèches de ${BOW.volleyDmg} dégâts en éventail. Recharge ${s(BOW.volleyCooldown)}. L’élément d’un bienfait ne s’applique qu’une fois par ennemi, quel que soit le nombre de flèches reçues.`],
       ['Frappe éclair', 'Aucune : l’arc n’en a pas.'],
     ]),
     forge('bow'), styles('bow'),
@@ -145,12 +145,22 @@ function gods(): string {
     table(['Dieu', 'Effet'], elems),
     dl([
       ['Brûlure', `tick toutes les ${s(BURN.tick)}, durée ${s(BURN.duration)}, cumul jusqu’à ×${BURN.maxStacks} la valeur du bienfait.`],
-      ['Gel', `${ICE.stacks} cumuls → Éclat : ${ICE.shatterDmg} dégâts dans ${ICE.shatterRadius} px (plus le bonus d’Éclat de Givre). Ralentissement : ${pct(ICE.slow)} de toutes les actions, pendant ${s(ICE.duration)}.`],
+      ['Gel', `${ICE.stacks} cumuls → Éclat : ${ICE.shatterDmg} dégâts dans ${ICE.shatterRadius} px (plus le bonus de Cœur d’Hiver). L’ennemi est ensuite insensible au Gel pendant ${s(ICE.immunity)}. Ralentissement : ${pct(ICE.slow)} de toutes les actions (${pct(BOSS.chillSlow)} pour un gardien), pendant ${s(ICE.duration)}.`],
       ['Éclair en chaîne', `${CHAIN.bounces} cibles, rebonds jusqu’à ${CHAIN.range} px.`],
       ['Rafale', `Impact = ${WIND_IMPACT_BASE} + ${n(WIND_IMPACT_MULT)} × valeur. Ennemis de poids ≥ ${n(OFF_BALANCE_HEAVY)} : Déséquilibrés (+${pct(OFF_BALANCE_DMG)} de dégâts subis pendant ${s(OFF_BALANCE_TIME)}). Recul ${WIND_KNOCK} (Ruée : ${DASH_BLAST.windKnock}). Un ennemi projeté qui heurte un mur ou un ennemi dans les ${s(WIND_WINDOW)} subit l’impact ; s’il heurte un ennemi, celui-ci subit aussi l’impact, reçoit ${pct(WIND_CARRY)} de son élan et peut à son tour en percuter un autre dans les ${s(WIND_CHAIN_WINDOW)}, pour ${pct(WIND_CHAIN_DMG)} de l’impact.`],
       ['Fatalité', `Explose après ${s(DOOM_TIME)}. Chaque coup sur la cible ajoute ${pct(DOOM_STACK)} de la valeur, jusqu’à ×${n(DOOM_CAP)}. Éclaboussure : ${pct(DOOM_SPLASH)} dans ${DOOM_SPLASH_R} px.`],
       ['Explosions de Ruée', `rayon ${DASH_BLAST.radius} px, recul ${DASH_BLAST.knock}. Celle d’Ignis enflamme en plus pour ${pct(DASH_BLAST.fireBurn)} de ses dégâts.`],
       ['Passifs', `Orage Errant : un éclair toutes les ${s(STORM.interval)} sur un ennemi à moins de ${STORM.range} px. Œil du Cyclone : fenêtre de ${s(CYCLONE_WINDOW)} après une Ruée. Faucheuse : sous ${pct(REAPER_THRESHOLD)} des PV. Combustion : rayon ${COMBUSTION_RADIUS} px.`],
+    ]),
+    h3('Coefficient de déclenchement'),
+    p('Les armes qui touchent très souvent appliquent moins d’élément à chaque coup. Le coefficient multiplie les dégâts de l’Éclair, les charges de Gel, la Brûlure ajoutée et le renfort d’une Fatalité déjà posée, ainsi que ce que Plasma et Jugement ajoutent à ces éclairs. Il ne change ni la pose d’une Fatalité, ni la Rafale, ni les bonus de dégâts en %.'),
+    table(['Attaque', 'Coefficient'], [
+      ['Arc du Zéphyr : chaque flèche', `×${n(PROC.rapid)}`],
+      ['Triple Tir : flèches des côtés', `×${n(PROC.tripleSide)} de la flèche centrale`],
+      ['Hache du Ressac : à l’aller', `×${n(PROC.axeOut)}`],
+      ['Hache du Ressac : au retour (Rappel compris)', `×${n(PROC.axeBack)}`],
+      ['Haches Jumelles : chaque hache', `×${n(FORGE_VALUES.axeTwinMult)} en plus`],
+      ['Toutes les autres', '×1'],
     ]),
   ];
   for (const g of Object.values(GODS)) {
@@ -167,7 +177,7 @@ function alliances(): string {
     p(`Les <b>Alliances</b> sont des passifs qui unissent deux éléments. Un dieu peut en proposer une dès que vous possédez un bienfait actif (Attaque, Attaque puissante, Sort ou Ruée) de <b>chacun</b> des deux dieux. Elles apparaissent dans les offres de l’un comme de l’autre.`),
     table(['Dieux', 'Alliance', 'Effet (Commun, niv. 1)', 'Valeur C / R / É / H', 'Par niveau'],
       duos.map((b) => [`${GODS[b.god].symbol} ${GODS[b.god].name} + ${GODS[b.duo!].symbol} ${GODS[b.duo!].name}`, ...boonRows([b])[0].slice(1)])),
-    note(`Tempête de Feu : rayon ${FIRESTORM_RADIUS} px, enflamme pour ${pct(FIRESTORM_BURN)} de ses dégâts.`),
+    note(`Tempête de Feu : rayon ${FIRESTORM_RADIUS} px, enflamme pour ${pct(FIRESTORM_BURN)} de ses dégâts. Jugement : chaque éclair renforce la marque au-delà de son plafond habituel, ${JUDGE_MAX} fois au plus.`),
   ].join('');
 }
 

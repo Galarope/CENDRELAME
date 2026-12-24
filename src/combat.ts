@@ -3,7 +3,7 @@
 import { audio } from './audio';
 import { BURN, CHAIN, COMBUSTION_RADIUS, DASH_BLAST, FIRESTORM_BURN, FIRESTORM_RADIUS, ICE, MOBS, PLAYER, REAPER_THRESHOLD } from './balance';
 import {
-  DOOM_CAP, DOOM_SPLASH, DOOM_SPLASH_R, DOOM_STACK, GODS, OFF_BALANCE_DMG, OFF_BALANCE_HEAVY, OFF_BALANCE_TIME,
+  DOOM_CAP, DOOM_SPLASH, DOOM_SPLASH_R, DOOM_STACK, GODS, JUDGE_MAX, OFF_BALANCE_DMG, OFF_BALANCE_HEAVY, OFF_BALANCE_TIME,
   WIND_CARRY, WIND_CHAIN_DMG, WIND_CHAIN_WINDOW, WIND_KEEP, WIND_KNOCK, WIND_WINDOW, windImpact, type Element, type Slot,
 } from './boons';
 import { DOOM_TIME, type Enemy } from './enemies';
@@ -44,6 +44,10 @@ export interface HitOpts {
   noFlash?: boolean;
   heavy?: boolean;
   noProc?: boolean;
+  /** trigger coefficient of the attack (PROC in balance.ts), 1 by default */
+  proc?: number;
+  /** Brûlure and Éclat: raised by Choc Thermique */
+  thermal?: boolean;
   /** where the hit comes from (frontal shields); the player by default */
   fromX?: number;
   fromY?: number;
@@ -86,10 +90,9 @@ export function hitDamage(h: CombatHost, e: Enemy, base: number, o: HitOpts): { 
   // elemental damage (boon procs) is reduced by the target's resistance
   if (o.elem) dmg *= 1 - e.resistTo(o.elem);
   if (e.offBalance > 0) dmg *= 1 + OFF_BALANCE_DMG;
-  // Faucheuse and Choc Thermique: on every damage you deal
+  // Faucheuse: on every damage you deal; Choc Thermique: on Brûlure and Éclat only
   if (s.reaper > 0 && e.hp < e.maxHp * REAPER_THRESHOLD) dmg *= 1 + s.reaper;
-  const thermal = p.passive('duo_fire_ice');
-  if (thermal > 0 && e.burnT > 0 && e.chillT > 0) dmg *= 1 + thermal / 100;
+  if (o.thermal && e.burnT > 0 && e.chillT > 0) dmg *= 1 + p.passive('duo_fire_ice') / 100;
   if (!o.raw) {
     const bf = e.blockFactor(o.fromX ?? p.x, o.fromY ?? p.y);
     if (bf < 1) { dmg *= bf; blocked = true; }
@@ -151,32 +154,35 @@ export function damageEnemy(h: CombatHost, e: Enemy, base: number, o: HitOpts) {
   }
   // element from the slot boon
   if (o.slot && o.slot !== 'dash' && o.slot !== 'passive' && e.alive && !blocked) {
-    const proc = !o.noProc && !o.procOnce?.has(e);
-    if (proc) {
+    const coef = o.proc ?? 1;
+    if (!o.noProc && !o.procOnce?.has(e)) {
       o.procOnce?.add(e);
-      for (const se of p.slotElements(o.slot)) applyElement(h, e, se.el, se.value, o.kx ?? 0, o.ky ?? 0);
+      for (const se of p.slotElements(o.slot)) applyElement(h, e, se.el, se.value, o.kx ?? 0, o.ky ?? 0, se.eff, coef);
     } else if (e.doomT > 0) {
       // multi-hit attacks proc once, but every hit still feeds a Fatalité mark
-      for (const se of p.slotElements(o.slot)) if (se.el === 'shadow') applyElement(h, e, 'shadow', se.value, 0, 0);
+      for (const se of p.slotElements(o.slot)) if (se.el === 'shadow') applyElement(h, e, 'shadow', se.value, 0, 0, 1, coef);
     }
   }
   if (e.hp <= 0 && e.alive) h.killEnemy(e);
 }
 
-export function applyElement(h: CombatHost, e: Enemy, el: Element, power: number, kx: number, ky: number, stacks = 1) {
+/** Applies an element to an enemy. `stacks`: Gel stacks; `coef`: trigger coefficient of the attack (see PROC). */
+export function applyElement(h: CombatHost, e: Enemy, el: Element, power: number, kx: number, ky: number, stacks = 1, coef = 1) {
   if (!e.alive) return;
   switch (el) {
     case 'fire':
-      e.burnDps = Math.min(e.burnDps + power, Math.max(power * BURN.maxStacks, e.burnDps));
+      e.burnDps = Math.min(e.burnDps + power * coef, Math.max(power * BURN.maxStacks, e.burnDps));
       e.burnT = BURN.duration;
       break;
     case 'ice':
-      e.chill = Math.min(ICE.stacks, e.chill + stacks);
+      if (e.chillImmune > 0) break;
+      e.chill = Math.min(ICE.stacks, e.chill + stacks * coef);
       e.chillT = ICE.duration;
-      if (e.chill >= ICE.stacks) shatter(h, e);
+      // stacks can be fractions: leave room for rounding
+      if (e.chill >= ICE.stacks - 1e-6) shatter(h, e);
       break;
     case 'lightning':
-      chainLightning(h, e, power);
+      chainLightning(h, e, power * coef, undefined, coef);
       break;
     case 'wind':
       if (kx || ky) { e.kvx += kx * WIND_KNOCK * (1 - e.heavy); e.kvy += ky * WIND_KNOCK * (1 - e.heavy); }
@@ -187,10 +193,11 @@ export function applyElement(h: CombatHost, e: Enemy, el: Element, power: number
         e.doomT = DOOM_TIME;
         e.doomDmg = power;
         e.doomCap = power * DOOM_CAP;
+        e.doomJudged = 0;
       } else {
         // hits on a marked enemy feed the explosion (the timer is not reset)
         e.doomCap = Math.max(e.doomCap, power * DOOM_CAP);
-        e.doomDmg = Math.min(e.doomCap, e.doomDmg + power * DOOM_STACK);
+        e.doomDmg = Math.min(e.doomCap, e.doomDmg + power * DOOM_STACK * coef);
       }
       break;
   }
@@ -252,10 +259,10 @@ export function windSlamHit(h: CombatHost, e: Enemy, x: number, y: number, other
   }
 }
 
-/** Gel: enough stacks shatter the enemy, hurting everything around it. */
+/** Gel: enough stacks shatter the enemy, hurting everything around it; it then takes no Gel for a while. */
 export function shatter(h: CombatHost, e: Enemy) {
   e.chill = 0;
-  e.chillT = 0;
+  e.chillImmune = ICE.immunity;
   const p = h.player;
   const R = ICE.shatterRadius + p.stats.shatterRadius;
   const dmg = ICE.shatterDmg + p.stats.shatterBonus;
@@ -266,12 +273,15 @@ export function shatter(h: CombatHost, e: Enemy) {
   audio.play('shatter');
   for (const o of h.enemies) {
     if (!targetable(o) || dist(e.x, e.y, o.x, o.y) >= R + o.r) continue;
-    damageEnemy(h, o, dmg, { slot: null, raw: true, elem: 'ice', color: '#9fe9ff' });
+    damageEnemy(h, o, dmg, { slot: null, raw: true, elem: 'ice', thermal: true, color: '#9fe9ff' });
     if (doom > 0) applyElement(h, o, 'shadow', doom, 0, 0);
   }
+  // only now: it still counts as frozen for its own Éclat (Choc Thermique)
+  e.chillT = 0;
 }
 
-export function chainLightning(h: CombatHost, first: Enemy, dmg: number, src = 'Éclair') {
+/** `coef`: trigger coefficient of the attack behind it, for what the Alliances add (`dmg` already includes it). */
+export function chainLightning(h: CombatHost, first: Enemy, dmg: number, src = 'Éclair', coef = 1) {
   const p = h.player;
   const hit = new Set<Enemy>();
   let cur: Enemy | null = first;
@@ -291,9 +301,14 @@ export function chainLightning(h: CombatHost, first: Enemy, dmg: number, src = '
     const frozen = target.chillT > 0;
     damageEnemy(h, target, dmg * (supra > 0 && frozen ? 1 + supra / 100 : 1), { slot: null, raw: true, elem: 'lightning', color: '#ffe14a', small: false, noFlash: false, src });
     if (target.alive) {
-      if (plasma > 0) applyElement(h, target, 'fire', plasma, 0, 0);
-      if (supra > 0) applyElement(h, target, 'ice', 0, 0, 0, ICE.supraStacks);
-      if (judge > 0 && target.doomT > 0) { target.doomCap += judge; target.doomDmg = Math.min(target.doomCap, target.doomDmg + judge); }
+      if (plasma > 0) applyElement(h, target, 'fire', plasma, 0, 0, 1, coef);
+      if (judge > 0 && target.doomT > 0) {
+        // over the usual cap of the mark, but only JUDGE_MAX times
+        const k = Math.min(coef, JUDGE_MAX - target.doomJudged);
+        target.doomJudged += k;
+        target.doomCap += judge * k;
+        target.doomDmg += judge * k;
+      }
     }
     cur = nearestEnemy(h.enemies, px, py, CHAIN.range, hit);
   }
@@ -338,8 +353,8 @@ export function killEffects(h: CombatHost, e: Enemy) {
   }
 }
 
-/** Ruée boons: a blast of the slot's element around the end of the dash. */
-export function dashBlast(h: CombatHost, x: number, y: number, el: Element, value: number) {
+/** Ruée boons: a blast of the slot's element around the end of the dash (`eff`: share of a Gel stack, for a second boon). */
+export function dashBlast(h: CombatHost, x: number, y: number, el: Element, value: number, eff = 1) {
   const col = GODS[el].color;
   const R = DASH_BLAST.radius;
   h.fx.ring(x, y, 10, R, col, 0.35, 6);
@@ -353,7 +368,7 @@ export function dashBlast(h: CombatHost, x: number, y: number, el: Element, valu
     if (el !== 'shadow') damageEnemy(h, e, value, { slot: null, elem: el, knock: el === 'wind' ? DASH_BLAST.windKnock : DASH_BLAST.knock, kx: Math.cos(a), ky: Math.sin(a), src: 'Ruée' });
     if (!e.alive) continue;
     if (el === 'fire') applyElement(h, e, 'fire', value * DASH_BLAST.fireBurn, Math.cos(a), Math.sin(a));
-    else if (el === 'ice') applyElement(h, e, 'ice', 0, 0, 0);
+    else if (el === 'ice') applyElement(h, e, 'ice', 0, 0, 0, eff);
     else if (el === 'wind') windHit(h, e, value);
     else if (el === 'shadow') applyElement(h, e, 'shadow', value, 0, 0);
   }

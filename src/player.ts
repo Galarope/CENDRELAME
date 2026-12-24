@@ -1,7 +1,7 @@
 import { audio } from './audio';
-import { AXE, BOW, CAST, CYCLONE_WINDOW, FORGE_VALUES, META, PLAYER, SPEAR, STORM, SURVIVOR, SWORD, flurryDuration, volleySpread } from './balance';
+import { AXE, BOW, CAST, CYCLONE_WINDOW, FORGE_VALUES, META, PLAYER, PROC, SPEAR, STORM, SURVIVOR, SWORD, flurryDuration, volleySpread } from './balance';
 import type { PerkRanks } from './perks';
-import { effectiveValue, type Element, type OwnedBoon, type Slot } from './boons';
+import { SECOND_EFF, effectiveValue, isSecondary, type Element, type OwnedBoon, type Slot } from './boons';
 import { curseValue, type CurseRanks } from './curses';
 import { metaLvl, type MetaSave, type WeaponId } from './data';
 import { styleById, type StyleDef } from './styles';
@@ -216,9 +216,9 @@ export class Player {
     return b ? effectiveValue(b, this.boons) : 0;
   }
 
-  /** All elements granted to a slot (up to SLOT_CAP boons stack). */
-  slotElements(slot: Slot): { el: Element; value: number }[] {
-    return this.inSlot(slot).map((b) => ({ el: b.def.god, value: effectiveValue(b, this.boons) }));
+  /** All elements granted to a slot (up to SLOT_MAX boons), with the value and the share (1, then SECOND_EFF) each works at. */
+  slotElements(slot: Slot): { el: Element; value: number; eff: number }[] {
+    return this.inSlot(slot).map((b) => ({ el: b.def.god, value: effectiveValue(b, this.boons), eff: isSecondary(b, this.boons) ? SECOND_EFF : 1 }));
   }
 
   heal(n: number, g: Game) {
@@ -340,7 +340,7 @@ export class Player {
     audio.play('dash');
     g.fx.burst(this.x, this.y + 10, 8, 'rgba(200,200,255,0.6)', 120, 6, 0.4, 'smoke', false);
     // dash boon
-    for (const de of this.slotElements('dash')) g.dashBlast(this.x, this.y, de.el, de.value);
+    for (const de of this.slotElements('dash')) g.dashBlast(this.x, this.y, de.el, de.value, de.eff);
   }
 
   private handleCombat(dt: number, g: Game) {
@@ -528,8 +528,9 @@ export class Player {
     const n = this.forge.has('bow_triple') && frac >= 1 ? FORGE_VALUES.bowTripleCount : 1;
     for (let i = 0; i < n; i++) {
       const a = this.aim + (i - (n - 1) / 2) * FORGE_VALUES.bowTripleSpread;
-      // Triple Tir: the side arrows hit for half
-      g.shootArrow(this.x, this.y, a, n > 1 && i !== (n - 1) / 2 ? dmg * FORGE_VALUES.bowTripleSide : dmg, 'attack', frac >= 1 ? 1 : 0, perfect, BOW.arrowSpeed[0] + (BOW.arrowSpeed[1] - BOW.arrowSpeed[0]) * frac);
+      // Triple Tir: the side arrows hit and trigger for less
+      const side = n > 1 && i !== (n - 1) / 2;
+      g.shootArrow(this.x, this.y, a, side ? dmg * FORGE_VALUES.bowTripleSide : dmg, 'attack', frac >= 1 ? 1 : 0, perfect, BOW.arrowSpeed[0] + (BOW.arrowSpeed[1] - BOW.arrowSpeed[0]) * frac, { proc: side ? PROC.tripleSide : 1 });
     }
     if (perfect) {
       g.fx.text(this.x, this.y - 44, 'Tir parfait !', '#e4c3ff', 16, 0.6);
@@ -564,7 +565,7 @@ export class Player {
     const jit = (Math.random() * 2 - 1) * BOW.rapidJitter;
     for (let i = 0; i < n; i++) {
       const side = n > 1 && i !== (n - 1) / 2;
-      g.shootArrow(this.x, this.y, this.aim + jit + (i - (n - 1) / 2) * FORGE_VALUES.bowTripleSpread, BOW.rapidDmg * (side ? FORGE_VALUES.bowTripleSide : 1), 'attack', 0, false, BOW.arrowSpeed[0]);
+      g.shootArrow(this.x, this.y, this.aim + jit + (i - (n - 1) / 2) * FORGE_VALUES.bowTripleSpread, BOW.rapidDmg * (side ? FORGE_VALUES.bowTripleSide : 1), 'attack', 0, false, BOW.arrowSpeed[0], { proc: PROC.rapid * (side ? PROC.tripleSide : 1) });
     }
     audio.play('arrow', 0.45);
   }
@@ -631,7 +632,9 @@ export class Player {
         break;
       }
       case 'throw': {
-        g.throwAxe(this.x, this.y, a.ang, AXE.throwDmg * (this.forge.has('axe_twin') ? FORGE_VALUES.axeTwinMult : 1), this.stats.atkSpeed, this.style.mechanic === 'ricochet' ? AXE.bounces : 0);
+        // Haches Jumelles: each axe hits and triggers for less
+        const k = this.forge.has('axe_twin') ? FORGE_VALUES.axeTwinMult : 1;
+        g.throwAxe(this.x, this.y, a.ang, AXE.throwDmg * k, this.stats.atkSpeed, this.style.mechanic === 'ricochet' ? AXE.bounces : 0, k);
         audio.play('swing');
         break;
       }
@@ -663,9 +666,11 @@ export class Player {
         const big = this.forge.has('bow_volley');
         const n = (big ? FORGE_VALUES.bowVolleyCount : BOW.volleyCount) + (this.style.mods.volleyExtra ?? 0);
         const spread = volleySpread(big, this.style.mods.volleyExtra ?? 0);
+        // like the Rafale of the spear: the element procs once per enemy, whatever the number of arrows
+        const procOnce = new Set<Enemy>();
         for (let i = 0; i < n; i++) {
           const ang = a.ang + (i / (n - 1) - 0.5) * 2 * spread;
-          g.shootArrow(this.x, this.y, ang, big ? FORGE_VALUES.bowVolleyDmg : BOW.volleyDmg, 'special', 0, false, BOW.volleyArrowSpeed);
+          g.shootArrow(this.x, this.y, ang, big ? FORGE_VALUES.bowVolleyDmg : BOW.volleyDmg, 'special', 0, false, BOW.volleyArrowSpeed, { procOnce });
         }
         audio.play('arrow');
         audio.play('shoot');

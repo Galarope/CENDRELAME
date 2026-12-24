@@ -246,7 +246,7 @@ export const FORGE_VALUES = {
   /** Triple Tir: angle between two arrows (rad) */
   bowTripleSpread: 0.13,
   /** Triple Tir: the side arrows hit for this share */
-  bowTripleSide: 0.5,
+  bowTripleSide: 0.3,
   /** Lame Volante: the wave's speed, radius, flight time and push */
   waveSpeed: 900,
   waveR: 34,
@@ -297,15 +297,30 @@ export const ICE = {
   /** Gel stacks needed for an Éclat */
   stacks: 6,
   duration: 3,
-  /** share of speed removed from everything a chilled enemy does */
+  /** share of speed removed from everything a chilled enemy does (guardians: BOSS.chillSlow) */
   slow: 0.3,
+  /** after an Éclat, the enemy takes no Gel for this long: bounds the Éclats of fast weapons */
+  immunity: 1.5,
   shatterDmg: 30,
   shatterRadius: 120,
-  /** Gel stacks added by Blizzard (Rafale impacts) and Supraconduction (chain lightning) */
+  /** Gel stacks added by Blizzard (Rafale impacts) */
   blizzardStacks: 2,
-  supraStacks: 1,
 } as const;
 export const CHAIN = { bounces: 3, range: 280 } as const;
+/**
+ * Trigger coefficient of an attack: the share of the elements of its slot that one hit applies (Éclair
+ * damage, Gel stacks, Brûlure, reinforcement of a Fatalité mark; not the mark itself, nor Rafale).
+ * 1 unless listed here. It keeps weapons that land many small hits in line with the others.
+ */
+export const PROC = {
+  /** Arc du Zéphyr: each arrow */
+  rapid: 0.45,
+  /** Triple Tir: a side arrow, relative to the middle one */
+  tripleSide: 0.25,
+  /** Hache du Ressac: on its way out, on its way back (Haches Jumelles: × FORGE_VALUES.axeTwinMult too) */
+  axeOut: 0.7,
+  axeBack: 0.35,
+} as const;
 /** Radius of the Ruée boon blasts; Rafale dash knockback. */
 export const DASH_BLAST = {
   radius: 135,
@@ -442,6 +457,8 @@ export const BOSS = {
   dmg: 1.75,
   /** resistance to boon elements (procs and % bonuses) */
   elemResist: 0.1,
+  /** Gel slows guardians by this share (instead of ICE.slow) */
+  chillSlow: 0.1,
   /** phase 2 starts under this share of HP */
   phase2: 0.5,
   /** timings in phase 2 */
